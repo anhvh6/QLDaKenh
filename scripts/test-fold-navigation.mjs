@@ -56,6 +56,7 @@ try{
    if(route==='comments')await checkComments(page,{width,height,compact:true,name});
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
+    await checkChatTime(page,name);
     await page.locator('.chat-toolbar summary').click();
     await page.locator('[data-chat="channel-status"]').click();
     await page.waitForSelector('#chat-channel-status');
@@ -95,10 +96,25 @@ try{
  for(const width of [768,1440]){
   await desktop.setViewportSize({width,height:900});await desktop.goto(base+'/#comments');await desktop.reload();
   await checkComments(desktop,{width,height:900,compact:false,name:'desktop-'+width});
+  await desktop.goto(base+'/#inbox');
+  await checkChatTime(desktop,'desktop-'+width);
+  await desktop.screenshot({path:output+'/desktop-'+width+'-inbox.png'});
   cases.push({name:'desktop-'+width,width,height:900,passed:true});
  }
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();server.kill();}
+
+async function checkChatTime(page,name){
+ const row=page.locator('.conversation-item[data-id=fold-conversation]');
+ const stamp=row.locator('.chat-list-title time');
+ await stamp.waitFor();
+ assert.match(await stamp.innerText(),/\d{2}:\d{2}/);
+ assert.ok(await stamp.evaluate(el=>{
+  const time=el.getBoundingClientRect(),row=el.closest('.conversation-item').getBoundingClientRect();
+  const list=el.closest('.conversation-list').getBoundingClientRect();
+  return time.width>0&&time.right<=Math.min(row.right,list.right)+1;
+ }),'conversation time clipped '+name);
+}
 
 async function checkComments(page,{width,height,compact,name}){
  await page.route('**/qa-broken-comment-image',route=>route.fulfill({status:404,body:''}));
@@ -116,11 +132,14 @@ async function checkComments(page,{width,height,compact,name}){
  }
  assert.match(await list.locator('.comment-list-footer').innerText(),/Hiển thị 1\/1/);
  assert.equal(await own.count(),0,'channel-owned comment hidden by default '+name);
+ const search=await page.locator('#page-search').elementHandle();
  await page.locator('#page-search').fill('huyen muop qa');
  const clearSearch=page.getByRole('button',{name:'Xóa tìm kiếm'});
  await clearSearch.waitFor();
  await customer.waitFor();
  await clearSearch.click();
+ assert.ok(await search.evaluate(input=>input===document.querySelector('#page-search')),'search field replaced '+name);
+ await search.dispose();
  await page.getByRole('button',{name:'Của kênh 1',exact:true}).click();
  await own.waitFor();
  await page.getByRole('button',{name:'Tất cả 2',exact:true}).click();
@@ -130,6 +149,8 @@ async function checkComments(page,{width,height,compact,name}){
  await form.waitFor();
  await page.locator('.comment-chat-head').getByText('Facebook Page · Kênh Bình Luận QA').waitFor();
  await page.getByText('Bình luận cần trả lời',{exact:true}).last().waitFor();
+ const deleteButton=page.locator('[data-message=fold-comment-msg] [data-action=delete-comment]');
+ assert.ok(await deleteButton.evaluate(button=>button.closest('.comment-message-meta')&&!button.closest('.comment-message-bubble')),'delete action placement '+name);
  assert.equal(await list.isVisible(),!compact,'comment list visibility '+name);
  assert.ok(await form.locator('[type=submit]').isDisabled(),'blank comment draft '+name);
  assert.ok(await form.locator('.comment-send-locked').isVisible(),'blank send lock '+name);

@@ -21,3 +21,13 @@ test('only rows addressed to the user count toward the limit, and short lists ar
  const sent=clientNotifications(mixed,owner);assert.equal(sent.length,20);assert.ok(sent.every(n=>n.recipientId==='owner'));
  assert.deepEqual(clientNotifications([],owner),[]);
 });
+
+test('compact feed contains the 50 latest accessible rows and older unread rows after per-user receipts',async()=>{
+ const {compactNotifications}=await import('../server/student-care.mjs');
+ const candidates=rows(4000,'owner').map((row,i)=>({...row,read:i<3998}));
+ const privateNotice={id:'other-user',recipientId:'other',read:false};
+ db.prepare("INSERT INTO records(kind,id,data,updated_at) VALUES('notification_reads','receipt',?,datetime('now'))")
+  .run(JSON.stringify({userId:owner.id,notificationId:'n3998'}));
+ const notices=compactNotifications([privateNotice,...candidates],owner);
+ assert.deepEqual(notices.map(n=>n.id),[...candidates.slice(0,50).map(n=>n.id),'n3999']);
+});

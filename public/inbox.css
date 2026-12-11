@@ -1520,11 +1520,12 @@ body:has(.inbox-page #reply-form) .care-update-pill {
 
 .chat-list-compact .grow {
     min-width: 0;
-    flex: 1
+    flex: 1 1 0
 }
 
 .chat-list-title {
     display: flex;
+    min-width: 0;
     gap: 7px;
     align-items: center
 }
@@ -1543,7 +1544,8 @@ body:has(.inbox-page #reply-form) .care-update-pill {
 .chat-list-title time {
     font-size: 10px;
     color: var(--muted);
-    flex: none
+    flex: none;
+    white-space: nowrap
 }
 
 .chat-list-compact .grow>p {

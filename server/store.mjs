@@ -20,6 +20,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_live_order ON records(json_extract(data,
 CREATE INDEX IF NOT EXISTS idx_messages_pinned ON records(json_extract(data,'$.conversationId')) WHERE kind='messages' AND json_extract(data,'$.pinned')=1;
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_external ON records(json_extract(data,'$.conversationId'),json_extract(data,'$.externalId')) WHERE kind='messages';
 CREATE INDEX IF NOT EXISTS idx_identities_channel_external ON records(json_extract(data,'$.connectionId'),json_extract(data,'$.externalUserId')) WHERE kind='identities';
+CREATE INDEX IF NOT EXISTS idx_conversations_kind_last_at ON records(json_extract(data,'$.kind'),json_extract(data,'$.lastAt') DESC,id) WHERE kind='conversations';
+CREATE INDEX IF NOT EXISTS idx_conversations_channel_kind_last_at ON records(json_extract(data,'$.connectionId'),json_extract(data,'$.kind'),json_extract(data,'$.lastAt') DESC,id) WHERE kind='conversations';
 CREATE INDEX IF NOT EXISTS idx_zalo_conversation ON records(json_extract(data,'$.connectionId'),json_extract(data,'$.externalUserId'),coalesce(json_extract(data,'$.threadType'),0)) WHERE kind='conversations';
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,password TEXT NOT NULL,active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),csrf TEXT NOT NULL,expires INTEGER NOT NULL);
@@ -81,29 +83,42 @@ export const getSupabaseHeaders = supabaseAuth({
 
 db.exec(readFileSync(new URL('../docs/chat-crm-storage.sqlite.sql',import.meta.url),'utf8'));
 
-// Background workers re-read whole kinds every 1-5 seconds. Keep the raw rows per kind and reuse them while that kind's trigger-maintained
-// revision is unchanged; objects are still parsed per call, so callers can mutate results exactly as before. Never used inside a
-// transaction (a rollback could replay an old revision number over different data) or for 'connections', whose trigger skips
-// bookkeeping-only updates and so cannot prove freshness.
+// A transaction may roll back and reuse a revision for different rows.
 const statements=new Map();
 const statement=sql=>{let st=statements.get(sql);if(!st){st=db.prepare(sql);statements.set(sql,st);}return st;};
 const rowCache=new Map(),rowCacheLimits={perKind:24*1024*1024,total:96*1024*1024};let rowCacheBytes=0;
-const uncachedKinds=new Set(['connections']);
 const kindRevisionOf=kind=>statement('SELECT value FROM kind_revision WHERE kind=?').get(kind)?.value||0;
 function evictRows(kind){const old=rowCache.get(kind);if(old){rowCacheBytes-=old.bytes;rowCache.delete(kind);}}
-export function all(kind) {
-  const parse=r => ({...JSON.parse(r.data), version: r.version, id: r.id});
-  const load=() => statement('SELECT id, data, version FROM records WHERE kind=? ORDER BY updated_at DESC').all(kind);
-  if (db.isTransaction || uncachedKinds.has(kind)) return load().map(parse);
-  const revision = kindRevisionOf(kind), hit = rowCache.get(kind);
-  if (hit && hit.revision === revision) { rowCache.delete(kind); rowCache.set(kind, hit); return hit.rows.map(parse); }
-  evictRows(kind);
-  const rows = load(), bytes = rows.reduce((n, r) => n + r.data.length, 0);
-  if (bytes <= rowCacheLimits.perKind) {
-    rowCache.set(kind, { revision, rows, bytes }); rowCacheBytes += bytes;
-    while (rowCacheBytes > rowCacheLimits.total && rowCache.size > 1) evictRows(rowCache.keys().next().value);
+function freezeJSON(value){
+  if(value&&typeof value==='object'){for(const child of Object.values(value))freezeJSON(child);Object.freeze(value);}
+  return value;
+}
+function cloneJSON(value){
+  if(!value||typeof value!=='object')return value;
+  if(Array.isArray(value))return value.map(cloneJSON);
+  const copy={...value};
+  for(const key of Object.keys(copy))copy[key]=cloneJSON(copy[key]);
+  return copy;
+}
+export function all(kind,{readonly=false}={}) {
+  const parse=r=>({...JSON.parse(r.data),version:r.version,id:r.id});
+  const load=()=>statement('SELECT id, data, version FROM records WHERE kind=? ORDER BY updated_at DESC').all(kind);
+  // Connection revisions omit bookkeeping-only writes.
+  if(db.isTransaction||kind==='connections'){
+    const rows=load().map(parse);
+    return readonly?freezeJSON(rows):rows;
   }
-  return rows.map(parse);
+  const revision=kindRevisionOf(kind),hit=rowCache.get(kind);
+  if(hit?.revision===revision){
+    rowCache.delete(kind);rowCache.set(kind,hit);
+    return readonly?hit.rows:cloneJSON(hit.rows);
+  }
+  evictRows(kind);
+  const raw=load(),rows=raw.map(parse),bytes=raw.reduce((n,r)=>n+Buffer.byteLength(r.data)+64,0);
+  if(bytes>rowCacheLimits.perKind)return readonly?freezeJSON(rows):rows;
+  rowCache.set(kind,{revision,rows:freezeJSON(rows),bytes});rowCacheBytes+=bytes;
+  while(rowCacheBytes>rowCacheLimits.total&&rowCache.size>1)evictRows(rowCache.keys().next().value);
+  return readonly?rows:cloneJSON(rows);
 }
 
 export function get(kind, id) {

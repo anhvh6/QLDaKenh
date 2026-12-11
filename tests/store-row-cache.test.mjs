@@ -43,3 +43,26 @@ test('order is newest-updated first and versions are returned',()=>{
  const before=all('templates');put('templates',{...before.find(t=>t.id==='t1'),name:'one-edited'});
  const after=all('templates');assert.equal(after[0].id,'t1');assert.equal(after[0].version,2);assert.equal(after.length,2);
 });
+
+test('a kind is parsed once per revision and readonly snapshots are deeply frozen',()=>{
+ const first=put('cache_probe',{id:'parsed-cache-probe',nested:{values:['original']}});
+ const parse=JSON.parse;
+ let reads=0;
+ JSON.parse=(text,...args)=>{
+  if(String(text).includes('"id":"parsed-cache-probe"'))reads++;
+  return parse(text,...args);
+ };
+ try{
+  const cached=all('cache_probe',{readonly:true});
+  assert.throws(()=>cached[0].nested.values.push('changed'),TypeError);
+  assert.throws(()=>cached.pop(),TypeError);
+  const writable=all('cache_probe');
+  writable[0].nested.values.push('changed');
+  assert.strictEqual(all('cache_probe',{readonly:true}),cached);
+  assert.deepEqual(all('cache_probe')[0].nested.values,['original']);
+  assert.equal(reads,1);
+  db.prepare("UPDATE records SET data=json_set(data,'$.nested.values[0]',?),version=? WHERE kind='cache_probe' AND id=?").run('updated',first.version+1,first.id);
+  assert.deepEqual(all('cache_probe')[0].nested.values,['updated']);
+  assert.equal(reads,2);
+ }finally{JSON.parse=parse;}
+});

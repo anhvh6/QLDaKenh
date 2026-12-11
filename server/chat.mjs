@@ -1,3 +1,4 @@
+import {chatResources} from './chat-snapshot-fields.mjs';
 import {chatWindow} from './chat-window.mjs';
 import {zaloPhoneChatRoute} from './zalo-phone-chat.mjs';
 import {reminderRecipients,activeAppointmentTask} from '../public/reminder-model.js';
@@ -45,6 +46,12 @@ export function patchChat(user,id,input){
  const result=put('conversations',next,input.version);audit(user.id,'chat_updated',id,{fields:Object.keys(input).filter(k=>k!=='version')});return result;
 }
 export async function chatRoute(path,method,input,user,url){
+ if(path==='/api/chat/resources'&&method==='GET'){
+  permission(user,'inbox');
+  const kind=url?.searchParams.get('kind');
+  if(!['replies','media'].includes(kind))fail('Loại dữ liệu hội thoại không hợp lệ.');
+  return chatResources(user,kind);
+ }
  const phoneChat=await zaloPhoneChatRoute(path,method,input,user);if(phoneChat!==undefined)return phoneChat;
  if(path==='/api/chat/channel-status'&&method==='GET'){
   permission(user,'read');return all('connections').filter(c=>{try{assertChannel(user,c.id);return c.status==='connected';}catch{return false;}}).map(c=>({id:c.id,provider:c.provider,name:c.name,messaging:!!['facebook','instagram','zalo','zalo_personal'].includes(c.provider),webhook:get('facebook_webhook_status',c.id)||null,sync:get('facebook_chat_sync',c.id)||null}));

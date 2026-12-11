@@ -11,6 +11,7 @@ import {defaultNameSettings} from '../public/chat-names.js';
 import {orderWorkspaceState} from './order-workspace.mjs';
 import {orderRoutingState} from './order-routing.mjs';
 import {chatWindow} from './chat-window.mjs';
+import {conversationListRow,chatTagRow,chatResourcesRevision,chatWindowFields} from './chat-snapshot-fields.mjs';
 import {inboxKinds} from './inbox-kinds.mjs';
 export {inboxKinds} from './inbox-kinds.mjs';
 export const inboxRevision=()=>kindsRevision(inboxKinds);
@@ -19,8 +20,8 @@ export const inboxRevision=()=>kindsRevision(inboxKinds);
 export function inboxSnapshot(user,{revision,providers,users,conversationId}={}){
  const state={user,providers,snapshotRevision:revision,snapshotView:'inbox',inboxCompact:true,contentFeatures:{snapshot:true,thumbnails:true}};
  for(const key of [...kinds,...extraKinds,'staffHandoffs','chatMentions','chatbotRuns','chatbotConversations','aiConnections','chatbots','chatbotRoutes','mediaCategories','mediaFavorites','copyPlanCalendar','copyPlanSummaries','savedPlanSummaries','chatPlanSummaries'])state[key]=[];
- const excluded=new Set(['settings','learner_source_facts','study_plans','chatbot_jobs','chatbot_runs','chatbots','chatbot_routes','ai_connections','staff_handoffs']);
- for(const key of inboxKinds)if(!excluded.has(key))state[key]=all(key);
+ const excluded=new Set(['settings','learner_source_facts','study_plans','chatbot_jobs','chatbot_runs','chatbots','chatbot_routes','ai_connections','staff_handoffs','assets','templates','quick_reply_topics','media_categories']);
+ for(const key of inboxKinds)if(!excluded.has(key))state[key]=all(key,{readonly:key==='conversations'||key==='notifications'||key==='tags'});
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));state.customers=state.customers.map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
  filterDeletedChats(state);filterDisconnectedChats(state);state.conversations=commentPresentation(state.conversations);
  // Bot eligibility still reads its definitions; empty presentation arrays must
@@ -33,22 +34,22 @@ export function inboxSnapshot(user,{revision,providers,users,conversationId}={})
  state.savedPlanSummaries=plans.map(p=>({id:p.id,customerId:p.customerId,handoffId:p.handoffId||'draft:'+p.customerId,name:p.customer?.customer_name||customers.get(p.customerId)?.name||'Học viên',phone:p.customer?.sdt||'',startDate:p.customer?.start_date,endDate:p.customer?.end_date,durationDays:p.customer?.duration_days||0,group:p.customer?.ma_vd||'',amount:Number(p.customer?.gia_tien||0),updatedAt:p.updatedAt,version:p.version,status:studyPlanStatus(p,orders.get(p.lastOrderId))}));
  state.settings=get('settings','general')||{name:'MeGa Phương',timezone:'Asia/Ho_Chi_Minh'};state.users=users||db.prepare('SELECT id,name,email,role,active FROM users').all();
  state.reminderDefaults=get('settings','chat-reminder-defaults-'+user.id)||null;state.chatFilters=get('settings','chat-filter-'+user.id)?.filters||null;state.chatNameSettings=get('settings','chat-names')||defaultNameSettings;state.studentCareSettings=get('settings','student-care')||{version:0,stages:{}};state.careSettings=get('settings','care')||{slaMinutes:3};
- state.mediaCategories=all('media_categories');state.mediaFavorites=get('settings','media-favorites-'+user.id)?.ids||[];
+ state.chatResourcesRevision=chatResourcesRevision();state.tags=state.tags.map(chatTagRow);
  state.orderWorkspace=orderWorkspaceState(user);state.orderRouting=orderRoutingState();state.integrations={};
  if(user.role!=='owner')state.connections=state.connections.map(({accountId,apiVersion,...c})=>c);
- const scoped=scopeCareChats(scopeState(state,user),user,{includeExceptions:false});
+ const scoped=scopeCareChats(scopeState(state,user),user,{includeExceptions:false,compactFeed:true});
  const visible=[...scoped.conversations].filter(c=>c.kind!=='comment'&&!c.careHidden),requested=conversationId&&visible.find(c=>c.id===conversationId);
  const first=requested||visible.sort((a,b)=>String(b.lastAt||b.updatedAt).localeCompare(String(a.lastAt||a.updatedAt)))[0];
- if(first){scoped.initialChatWindow={conversationId:first.id,...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])};}
+ if(first){scoped.initialChatWindow={conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])};}
  // Post previews, comment previews and per-comment care/bot rows are only rendered on the comments page, which loads its own
  // snapshot. Chat keeps the comment rows (kind, unread, connection) for badges and routing; on real data ~1100 of 1750 rows were comments.
- const commentIds=new Set();
- scoped.conversations=scoped.conversations.map(({postMedia,...c})=>{if(c.kind!=='comment')return c;commentIds.add(c.id);const {postTitle,postUrl,postCreatedAt,lastMessage,...slim}=c;return slim;});
+ const commentIds=new Set(scoped.conversations.filter(c=>c.kind==='comment').map(c=>c.id));
  for(const key of ['conversationCare','chatbotConversations'])if(Array.isArray(scoped[key]))scoped[key]=scoped[key].filter(row=>!commentIds.has(row.id));
  // People who only ever commented are not needed to paint Chat; keep anyone any other row (chat, order, plan, reminder...) points at.
  const referenced=new Set();
  for(const [key,rows] of Object.entries(scoped)){if(!Array.isArray(rows)||key==='customers'||key==='identities')continue;for(const row of rows){if(!row||typeof row!=='object'||row.customerId==null)continue;if(key==='conversations'&&commentIds.has(row.id))continue;referenced.add(row.customerId);}}
  const commentOnly=new Set(scoped.conversations.filter(c=>commentIds.has(c.id)&&c.customerId!=null&&!referenced.has(c.customerId)).map(c=>c.customerId));
  if(commentOnly.size){scoped.customers=scoped.customers.filter(c=>!commentOnly.has(c.id));scoped.identities=(scoped.identities||[]).filter(i=>!commentOnly.has(i.customerId));}
+ scoped.conversations=scoped.conversations.map(c=>conversationListRow(c,{inbox:true}));
  return scoped;
 }

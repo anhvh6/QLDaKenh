@@ -25,7 +25,7 @@ export function studentCareState(){
  if(careSnapshot?.revision===revision)return cloneLearnerLookups(careSnapshot.state);
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));
  const customers=all('customers').map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
- const state={staff_handoffs:all('staff_handoffs'),chat_reminders:all('chat_reminders'),users,customers,conversations:all('conversations'),connections:all('connections'),orders:all('orders'),journeys:all('journeys'),plan_handoffs:all('plan_handoffs'),chatNameSettings:get('settings','chat-names'),studentCareSettings:get('settings','student-care')||{version:0,stages:{}},chatPlanSummaries:all('study_plans').map(p=>({customerId:p.customerId,startDate:p.customer?.start_date,endDate:p.customer?.end_date,status:studyPlanStatus(p,get('orders',p.lastOrderId))}))};
+ const state={staff_handoffs:all('staff_handoffs'),chat_reminders:all('chat_reminders'),users,customers,conversations:all('conversations',{readonly:true}),connections:all('connections'),orders:all('orders'),journeys:all('journeys'),plan_handoffs:all('plan_handoffs'),chatNameSettings:get('settings','chat-names'),studentCareSettings:get('settings','student-care')||{version:0,stages:{}},chatPlanSummaries:all('study_plans').map(p=>({customerId:p.customerId,startDate:p.customer?.start_date,endDate:p.customer?.end_date,status:studyPlanStatus(p,get('orders',p.lastOrderId))}))};
  prepareLearnerLookups(state);if(!db.isTransaction)careSnapshot={revision,state};return cloneLearnerLookups(state);
 }
 export function assertCareConversation(user,c){
@@ -60,14 +60,34 @@ export function validateCareStaff(input){
 // Pre-limit before filtering so the per-row access checks stay bounded; badge counts that need every row keep using filterCareNotifications.
 export const clientNotificationLimits={scan:3000,send:300};
 export function clientNotifications(rows,user,source,policies){return filterCareNotifications(rows.slice(0,clientNotificationLimits.scan),user,source,policies).slice(0,clientNotificationLimits.send);}
-export function filterCareNotifications(rows,user,source=studentCareState(),policies=new Map()){
- const teams=new Set(all('team_members').filter(m=>m.userId===user.id).map(m=>m.teamId)),channels=new Set(all('channel_teams').filter(t=>teams.has(t.teamId)).map(t=>t.connectionId));
- const conversations=new Map(source.conversations.map(c=>[c.id,c])),access=new Map(),rights=accessFor(user),reads=new Set(db.prepare("SELECT json_extract(data,'$.notificationId') AS id FROM records WHERE kind='notification_reads' AND json_extract(data,'$.userId')=?").all(user.id).map(r=>r.id));
- return rows.filter(n=>{if(!allowsNotification(user,'notifications',n,conversations.get(n.conversationId),rights))return false;if(n.connectionId){if(!['owner','manager'].includes(user.role)&&!channels.has(n.connectionId))return false;}if(n.recipientId&&n.recipientId!==user.id)return false;if(!n.conversationId)return true;
-  if(n.reminderId){const r=(source.chat_reminders||[]).find(r=>r.id===n.reminderId);const c=conversations.get(n.conversationId);if(c&&!c.deletedAt&&r?.conversationId===c.id&&reminderRecipients(r).includes(user.id))return true;}
-  if(!access.has(n.conversationId)){const c=conversations.get(n.conversationId);access.set(n.conversationId,!!c&&!c.deletedAt&&canReadCare(source,c,user)&&receivesCare(source,c,user,policies.get(c.id)||carePolicy(source,c)));}
+export function compactNotifications(rows,user,source,policies){
+ return filterCareNotifications(rows,user,source,policies,50);
+}
+export function filterCareNotifications(rows,user,source=studentCareState(),policies=new Map(),recentLimit=Infinity){
+ const teams=new Set(all('team_members').filter(m=>m.userId===user.id).map(m=>m.teamId));
+ const channels=new Set(all('channel_teams').filter(t=>teams.has(t.teamId)).map(t=>t.connectionId));
+ const conversations=new Map(source.conversations.map(c=>[c.id,c]));
+ const reminders=new Map((source.chat_reminders||[]).map(r=>[r.id,r]));
+ const access=new Map(),rights=accessFor(user);
+ const reads=new Set(db.prepare("SELECT json_extract(data,'$.notificationId') AS id FROM records WHERE kind='notification_reads' AND json_extract(data,'$.userId')=?").all(user.id).map(r=>r.id));
+ function visible(n){
+  const c=conversations.get(n.conversationId);
+  if(!allowsNotification(user,'notifications',n,c,rights))return false;
+  if(n.connectionId&&!['owner','manager'].includes(user.role)&&!channels.has(n.connectionId))return false;
+  if(n.recipientId&&n.recipientId!==user.id)return false;
+  if(!n.conversationId)return true;
+  const reminder=reminders.get(n.reminderId);
+  if(c&&!c.deletedAt&&reminder?.conversationId===c.id&&reminderRecipients(reminder).includes(user.id))return true;
+  if(!access.has(n.conversationId))access.set(n.conversationId,!!c&&!c.deletedAt&&canReadCare(source,c,user)&&receivesCare(source,c,user,policies.get(c.id)||carePolicy(source,c)));
   return access.get(n.conversationId);
- }).map(n=>reads.has(n.id)?{...n,read:true}:n);
+ }
+ const result=[];
+ for(const n of rows){
+  const read=reads.has(n.id);
+  if(result.length>=recentLimit&&(n.read||read)||!visible(n))continue;
+  result.push(read?{...n,read:true}:n);
+ }
+ return result;
 }
 function exceptionPreview(stages,previous,includeAll=false,source=studentCareState(),policies=new Map()){
  const rows=[];
@@ -80,11 +100,11 @@ function exceptionPreview(stages,previous,includeAll=false,source=studentCareSta
  rows.sort((a,b)=>a.stage.localeCompare(b.stage)||a.employee.localeCompare(b.employee)||a.customer.localeCompare(b.customer));
  return {rows,exceptionToken:createHash('sha256').update(JSON.stringify({version:previous?.version||0,stages,rows})).digest('hex')};
 }
-export function scopeCareChats(state,user,{includeExceptions=true}={}){
+export function scopeCareChats(state,user,{includeExceptions=true,compactFeed=false}={}){
  const source=studentCareState();
  const policies=carePolicies(source);
  if(includeExceptions&&user.role==='owner')state.careExceptions=exceptionPreview(Object.fromEntries(Object.keys(learnerStages).map(k=>[k,{}])),source.studentCareSettings,true,source,policies).rows;
- if(Array.isArray(state.notifications))state.notifications=clientNotifications(state.notifications,user,source,policies);
+ if(Array.isArray(state.notifications))state.notifications=(compactFeed?compactNotifications:clientNotifications)(state.notifications,user,source,policies);
  state.notificationConversationIds=state.conversations.filter(c=>receivesCare(source,c,user,policies.get(c.id))).map(c=>c.id);
  state.conversationCare=state.conversations.map(c=>({id:c.id,...policies.get(c.id)}));
  state.conversations=state.conversations.map(c=>({...c,careHidden:!visibleCare(source,c,user,policies.get(c.id)),careTaskPrompt:!policies.get(c.id).staffPermissions[user.id]?.receive&&careTaskAccess(source,c,user).prompt}));

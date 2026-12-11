@@ -28,3 +28,17 @@ test('network error preserves cached details and allows explicit retry',async()=
  const bad=f.feed.sync({force:true});f.calls[1].reject(Error('offline'));await assert.rejects(bad,/offline/);assert.equal(f.state.notifications.length,1);
  const retry=f.feed.sync({force:true});f.calls[2].resolve({revision:'new',rows:[{id:'n2'}]});await retry;assert.equal(f.state.notifications[0].id,'n2');
 });
+test('entering Chat discards a wider in-flight notification feed',async()=>{
+ const f=fixture(),wide=f.feed.sync();
+ f.state.chatResourcesRevision='assets:1';
+ f.state.notifications=[];
+ const chat=f.feed.sync();
+ assert.equal(f.calls[1].path,'/notifications?since=&view=chat');
+ f.calls[0].resolve({revision:'wide',rows:[{id:'old'}]});
+ await wide;
+ assert.deepEqual(f.state.notifications,[]);
+ f.calls[1].resolve({revision:'chat',rows:[{id:'recent'}]});
+ await chat;
+ assert.equal(f.state.notifications[0].id,'recent');
+ assert.deepEqual(f.feed.reconcile([]),[]);
+});

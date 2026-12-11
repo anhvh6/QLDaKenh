@@ -1,15 +1,23 @@
 // One request lane for polling and explicit opens. Read acknowledgements cannot
 // be undone by an older notification or page snapshot arriving later.
 export function createNotificationFeed({getState,api,changed}){
- let user='',revision='',pending,reading,lastSync=0,epoch=0,cached=[];
+ let user='',view='',revision='',pending,reading,lastSync=0,epoch=0,cached=[];
  const readIds=new Map();
  function request(path,options={}){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);return api(path,{...options,signal:controller.signal}).catch(err=>{if(controller.signal.aborted)throw Error('Tải thông báo quá lâu. Vui lòng thử lại.');throw err;}).finally(()=>clearTimeout(timer));}
- function reconcile(rows=[]){const id=getState()?.user?.id;if(id!==user){user=id;revision='';lastSync=0;epoch++;pending=null;reading=null;cached=[];readIds.clear();}if(!rows.length&&cached.length)rows=cached;return rows.map(n=>{const version=readIds.get(n.id);if(version!==undefined&&Number(n.version||0)>version+1)readIds.delete(n.id);return readIds.has(n.id)&&!n.read?{...n,read:true}:n;});}
+ function reconcile(rows){
+  const state=getState(),id=state?.user?.id,nextView=state?.chatResourcesRevision?'chat':'';
+  if(id!==user||nextView!==view){
+   if(id!==user){user=id;reading=null;readIds.clear();}
+   view=nextView;revision='';lastSync=0;epoch++;pending=null;cached=[];
+  }
+  if(rows===undefined||!view&&!rows.length)rows=cached;
+  return rows.map(n=>{const version=readIds.get(n.id);if(version!==undefined&&Number(n.version||0)>version+1)readIds.delete(n.id);return readIds.has(n.id)&&!n.read?{...n,read:true}:n;});
+ }
  function apply(rows){const state=getState();if(!state)return;cached=rows;state.notifications=reconcile(rows);changed(state.notifications);}
  function sync({force=false}={}){
   reconcile();if(reading)return reading;if(pending)return pending;if(!force&&Date.now()-lastSync<5000)return Promise.resolve();
   const id=user,started=epoch;
-  const operation=request('/notifications?since='+encodeURIComponent(revision)).then(result=>{if(getState()?.user?.id!==id||epoch!==started)return;revision=result.revision||'';lastSync=Date.now();if(!result.unchanged)apply(Array.isArray(result)?result:result.rows||[]);else apply(cached);});
+  const operation=request('/notifications?since='+encodeURIComponent(revision)+(view?'&view=chat':'')).then(result=>{if(getState()?.user?.id!==id||epoch!==started)return;revision=result.revision||'';lastSync=Date.now();if(!result.unchanged)apply(Array.isArray(result)?result:result.rows||[]);else apply(cached);});
   const flight=operation.finally(()=>{if(pending===flight)pending=null;});pending=flight;return flight;
  }
  function markRead(){

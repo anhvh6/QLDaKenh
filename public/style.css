@@ -5533,8 +5533,7 @@ body.comments-route .comment-name-line .chat-header-tags>summary {
 .comment-detail .btn,
 .comment-list-footer .btn,
 .comment-empty .btn,
-.comment-message-meta .text-btn,
-.comment-moderation .text-btn {
+.comment-message-meta .text-btn {
     min-height: 40px;
 }
 body.comments-route .comment-message.incoming {
@@ -5555,12 +5554,6 @@ body.comments-route .comment-message-meta {
     flex-wrap: wrap;
     gap: 2px 10px;
 }
-.comment-moderation {
-    margin-top: 4px;
-    padding-top: 2px;
-    border-top: 1px solid var(--line);
-}
-.comment-moderation .text-btn { font-size: 12px; }
 .comment-compose-actions { gap: 6px; flex-wrap: wrap; }
 .comment-compose-actions>button[type=submit] { margin-left: auto; }
 body.comments-route #reply-form button[type=submit]:disabled {
