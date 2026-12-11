@@ -1,3 +1,4 @@
+import {connectionErrorMessage} from '../public/connection-errors.js';
 import {extraOAuthRequirements,extraAuthorization,exchangeExtra} from './social-extra-oauth.mjs';
 import {assertIdentity} from './social-extra.mjs';
 import {createHash,randomBytes} from 'node:crypto';
@@ -161,6 +162,6 @@ export async function finishOAuth(req,res,url){
    }catch(error){audit(record.userId,'oauth_webhook_subscribe_failed',target.id,{provider:'instagram',error:error.message});}
   }
   done(true,`Đã kết nối ${profiles.length} ${provider==='facebook'?'Facebook Page':'tài khoản'}.`);
- }catch(error){const message=String(error.message||'Kết nối thất bại.').slice(0,300),connection=get('connections',record.connectionId);if(connection&&!connection.deletedAt)put('connections',{...connection,oauthError:message});audit(record.userId,'oauth_failed',record.connectionId,{provider});done(false,message);}
+ }catch(error){const message=(connectionErrorMessage(provider,error)||'Kết nối thất bại.').slice(0,300),connection=get('connections',record.connectionId);if(connection&&!connection.deletedAt)put('connections',{...connection,oauthError:message});audit(record.userId,'oauth_failed',record.connectionId,{provider});done(false,message);}
  finally{try{remove('oauth_states',state);}catch{}try{saveSecret(`oauth:${state}`,{});}catch{}}
 }

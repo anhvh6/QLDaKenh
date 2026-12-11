@@ -40,7 +40,23 @@ test('Bluesky looks up the exact record after losing the write response',async t
   return Response.json({uri:`at://${c.accountId}/app.bsky.feed.post/${key}`});
  });
  await tick();assert.equal(get('publications',p.id).status,'published');
+ assert.equal(get('connections',c.id).publishingCheck.status,'ok');
+ assert.equal(get('connections',c.id).publishingCheck.publicationId,p.id);
  assert.deepEqual([posts,reads],[1,1]);
+});
+test('Bluesky reconciliation preserves a later publish result',async t=>{
+ const c=put('connections',{id:'bsky-later-check',provider:'bluesky',accountId:'did:plc:qa',mode:'api',status:'connected',publishingCheck:{publicationId:'later-post',status:'error'}});
+ saveSecret(c.id,{token:'test',refreshToken:'test-refresh',expiresAt:Date.now()+600000});
+ const key='older-key';
+ const p=enqueue(c,'bsky-older-post',{status:'unknown',dispatchedAt:new Date(Date.now()-60000).toISOString(),blueskyRecordKey:key});
+ t.mock.method(globalThis,'fetch',async url=>{
+  assert.match(url,/\.getRecord\?/);
+  return Response.json({uri:`at://${c.accountId}/app.bsky.feed.post/${key}`});
+ });
+ await tick();
+ assert.equal(get('publications',p.id).status,'published');
+ assert.equal(get('connections',c.id).publishingCheck.publicationId,'later-post');
+ assert.equal(get('connections',c.id).publishingCheck.status,'error');
 });
 test('expired Google grant blocks later jobs without another publish attempt',async t=>{
  const c=put('connections',{id:'expired-blog',provider:'blogger',accountId:'qa',mode:'api',status:'connected'});

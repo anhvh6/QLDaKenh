@@ -15,3 +15,18 @@ test('unknown Google validation errors preserve explanation, non-Google errors s
   assert.equal(googleAPIError('https://www.googleapis.com/blogger/v3/blogs/1/posts',{error:{code:400,message:'Invalid label'}}).message,'Invalid label');
   assert.equal(googleAPIError('https://graph.facebook.com/v25.0/me',{error:{code:190}}),null);
 });
+
+test('Google classifies nested, wrapped and textual invalid_grant consistently',()=>{
+ const url='https://oauth2.googleapis.com/token';
+ for(const payload of [
+  {error:{status:'UNAVAILABLE',details:[{originalError:{reason:'invalid_grant'}}]}},
+  {message:'Token refresh failed: {"error":"invalid_grant"}'},
+  {error:'temporarily_unavailable',error_description:'Refresh failed (INVALID_GRANT)'}
+ ]){
+  const result=googleAPIError(url,payload);
+  assert.equal(result.code,'invalid_grant');
+  assert.equal(result.reconnectRequired,true);
+  assert.match(result.message,/kết nối lại/);
+  assert.doesNotMatch(result.message,/invalid_grant|Cài đặt/);
+ }
+});

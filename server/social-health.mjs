@@ -1,5 +1,5 @@
 import {socialOperations,socialOperationLabels} from '../public/social-capabilities.js';
-import {get,put,secret,now,audit,db} from './store.mjs';
+import {get,put,secret,now,audit} from './store.mjs';
 import {remote,refreshedToken} from './connectors.mjs';
 import {extraProfile} from './social-extra.mjs';
 import {socialChatRequest} from './social-chat.mjs';
@@ -8,13 +8,13 @@ import {permission,fail} from './domain.mjs';
 import {assertChannel} from './taophacdo.mjs';
 import {publicationMetrics,threadsRepost} from './social-metrics.mjs';
 import {metaConversationAccount} from './meta-chat-identity.mjs';
-import {recordConnectionCheck} from './connection-health.mjs';
+import {connectionCheckMessage,invalidateConnectionHealth,recordConnectionCheck} from './connection-health.mjs';
 const locks=new Map();
 export async function checkSocialHealth(c,request=remote){
  if(locks.has(c.id))return locks.get(c.id);
  const job=(async()=>{
  const operations=socialOperations[c.provider]||{},checks=[],s=secret(c.id),headers={Authorization:`Bearer ${s.token}`};
- const probe=async(key,fn)=>{try{const result=await fn();checks.push({key,status:'ok'});if(key==='profile')recordConnectionCheck(c);return result;}catch(error){if(key==='profile')recordConnectionCheck(c,error);checks.push({key,status:'error',message:String(error.message).replace(/<[^>]*>/g,'').slice(0,650)});}};
+ const probe=async(key,fn)=>{try{const result=await fn();checks.push({key,status:'ok'});if(key==='profile')recordConnectionCheck(c);return result;}catch(error){if(key==='profile')recordConnectionCheck(c,error);checks.push({key,status:'error',message:connectionCheckMessage(c,error).replace(/<[^>]*>/g,'')});}};
  if(c.mode!=='api'||c.status==='disconnected')checks.push({key:'profile',status:'waiting',message:'Kênh chưa được xác thực API.'});
  else if(c.provider==='zalo_personal')checks.push({key:'chat',status:c.status==='connected'&&c.listenerState==='listening'?'ok':'error',message:c.listenerError||'Trạng thái phiên nhận tin: '+(c.listenerState||'chưa biết')});
  else if(c.status!=='connected')checks.push({key:'profile',status:'waiting',message:'Kênh chưa được xác thực API.'});
@@ -61,7 +61,12 @@ export async function checkSocialHealth(c,request=remote){
   else if(c.provider==='devto')await probe('comments',()=>request('https://dev.to/api/articles/me?per_page=1',{headers:{'api-key':s.token}}));
  }
  }
- const sync=get('comment_sync',c.id),normalize=value=>String(value).replace(/<[^>]*>/g,'').replace(/\s*·\s*trace\s+\S+/g,'').trim();if(sync?.status==='error'&&operations.comments&&!checks.some(check=>check.status==='error'&&normalize(check.message)===normalize(sync.error)))checks.push({key:'sync',status:'error',message:normalize(sync.error||'Đồng bộ bình luận lỗi').slice(0,650)});
+ const sync=get('comment_sync',c.id);
+ if(sync?.status==='error'&&operations.comments){
+  const normalize=value=>String(value).replace(/<[^>]*>/g,'').replace(/\s*·\s*trace\s+\S+/g,'').trim();
+  const message=normalize(connectionCheckMessage(c,sync.error||'Đồng bộ bình luận lỗi'));
+  if(!checks.some(check=>check.status==='error'&&normalize(check.message)===message))checks.push({key:'sync',status:'error',message});
+ }
  const report={checkedAt:now(),checks,operations:Object.fromEntries(Object.keys(socialOperationLabels).map(key=>[key,{implemented:!!operations[key],verification:checks.find(x=>x.key===key)?.status||(operations[key]?'not_tested':'unsupported')}]))};
  return report;
  })();locks.set(c.id,job);try{return await job;}finally{locks.delete(c.id);}
@@ -77,9 +82,11 @@ export async function socialHealthRoute(path,method,input,user){
  if(match&&method==='POST'){
   if(user.role!=='owner')fail('Cần quyền chủ hệ thống.',403);
   const c=get('connections',match[1]);if(!c||c.deletedAt)fail('Kênh không tồn tại.',404);
-  const result=await checkSocialHealth(c);put('connections',{...get('connections',c.id),health:result});
-  // Connection sync timestamps intentionally skip state invalidation; a user-requested health report must not.
-  db.prepare('UPDATE state_revision SET value=value+1 WHERE id=1').run();
+  const result=await checkSocialHealth(c),current=get('connections',c.id);
+  if(current&&!current.deletedAt&&current.status===c.status&&current.provider===c.provider&&current.accountId===c.accountId){
+   put('connections',{...current,health:result});
+   invalidateConnectionHealth();
+  }
   audit(user.id,'connection_health_checked',c.id);return result;
  }
  const share=path.match(/^\/api\/messages\/([^/]+)\/share$/);

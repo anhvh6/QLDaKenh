@@ -1,3 +1,5 @@
+import {connectionErrorMessage} from './connection-errors.js';
+import {connectionInProgress} from './connection-health-model.js';
 import {autoCommentFields,readAutoComment,initAutoComment,confirmAutoComment} from './auto-comment.js';
 localStorage.removeItem('mega_sso_password');
 import {accessManagementHTML,initAccessManagement,enhanceAccessManagement} from './access-management.js';
@@ -20,7 +22,7 @@ import {platformTextIssues} from './platform-text-rules.js';
 import {socialCan} from './social-capabilities.js';
 import {connectionNeedsReconnect,socialHealthHTML,connectionHealthBadge,connectionHealthSummary} from './social-health.js';
 import {groupConnections} from './connection-groups.js';
-import {connectionProfileURL} from './connection-profile.js';
+import {connectionIdentity,connectionProfileURL} from './connection-profile.js';
 import {ensureOrderAddress} from './shipping-address.js';
 import {mediaPicker} from './chat-media-picker.js';
 import {visibleComment,commentMatchesTags,unreadCommentCount,commentLikeState,commentCardTime} from './comment-presentation.js';
@@ -400,16 +402,71 @@ function settingsPage() {
   const settingsTabs = tabs(allowedSettings); let html = '';
   if (filter === 'drive') filter = 'all'; if (filter === 'student-care') return settingsTabs + studentCareSettingsPage(S);
   if (filter === 'all') {
-    const connected = S.connections.filter(c => c.mode !== 'demo' && c.status !== 'demo' && !c.deletedAt);
-
-    // Vùng các kênh ĐÃ kết nối
-    const reconnectAction=c=>c.provider==='zalo_personal'?'quick-zalo-qr':S.oauthConfiguration?.[c.provider]?.ready?'oauth-connect':'edit-connection';
-    const needsReconnect=connected.filter(connectionNeedsReconnect);
-    const reconnectButton=c=>btn('Kết nối lại',reconnectAction(c),'refresh','small',c.id);
-    const renderChannel = c => {const url=connectionProfileURL(c),name=c.remoteName || c.name || c.expectedAccount || c.accountId || S.providers[c.provider]?.label;return `
-<article class="connection-card channel-card" tabindex="0" data-action="channel-details" data-id="${e(c.id)}" aria-label="Quản lý kênh ${e(name)}"><header class="channel-card-header">${url?`<a href="${e(url)}" target="_blank" rel="noopener noreferrer" aria-label="Mở kênh ${e(name)}">${social(c.provider,true)}</a>`:social(c.provider,true)}<div class="channel-card-heading"><div class="channel-platform">${e(S.providers[c.provider]?.label || c.provider)}</div><h3>${url?`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(name)}</a>`:e(name)}</h3>${connectionHealthBadge(c)}</div></header>${connectionHealthSummary(c)}${connectionNeedsReconnect(c)?reconnectButton(c):''}<template class="channel-detail-template"><div class="channel-card-body">${c.expectedAccount ? `<p class="small">${e(c.expectedAccount)}</p>` : ''}${String(c.profileUrl || '').startsWith('https://') ? `<a href="${e(c.profileUrl)}" target="_blank" rel="noopener noreferrer" class="small">Mở trang cá nhân / kênh ↗</a>` : ''}${c.connectionNote ? `<p class="help-text">${e(c.connectionNote)}</p>` : ''}${c.oauthError ? `<p class="help-text" role="alert">${e(c.oauthError)}</p>` : ''}${c.status !== 'connected' && S.providers[c.provider]?.oauth && S.oauthConfiguration?.[c.provider]?.missing?.length ? `<p class="help-text">Thiếu cấu hình: ${e(S.oauthConfiguration[c.provider].missing.join(', '))}</p>` : ''}${c.provider === 'zalo_personal' ? `<div class="help-text">Nhận tin: ${e(c.listenerState || 'Chưa chạy')}<br>${e(c.listenerError || '')}${c.zaloSync ? `<br>Đồng bộ: ${e(({ running: 'Đang tải', complete: 'Hoàn tất phần có thể tải', partial: 'Một phần', failed: 'Lỗi' })[c.zaloSync.status] || c.zaloSync.status)} · ${Number(c.zaloSync.contacts || 0)} liên hệ · ${Number(c.zaloSync.messages || 0)} tin đã nhận<br>${e(c.zaloSync.error || c.zaloSync.note || '')}` : ''}</div>` : ''}<p>${e(S.providers[c.provider]?.hint)}</p>${socialHealthHTML(c)}<div class="row between" style="margin-top:15px"><span class="muted small">${e(labels[c.mode])}</span><div class="row wrap" style="gap:6px">${c.provider === 'zalo_personal' ? btn('Đồng bộ', 'sync-zalo', 'refresh', 'small primary', c.id) + btn('Tải thêm lịch sử', 'sync-zalo-older', '', 'small', c.id) + (c.status !== 'connected' ? btn('Quét QR lại', 'quick-zalo-qr', '', 'small', c.id) : '') : c.mode === 'api' ? btn('Kiểm tra', 'test-connection', 'refresh', 'small', c.id) : ''}${S.providers[c.provider]?.oauth ? `<button class="btn small" data-action="${S.oauthConfiguration?.[c.provider]?.ready ? 'oauth-connect' : 'oauth-help'}" data-provider="${e(c.provider)}" data-id="${e(c.id)}">${c.status === 'connected' ? 'Kết nối lại' : 'Kết nối'}</button>` : ''}${btn('Sửa', 'edit-connection', 'edit', 'small text', c.id)}${c.status !== 'disconnected' ? btn('Ngắt kết nối', 'disconnect-connection', 'close', 'small danger', c.id) : btn('Xóa kết nối', 'delete-connection', 'close', 'small danger', c.id)}</div></div></div></template></article>
-`;};
-    const connectedHtml=groupConnections(connected).map(group=>`<section class="channel-group" data-channel-group="${group.key}"><h3 class="channel-group-heading">${group.label}<span class="channel-group-count">(${group.channels.length})</span></h3><div class="connection-grid">${group.channels.map(renderChannel).join('')}</div></section>`).join('');
+    const canManage=S.user.role==='owner';
+    const channels=S.connections.filter(c=>c.mode!=='demo'&&c.status!=='demo'&&!c.deletedAt);
+    const needsReconnect=channels.filter(connectionNeedsReconnect);
+    const renderChannel=c=>{
+      const platform=connectionPlatform(c),{name,account,label}=connectionIdentity(c,platform);
+      const url=connectionProfileURL(c),profile=c.profileUrl?.startsWith('https://')?c.profileUrl:'';
+      const provider=S.providers[c.provider],config=S.oauthConfiguration?.[c.provider];
+      const connected=c.status==='connected',activeZalo=c.provider==='zalo_personal'&&c.listenerState==='listening'&&connected;
+      const needsConnection=c.mode==='api'&&!connectionInProgress(c)&&(!connected||connectionNeedsReconnect(c));
+      const reconnect=connected||c.status==='disconnected'||connectionNeedsReconnect(c);
+      const connectLabel=reconnect?'Kết nối lại':'Kết nối';
+      const missingOAuth=provider?.oauth&&config?.missing?.length;
+      let connect='';
+      if(c.mode==='api'||provider?.oauth){
+        if(c.provider==='zalo_personal')connect=btn(reconnect?'Quét lại mã QR':'Quét mã QR','quick-zalo-qr','','small',c.id);
+        else if(provider?.oauth)connect=`<button type="button" class="btn small" data-action="${config?.ready?'oauth-connect':'oauth-help'}" data-provider="${e(c.provider)}" data-id="${e(c.id)}">${config?.ready?connectLabel:'Xem cấu hình OAuth'}</button>`;
+        else connect=btn(connectLabel,'edit-connection','','small',c.id);
+      }
+      const cleanup=btn('Xóa kết nối','delete-connection','close','small danger',c.id);
+      const check=connectionCheckButton(c,'test-connection');
+      const capabilityCheck=connectionCheckButton(c,'check-social-health');
+      const oAuthError=connectionErrorMessage(c.provider,c.oauthError);
+      return `<article class="connection-card channel-card" tabindex="0" data-action="channel-details" data-id="${e(c.id)}" aria-label="Quản lý kênh ${e(label)}">
+        <header class="channel-card-header">
+          ${url?`<a href="${e(url)}" target="_blank" rel="noopener noreferrer" aria-label="Mở trang ${e(platform)}">${social(c.provider,true)}</a>`:social(c.provider,true)}
+          <div class="channel-card-heading">
+            <div class="channel-platform">${e(platform)}</div>
+            <h3>${e(name)}</h3>
+            ${account&&account!==name?`<div class="channel-account">${e(account)}</div>`:''}
+            ${connectionHealthBadge(c)}
+          </div>
+        </header>
+        ${needsConnection&&!reconnect&&!account?`<p class="channel-card-note">Chưa có tài khoản hoặc ID kênh.</p>`:''}
+        ${missingOAuth&&needsConnection?`<p class="channel-card-note">Máy chủ chưa cấu hình OAuth ${e(platform)}. Quản trị viên cần bổ sung ${e(config.missing.join(', '))}.</p>`:''}
+        ${connectionHealthSummary(c)}
+        <div class="channel-actions">
+          ${canManage&&needsConnection?connect:''}
+          ${canManage&&connected&&c.mode==='api'&&c.provider!=='zalo_personal'?check+capabilityCheck:''}
+          ${canManage&&activeZalo?btn('Đồng bộ tin nhắn','sync-zalo','refresh','small',c.id):''}
+          ${canManage&&c.status==='disconnected'?cleanup:''}
+          ${btn('Chi tiết','channel-details','','small',c.id)}
+        </div>
+        <template class="channel-detail-template">
+          <div class="channel-card-body">
+            ${profile?`<a href="${e(profile)}" target="_blank" rel="noopener noreferrer" class="small">Mở trang cá nhân / kênh ↗</a>`:''}
+            ${c.connectionNote?`<p class="help-text">${e(c.connectionNote)}</p>`:''}
+            ${oAuthError&&!connectionNeedsReconnect(c)?`<p class="help-text" role="alert">${e(oAuthError)}</p>`:''}
+            ${c.provider==='zalo_personal'?`<div class="help-text">Nhận tin: ${e(c.listenerState||'Chưa chạy')}<br>${e(c.listenerError||'')}${c.zaloSync?`<br>Đồng bộ: ${e(({running:'Đang tải',complete:'Hoàn tất phần có thể tải',partial:'Một phần',failed:'Lỗi'})[c.zaloSync.status]||c.zaloSync.status)} · ${Number(c.zaloSync.contacts||0)} liên hệ · ${Number(c.zaloSync.messages||0)} tin đã nhận<br>${e(c.zaloSync.error||c.zaloSync.note||'')}`:''}</div>`:''}
+            <p>${e(provider?.hint)}</p>
+            ${socialHealthHTML(c)}
+            <div class="row between wrap" style="margin-top:15px">
+              <span class="muted small">${e(labels[c.mode])}</span>
+              ${canManage?`<div class="channel-actions">
+                ${connect}
+                ${c.mode==='api'&&c.status!=='disconnected'&&c.provider!=='zalo_personal'?check+(connected?capabilityCheck:''):''}
+                ${c.provider==='zalo_personal'&&['connected','error'].includes(c.status)&&!connectionInProgress(c)?btn('Đồng bộ tin nhắn','sync-zalo','refresh','small',c.id)+btn('Tải thêm lịch sử','sync-zalo-older','','small',c.id):''}
+                ${btn('Sửa','edit-connection','edit','small text',c.id)}
+                ${c.status==='disconnected'?cleanup:btn('Ngắt kết nối','disconnect-connection','close','small danger',c.id)}
+              </div>`:''}
+            </div>
+          </div>
+        </template>
+      </article>`;
+    };
+    const connectedHtml=groupConnections(channels).map(group=>`<section class="channel-group" data-channel-group="${group.key}"><h3 class="channel-group-heading">${group.label}<span class="channel-group-count">(${group.channels.length})</span></h3><div class="connection-grid">${group.channels.map(renderChannel).join('')}</div></section>`).join('');
 
     // Vùng các nhóm icon ĐỢI kết nối (Tạo quick connect icon)
     const availableHtml = Object.entries(S.providers).map(([k, v]) => {
@@ -426,7 +483,10 @@ function settingsPage() {
     html = `
 
 <div class="section-title" style="margin-bottom:15px"><h2>Kênh đã thêm</h2></div>
-<div id="connection-health-banner">${needsReconnect.length?`<section class="notice" aria-label="Kênh cần kết nối lại"><div><strong>Kênh cần kết nối lại</strong><ul>${needsReconnect.map(c=>`<li>${e(connectionName(c))} ${reconnectButton(c)}</li>`).join('')}</ul></div></section>`:''}</div>
+<div id="connection-health-banner">${needsReconnect.length?`<section class="notice channel-reconnect-banner" aria-label="Kênh cần kết nối lại">
+  <strong>Cần kết nối lại (${needsReconnect.length})</strong>
+  <ul class="channel-reconnect-list">${needsReconnect.map(c=>`<li><button type="button" class="text-btn" data-action="locate-channel" data-id="${e(c.id)}">${e(connectionIdentity(c,connectionPlatform(c)).label)}</button></li>`).join('')}</ul>
+</section>`:''}</div>
 <div class="channel-groups">${connectedHtml}</div><div class="connection-grid" id="drive-connected-slot"></div>${connectedHtml ? '' : `<div id="channels-empty">${empty('Chưa có kênh nào', 'Chọn một nền tảng bên dưới để bắt đầu.')}</div>`}
 <div class="section-title" style="margin-bottom:15px"><h2>Thêm kênh</h2></div>
 <div class="connection-grid">${availableHtml}${S.user.role==='owner'?'<button type="button" class="connection-card" data-pos="settings"><h3>Pancake POS</h3><p class="muted small">Sản phẩm · khách hàng · đơn hàng · vận chuyển</p></button>':''}<div id="drive-available-slot" style="display:contents"></div></div>
@@ -448,6 +508,70 @@ function settingsPage() {
 }
 
 function modal(name, body, footer = '', wide = false) { $('#modal-root').innerHTML = `<div class="modal-backdrop"><section class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><h2 id="modal-title">${name}</h2><button class="icon-btn" data-action="close-modal" aria-label="Đóng">${icon('close')}</button></header><div class="modal-body">${body}</div>${footer ? `<footer class="modal-footer">${footer}</footer>` : ''}</section></div>`; document.body.style.overflow = 'hidden'; setTimeout(() => $('.modal input:not([type=hidden]),.modal textarea,.modal button')?.focus(), 50); }
+const connectionChecks=new Map();
+const connectionPlatform=c=>S.providers[c.provider]?.label||c.provider;
+const connectionCheckLabels={'test-connection':'Kiểm tra kết nối','check-social-health':'Kiểm tra API từng chức năng'};
+const channelCard=id=>document.querySelector(`.channel-card[data-id="${CSS.escape(id)}"]`);
+
+function connectionCheckButton(c,action){
+  const current=connectionChecks.get(c.id),running=current===action;
+  return `<button type="button" class="btn small" data-action="${action}" data-id="${e(c.id)}" ${current?'disabled':''} aria-busy="${running}">${running?'Đang kiểm tra…':connectionCheckLabels[action]}</button>`;
+}
+
+function paintConnectionCheckButtons(id){
+  const current=connectionChecks.get(id);
+  for(const button of document.querySelectorAll(`button[data-id="${CSS.escape(id)}"][aria-busy]`)){
+    const action=button.dataset.action,running=current===action;
+    button.disabled=!!current;
+    button.setAttribute('aria-busy',running);
+    button.textContent=running?'Đang kiểm tra…':connectionCheckLabels[action];
+  }
+}
+
+function openChannelDetails(id,expanded=false){
+  const c=find('connections',id),content=channelCard(id)?.querySelector('template.channel-detail-template');
+  if(!c||!content)return;
+  modal(e(connectionIdentity(c,connectionPlatform(c)).label),connectionHealthSummary(c)+content.innerHTML,btn('Đóng','close-modal'));
+  const dialog=$('#modal-root [role=dialog]');
+  dialog.dataset.channelId=id;
+  if(expanded)dialog.querySelector('details.social-health').open=true;
+}
+
+async function runConnectionCheck(id,action){
+  const c=find('connections',id);
+  if(!c||connectionChecks.has(id))return;
+  const name=connectionIdentity(c,connectionPlatform(c)).label;
+  const dialog=$('#modal-root [role=dialog]');
+  const inChannelDialog=dialog?.dataset.channelId===id;
+  const expanded=inChannelDialog&&dialog.querySelector('details.social-health')?.open;
+  connectionChecks.set(id,action);
+  paintConnectionCheckButtons(id);
+  let message,failed=false;
+  try{
+    const capabilityCheck=action==='check-social-health';
+    const result=await api(`/connections/${encodeURIComponent(id)}/${capabilityCheck?'health':'test'}`,{method:'POST',body:{}});
+    const issue=result.checks?.find(check=>check.status==='error');
+    failed=!!issue;
+    message=issue?connectionErrorMessage(c.provider,issue)||'Một số chức năng cần xử lý.':capabilityCheck?'Đã kiểm tra các chức năng API.':result.message;
+  }catch(error){
+    failed=true;
+    message=connectionErrorMessage(c.provider,error);
+  }
+  try{
+    await refresh();
+  }catch{
+    message=[message,'Chưa tải lại được trạng thái kênh.'].filter(Boolean).join(' ');
+    failed=true;
+  }finally{
+    connectionChecks.delete(id);
+    if(inChannelDialog&&dialog.isConnected)openChannelDetails(id,expanded);
+    paintConnectionCheckButtons(id);
+  }
+  $('#toast-root .connection-check-toast')?.remove();
+  toast(`${name} · ${message||'Đã kiểm tra kết nối.'}`,failed);
+  $('#toast-root').lastElementChild?.classList.add('connection-check-toast');
+}
+
 function closeModal() { if ($('.upload-progress')) { toast('Đợi tải media xong trước khi đóng.', true); return; } $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; modalKind = ''; modalRecord = null; }
 const formFooter = (text = 'Lưu thay đổi', form = 'record-form') => `${btn('Hủy', 'close-modal')}<button class="btn primary" type="submit" form="${form}">${icon('check', 16)}${text}</button>`;
 function recordModal(kind, id, defaults = {}) {
@@ -683,7 +807,13 @@ document.addEventListener('click', async event => {
     if(action==='library-history-sort'){libraryHistorySort={key:id,direction:libraryHistorySort.key===id?-libraryHistorySort.direction:1};const y=scrollY;render();scrollTo(0,y);return;}
     if(action==='retry-module'){delete routeModules[id]?.error;render();return;}
     if(action==='retry-page'){routeLoadError=null;render();return;}
-    if(action==='channel-details'){const content=target.querySelector('template.channel-detail-template');if(content)modal(target.querySelector('h3')?.textContent||'Thông tin kênh',connectionHealthSummary(find('connections',id)||{})+content.innerHTML,btn('Đóng','close-modal'));return;}
+    if(action==='channel-details'){openChannelDetails(id);return;}
+    if(action==='locate-channel'){
+      const card=channelCard(id);
+      card?.scrollIntoView({block:'center'});
+      card?.focus({preventScroll:true});
+      return;
+    }
     if (action === 'retry-load') { target.disabled = true; try { await boot(); } finally { target.disabled = false; } return; }
     if (action === 'menu') { document.body.classList.toggle('menu-open'); return; }
     if (action === 'filter') { filter = id; query = ''; render(); return; }
@@ -773,12 +903,11 @@ document.addEventListener('click', async event => {
     if (action === 'merge-customer') { modalKind = 'merge'; modalRecord = find('customers', id); modal('Gộp hồ sơ khách', `<form id="merge-form"><div class="form-error"></div><p class="help-text" style="margin-bottom:17px">Chuyển quan hệ đơn và hội thoại của <strong>${e(modalRecord.name)}</strong> sang hồ sơ đích. Giữ bản ghi nguồn và audit. Bản này chưa có nút hoàn tác gộp tự động; hãy xác minh hai hồ sơ cùng một người.</p>${select('Hồ sơ đích', 'target', S.customers.filter(c => c.id !== id && !c.mergedInto).map(c => [c.id, c.name + ' · ' + c.phone]), '', 'required')}<label class="check-label"><input type="checkbox" required>Tôi đã xác minh đây là cùng một khách hàng</label></form>`, formFooter('Gộp hồ sơ', 'merge-form')); return; }
     if (action === 'import-customers') { modal('Nhập khách hàng từ JSON', `<form id="import-form"><div class="form-error"></div><p class="help-text" style="margin-bottom:15px">Dán mảng tối đa 1.000 khách. Trùng số điện thoại sẽ bỏ qua. Không tự bật đồng ý marketing.</p>${area('Dữ liệu', 'rows', '[\n  {"name":"Tên khách","phone":"0900000000","email":"","address":""}\n]', 'required style="min-height:210px"')}<div id="import-result"></div></form>`, formFooter('Nhập khách hàng', 'import-form')); return; }
     if (action === 'new-connection' || action === 'edit-connection') { modalKind = 'connections'; modalRecord = action === 'edit-connection' ? find('connections', id) : null; const initialProvider = modalRecord?.provider || target.dataset.provider || 'zalo_personal', initialMode = (modalRecord?.mode==='assisted'?'assisted':'api'); modal(modalRecord ? 'Sửa kênh kết nối' : 'Thêm kênh mới', `<form id="record-form"><div class="form-error"></div>${select('Nền tảng', 'provider', Object.entries(S.providers).map(([k, v]) => [k, v.label]), initialProvider)}<p class="help-text" id="provider-hint" style="margin-top:-10px;margin-bottom:15px">${e(S.providers[initialProvider].hint)}${initialProvider === 'zalo_personal' ? ` <a href="#" data-action="toggle-zalo-guide" style="color:var(--primary);text-decoration:none" title="Xem hướng dẫn chi tiết">${icon("help", 15)}</a>` : ''}</p><div id="zalo-guide-content" style="display:none;background:var(--surface-sunken);padding:12px;border-radius:8px;margin-top:-5px;margin-bottom:15px;font-size:13px"><p style="margin:0 0 8px 0;font-weight:600">Cách lấy Cookie Zalo Web:</p><ol style="margin:0;padding-left:20px;line-height:1.5"><li>Mở tab mới, vào <strong>chat.zalo.me</strong> và đăng nhập.</li><li>Bấm <strong>F12</strong> mở DevTools &gt; chọn tab <strong>Network</strong>.</li><li>Bấm <strong>F5</strong> tải lại trang.</li><li>Bấm vào một request bất kỳ (ví dụ: <code>sticker_detail</code>, <code>poll</code>...).</li><li>Bên phải chọn tab <strong>Headers</strong> &gt; <strong>Request Headers</strong>.</li><li>Tìm dòng <strong>cookie:</strong>, chuột phải vào giá trị dài ngoằng đó chọn <strong>Copy value</strong> rồi dán vào ô Token bên dưới.</li></ol></div>${field('Tên hiển thị (Tự do)', 'name', modalRecord?.name || S.providers[initialProvider].label, 'text', 'required')}${select('Chế độ', 'mode', [['api', 'API thực tế'], ['assisted', 'Hỗ trợ đăng thủ công']], initialMode)}<div class="api-fields ${initialMode === 'api' ? '' : 'hidden'}">${field('Access Token / API Key / Zalo Cookie (Tùy kênh)', 'token', '', 'password', 'autocomplete="new-password" placeholder="Token hoặc mật khẩu ứng dụng (Bluesky)..."')}${field('Tài khoản cần kết nối (handle hoặc ID)', 'expectedAccount', modalRecord?.expectedAccount || '', 'text', 'autocomplete="off"')}${field('Liên kết hồ sơ', 'profileUrl', modalRecord?.profileUrl || '', 'url')}${field('Account ID / Page ID (Tùy kênh)', 'accountId', modalRecord?.accountId || '', 'text', 'placeholder="ID..."')}${field('Cấu hình API bổ sung (JSON)', 'config', modalRecord?.config || '', 'text', 'placeholder="{}"')}</div></form>`, formFooter(modalRecord ? 'Lưu thay đổi' : 'Thêm kênh', 'record-form')); return; }
-    if(action==='check-social-health'){target.disabled=true;target.textContent='Đang kiểm tra…';try{await api(`/connections/${id}/health`,{method:'POST',body:{}});await refresh();toast('Đã kiểm tra API; xem kết quả trên thẻ kênh.');}finally{target.disabled=false;}return;}
     if(action==='share-comment'){target.disabled=true;try{await api(`/messages/${id}/share`,{method:'POST',body:{}});await refresh();toast('Đã chia sẻ trên Bluesky.');}finally{target.disabled=false;}return;}
-    if (action === 'test-connection') { target.disabled = true; const inDialog=!!target.closest('[role=dialog]');let r;try{r=await api(`/connections/${id}/test`, { method: 'POST', body: {} });}finally{await refresh();target.disabled=false;if(inDialog){const card=document.querySelector('.channel-card[data-id="'+CSS.escape(id)+'"]'),content=card?.querySelector('template.channel-detail-template');if(content)modal(card.querySelector('h3')?.textContent||'Thông tin kênh',connectionHealthSummary(find('connections',id)||{})+content.innerHTML,btn('Đóng','close-modal'));}} toast(r.message || 'Kết nối thành công.'); return; }
-    if (action === 'disconnect-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Ngắt kết nối nền tảng', `<div class="stack"><p>Bạn có chắc muốn ngắt kết nối <strong>${e(connectionName(connection))}</strong>?</p><div class="notice">Token và thông tin xác thực lưu trên máy sẽ bị xóa. Các lịch đăng chưa chạy của kênh sẽ bị hủy; nội dung, bài đã đăng và lịch sử hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Ngắt kết nối', 'confirm-disconnect-connection', 'close', 'danger', connection.id)}`); return; }
+    if (action === 'test-connection' || action === 'check-social-health') { await runConnectionCheck(id,action); return; }
+    if (action === 'disconnect-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Ngắt kết nối nền tảng', `<div class="stack"><p>Bạn có chắc muốn ngắt kết nối <strong>${e(connectionIdentity(connection,connectionPlatform(connection)).label)}</strong>?</p><div class="notice">Token và thông tin xác thực lưu trên máy sẽ bị xóa. Các lịch đăng chưa chạy của kênh sẽ bị hủy; nội dung, bài đã đăng và lịch sử hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Ngắt kết nối', 'confirm-disconnect-connection', 'close', 'danger', connection.id)}`); return; }
     if (action === 'confirm-disconnect-connection') { target.disabled = true; await api(`/records/connections/${id}`, { method: 'DELETE', body: {} }); closeModal(); await refresh(); toast('Đã ngắt kết nối nền tảng và xóa thông tin xác thực cục bộ.'); return; }
-    if (action === 'delete-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Xóa kết nối', `<div class="stack"><p>Xóa <strong>${e(connectionName(connection))}</strong> khỏi danh sách kênh?</p><div class="notice">Kết nối sẽ bị ẩn khỏi Cài đặt và không thể chọn để đăng bài. Lịch sử nội dung và hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Xóa kết nối', 'confirm-delete-connection', 'close', 'danger', connection.id)}`); return; }
+    if (action === 'delete-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Xóa kết nối', `<div class="stack"><p>Xóa <strong>${e(connectionIdentity(connection,connectionPlatform(connection)).label)}</strong> khỏi danh sách kênh?</p><div class="notice">Kết nối sẽ bị ẩn khỏi Cài đặt và không thể chọn để đăng bài. Lịch sử nội dung và hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Xóa kết nối', 'confirm-delete-connection', 'close', 'danger', connection.id)}`); return; }
     if (action === 'confirm-delete-connection') { target.disabled = true; await api(`/records/connections/${id}`, { method: 'DELETE', body: { remove: true } }); closeModal(); await refresh(); toast('Đã xóa kết nối khỏi danh sách.'); return; }
     if (action === 'oauth-help') { const provider = target.dataset.provider, config = S.oauthConfiguration?.[provider], missing = config?.missing || []; modal('Chưa đủ cấu hình OAuth', `<div class="stack"><p>Để kết nối <strong>${e(S.providers[provider]?.label || provider)}</strong>, thêm các biến sau vào file <span class="mono">.env</span> rồi khởi động lại máy chủ:</p><div class="notice"><strong>${e(missing.join('\n'))}</strong></div>${config?.callback ? `<p class="help-text">Callback cần khai báo tại nền tảng:<br><span class="mono">${e(config.callback)}</span></p>` : ''}</div>`, btn('Đóng', 'close-modal', '', 'primary')); return; }
     if (action === 'quick-oauth' || action === 'oauth-connect' || action==='oauth-continue') {
@@ -812,20 +941,20 @@ document.addEventListener('click', async event => {
       try {
         let c = id ? S.connections.find(x => x.id===id&&x.provider==='zalo_personal') : S.connections.find(x => x.provider === 'zalo_personal' && x.status !== 'connected');
         if(id&&!c)throw Error('Không tìm thấy kết nối Zalo cần khôi phục.');
-        if(id&&c.status==='connected')throw Error('Kênh này đang kết nối. Chỉ quét QR lại khi phiên đã dừng.');
+        if(id&&c.status==='connected'&&c.listenerState==='listening')throw Error('Kênh Zalo đang nhận tin.');
         if (!c) {
           c = await api('/records/connections', { method: 'POST', body: { name: 'Zalo cá nhân', provider: 'zalo_personal', mode: 'api', status: 'pending' } });
         }
-        const id = c.id;
-        const r = await api(`/connections/${id}/zalo-qr`, { method: 'POST', body: {} });
+        const channelId = c.id;
+        const r = await api(`/connections/${encodeURIComponent(channelId)}/zalo-qr`, { method: 'POST', body: {} });
         const imgSrc = r.image.startsWith('data:') ? r.image : 'data:image/png;base64,' + r.image;
         modal('Quét mã QR Zalo', `<div style="text-align:center;padding:15px"><p>Mở ứng dụng Zalo trên điện thoại và quét mã bên dưới để kết nối với hệ thống.</p><img src="${imgSrc}" id="zalo-qr-img" style="max-width:250px;border-radius:10px;margin:20px auto;display:block;border:1px solid var(--line)"><p class="muted small">Nếu mã QR hết hạn (khoảng 1-2 phút), hãy đóng hộp thoại và tạo lại mã mới.</p></div>`);
         const checkInterval = setInterval(async () => {
           if (!$('#zalo-qr-img')) { clearInterval(checkInterval); return; }
           try {
             const state = await api('/state');
-            const conn = state.connections.find(x => x.id === id);
-            if (conn && conn.status === 'connected') {
+            const conn = state.connections.find(x => x.id === channelId);
+            if (conn?.status==='connected'&&conn.listenerState==='listening') {
               clearInterval(checkInterval);
               S = state;
               closeModal();

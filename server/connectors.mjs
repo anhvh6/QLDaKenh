@@ -1,3 +1,4 @@
+import {isInvalidGrant} from '../public/connection-errors.js';
 import {checkMetaProcessing} from './meta-processing.mjs';
 import {hashtags,threadsTopic} from '../public/platform-text-rules.js';
 import {replySocial,blueskyInteraction,removeBlueskyLike,mastodonReaction} from './social-replies.mjs';
@@ -34,11 +35,14 @@ export async function remote(url, options = {}) {
   if(options.method==='DELETE'&&res.status===204&&!raw.trim())return {};
   if(readOnly&&res.status===206&&new URL(url).origin==='https://mastodon.social'&&new URL(url).pathname.startsWith('/api/v1/media/'))return {};
   let data,responseFormat='json'; try { data = parseProviderJSON(raw); } catch { responseFormat=/^\s*</.test(raw)?'html':'text'; data = { message: /^\s*</.test(raw)?`API nền tảng trả về trang HTML (${res.status}) thay vì JSON.`:raw.slice(0,300) }; }
+  const host = new URL(url).hostname;
+  const googleErrorResponse = host.endsWith('.googleapis.com') && (host==='oauth2.googleapis.com'||!res.ok||data?.error||data?.message||responseFormat!=='json');
+  const invalidGoogleGrant = googleErrorResponse && (isInvalidGrant(data)||(!res.ok||responseFormat!=='json')&&isInvalidGrant(raw));
   const providerError = data.error && (typeof data.error === 'object' ? data.error.code && !['ok', 0, '0'].includes(data.error.code) : data.error !== 0);
-  if (responseFormat!=='json' || !res.ok || providerError || new URL(url).hostname==='api.tumblr.com'&&Number(data.meta?.status)>=400) {
+  if (responseFormat!=='json' || !res.ok || invalidGoogleGrant || providerError || new URL(url).hostname==='api.tumblr.com'&&Number(data.meta?.status)>=400) {
     const error = data.error && typeof data.error === 'object' ? data.error : {};
     const tumblrDetails=new URL(url).hostname==='api.tumblr.com'?(data.errors||[]).map(e=>[e.code,e.title||e.detail||e.message].filter(Boolean).join(': ')).join(' · '):'';
-    const googleError = googleAPIError(url, data);
+    const googleError = googleAPIError(url, invalidGoogleGrant ? {error:'invalid_grant'} : data);
     const rawMessage = googleError?.message || error.message || data.message || data.detail || tumblrDetails || data.meta?.msg || (typeof data.error==='string'?data.error:'') || `API trả về ${res.status}`;
     const message = new URL(url).hostname==='open.tiktokapis.com'&&tiktokProviderMessage(error.code) || (/credits? depleted/i.test(String(rawMessage))
       ? 'Hạn mức API của ứng dụng X đã hết. Hãy mua hoặc nạp thêm credits trong X Developer Console rồi thử lại.'
@@ -47,8 +51,8 @@ export async function remote(url, options = {}) {
         : new URL(url).hostname === 'graph.threads.net' && Number(error.code) === 10
           ? 'Threads từ chối quyền API. Kiểm tra quyền của thao tác trong Meta App Dashboard và kết nối lại Threads (đọc bình luận: threads_read_replies; quản lý trả lời: threads_manage_replies; xóa bài: threads_delete).'
           : rawMessage);
-    const details = [message, (googleError?.code ?? error.code) != null ? `code ${googleError?.code ?? error.code}` : '', error.error_subcode != null ? `subcode ${error.error_subcode}` : '', error.error_user_msg || '', error.fbtrace_id ? `trace ${error.fbtrace_id}` : ''].filter(Boolean);
-    throw Object.assign(new Error(details.join(' · ').slice(0, 700)), { status: 502, providerStatus: res.status, unknown:!readOnly&&(res.status>=500||res.ok),responseFormat,providerHost:new URL(url).hostname,providerPath:new URL(url).pathname, providerCode: googleError?.code ?? error.code ?? (typeof data.error==='string'?data.error:undefined), reconnectRequired:googleError?.reconnectRequired||false, providerData:data, providerSubcode: error.error_subcode, retryable:readOnly&&(res.ok||res.status===429||res.status>=500||responseFormat==='html'&&res.status===403||error.is_transient===true) });
+    const details = googleError?.code === 'invalid_grant' ? [message] : [message, (googleError?.code ?? error.code) != null ? `code ${googleError?.code ?? error.code}` : '', error.error_subcode != null ? `subcode ${error.error_subcode}` : '', error.error_user_msg || '', error.fbtrace_id ? `trace ${error.fbtrace_id}` : ''].filter(Boolean);
+    throw Object.assign(new Error(details.join(' · ').slice(0, 700)), { status: 502, providerStatus: res.status, unknown:!invalidGoogleGrant&&!readOnly&&(res.status>=500||res.ok),responseFormat,providerHost:new URL(url).hostname,providerPath:new URL(url).pathname, providerCode: googleError?.code ?? error.code ?? (typeof data.error==='string'?data.error:undefined), reconnectRequired:googleError?.reconnectRequired||false, providerData:data, providerSubcode: error.error_subcode, retryable:!invalidGoogleGrant&&readOnly&&(res.ok||res.status===429||res.status>=500||responseFormat==='html'&&res.status===403||error.is_transient===true) });
   }
   return data;
 }
@@ -63,7 +67,7 @@ export async function refreshedToken(c) {
   if (['youtube', 'blogger'].includes(c.provider)) { const client=googleRefreshClient(current); data = await remote('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, refresh_token: current.refreshToken, grant_type: 'refresh_token' }) }); }
   else if (c.provider === 'x') {
     if (!process.env.X_CLIENT_ID || !process.env.X_CLIENT_SECRET) throw new Error('Thiếu X_CLIENT_ID hoặc X_CLIENT_SECRET để làm mới phiên X.'); const basic = Buffer.from(`${process.env.X_CLIENT_ID}:${process.env.X_CLIENT_SECRET}`).toString('base64');
-    try { data = await remote('https://api.x.com/2/oauth2/token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ refresh_token: current.refreshToken, grant_type: 'refresh_token', client_id: process.env.X_CLIENT_ID }) }); } catch (error) { throw new Error(`Không thể làm mới phiên X: ${error.message}. Hãy ngắt kết nối và kết nối lại X.`); }
+    try { data = await remote('https://api.x.com/2/oauth2/token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ refresh_token: current.refreshToken, grant_type: 'refresh_token', client_id: process.env.X_CLIENT_ID }) }); } catch (error) { throw Object.assign(new Error(`Không thể làm mới phiên X: ${error.message}`, {cause:error}), {providerCode:error.providerCode, providerStatus:error.providerStatus, retryable:error.retryable, responseFormat:error.responseFormat, networkCode:error.networkCode}); }
   }
   else if (c.provider === 'tiktok') data = await remote('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: process.env.TIKTOK_CLIENT_KEY || '', client_secret: process.env.TIKTOK_CLIENT_SECRET || '', refresh_token: current.refreshToken, grant_type: 'refresh_token' }) });
   else return current.token;
@@ -104,7 +108,7 @@ function graphVersion(c) { const version = c.apiVersion || process.env.META_GRAP
 export async function testConnection(c) {
   if(isExtra(c.provider))return extraProfile(c,remote);
   const s = secret(c.id); if (!s.token) throw new Error('Chưa có access token / API key.'); const id = encodeURIComponent(c.accountId || '');
-  if (c.provider === 'facebook') { const info = await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,name`, { headers: { Authorization: `Bearer ${s.token}` } }); try { await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}/subscribed_apps?subscribed_fields=feed,messages,message_echoes,message_reactions`, { method: 'POST', headers: { Authorization: `Bearer ${s.token}` } }); } catch { } return info; }
+  if (c.provider === 'facebook') { const info = await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,name`, { headers: { Authorization: `Bearer ${s.token}` } }); if(c.status!=='connected')try { await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}/subscribed_apps?subscribed_fields=feed,messages,message_echoes,message_reactions`, { method: 'POST', headers: { Authorization: `Bearer ${s.token}` } }); } catch { } return info; }
   if (c.provider === 'instagram') return remote(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
   if (c.provider === 'threads') return remote(`https://graph.threads.net/v1.0/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
   if (c.provider === 'devto') return remote('https://dev.to/api/users/me', { headers: { 'api-key': s.token, Accept: 'application/vnd.forem.api-v1+json' } });

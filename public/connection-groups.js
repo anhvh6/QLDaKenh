@@ -1,11 +1,15 @@
-import {connectionState} from './connection-health-model.js';
+import {connectionInProgress,connectionState} from './connection-health-model.js';
 export const connectionGroups=[['attention','Cần xử lý'],['connecting','Đang kết nối'],['pending','Chưa xác thực'],['connected','Đã thiết lập'],['manual','Hỗ trợ thủ công'],['disconnected','Đã ngắt']];
 export function connectionGroup(c){
  if(c.status==='disconnected')return 'disconnected';
  if(c.mode==='assisted')return 'manual';
- if(['connecting','reconnecting'].includes(c.status)||['connecting','reconnecting','waiting_key'].includes(c.listenerState))return 'connecting';
- if(c.status==='error'||(c.connectionCheck||c.publishingCheck)&&['failed','blocked'].includes(connectionState(c).tone)||c.health?.checks?.some(x=>x.status==='error')||(c.provider==='zalo_personal'&&c.status==='connected'&&c.listenerState!=='listening'))return 'attention';
- return c.status==='connected'?'connected':'pending';
+ if(connectionInProgress(c))return 'connecting';
+ const state=connectionState(c);
+ if(state.status==='auth_required'||c.provider==='facebook'&&state.status==='permission_required')return 'attention';
+ if(c.provider==='zalo_personal'&&c.status==='connected'&&c.listenerState!=='listening')return 'attention';
+ if(c.status==='connected')return ['failed','blocked'].includes(state.tone)?'attention':'connected';
+ if(c.status==='error'&&(c.verifiedAt||c.connectionCheck?.lastSuccessAt||c.provider==='zalo_personal'))return 'attention';
+ return 'pending';
 }
 export function groupConnections(channels){
  const real=channels.filter(c=>!c.deletedAt&&c.mode!=='demo'&&c.status!=='demo');
