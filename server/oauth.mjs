@@ -2,7 +2,7 @@ import {connectionErrorMessage} from '../public/connection-errors.js';
 import {extraOAuthRequirements,extraAuthorization,exchangeExtra} from './social-extra-oauth.mjs';
 import {assertIdentity} from './social-extra.mjs';
 import {createHash,randomBytes} from 'node:crypto';
-import {all,get,put,remove,secret,saveSecret,now,audit} from './store.mjs';
+import {all,get,put,remove,secret,saveSecret,now,audit,transaction} from './store.mjs';
 import {remote} from './connectors.mjs';
 import {googleOAuthClient} from './google-oauth-client.mjs';
 import {recordConnectionCheck} from './connection-health.mjs';
@@ -39,9 +39,9 @@ export function startOAuth(user,connection,req){
  const state=randomBytes(24).toString('base64url'),codeVerifier=connection.provider==='x'?verifier():'';
  // Consent can require account/channel selection and an interactive verification.
  // The random state remains bound to the user, provider and channel and is single use.
- put('oauth_states',{id:state,userId:user.id,connectionId:connection.id,provider:connection.provider,expiresAt:Date.now()+30*60*1000});
- if(codeVerifier)saveSecret(`oauth:${state}`,{codeVerifier});
  const redirect=redirectUri(connection.provider,req);let url;
+ put('oauth_states',{id:state,userId:user.id,connectionId:connection.id,provider:connection.provider,authSessionAt:connection.authSessionAt,redirect,expiresAt:Date.now()+30*60*1000});
+ if(codeVerifier)saveSecret(`oauth:${state}`,{codeVerifier});
  if(Object.hasOwn(extraOAuthRequirements,connection.provider))return extraAuthorization(connection,state,redirect,remote);
  if(['facebook','instagram'].includes(connection.provider)){
   const scopes=['pages_show_list','pages_read_engagement','pages_read_user_content','pages_manage_posts','pages_manage_engagement','pages_manage_metadata','pages_messaging','instagram_basic','instagram_content_publish','instagram_manage_contents','instagram_manage_comments','instagram_manage_messages'];
@@ -54,6 +54,7 @@ export function startOAuth(user,connection,req){
   url=`https://x.com/i/oauth2/authorize?${encode({response_type:'code',client_id:env('X_CLIENT_ID'),redirect_uri:redirect,scope:'tweet.read tweet.write users.read offline.access',state,code_challenge:challenge,code_challenge_method:'S256'})}`;
  }else if(['youtube','blogger'].includes(connection.provider)){
   const client=googleOAuthClient(connection,secret);
+  if(!client.clientId||!client.clientSecret){env('GOOGLE_CLIENT_ID');env('GOOGLE_CLIENT_SECRET');}
   saveSecret(`oauth:${state}`,{googleClientId:client.clientId,googleClientSecret:client.clientSecret});
   const scope=connection.provider==='blogger'?'https://www.googleapis.com/auth/blogger':'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl';
   // YouTube channel identities cannot combine unrelated Drive grants.
@@ -106,7 +107,8 @@ async function exchange(provider,code,redirect,state,connection){
   return {accountId:profile.data.id,name:profile.data.username||profile.data.name||'X',avatar:profile.data.profile_image_url||'',token:tokens.access_token,refreshToken:tokens.refresh_token,expiresIn:tokens.expires_in};
  }
  if(provider==='youtube'||provider==='blogger'){
-  const binding=secret(`oauth:${state}`),clientId=binding.googleClientId||env('GOOGLE_CLIENT_ID'),clientSecret=binding.googleClientSecret||env('GOOGLE_CLIENT_SECRET');
+  const binding=secret(`oauth:${state}`),{googleClientId:clientId,googleClientSecret:clientSecret}=binding;
+  if(!clientId||!clientSecret)throw Error('Phiên OAuth Google thiếu cấu hình ứng dụng. Hãy bắt đầu kết nối lại.');
   const tokens=await tokenRequest('https://oauth2.googleapis.com/token',{code,client_id:clientId,client_secret:clientSecret,redirect_uri:redirect,grant_type:'authorization_code'});
   if(!tokens.refresh_token)throw new Error('Google chưa cấp quyền truy cập ngoại tuyến. Hãy kết nối lại và chấp nhận màn hình cấp quyền để có thể đăng theo lịch.');
   const extra={googleClientId:clientId,googleClientSecret:clientSecret};
@@ -134,18 +136,31 @@ export async function finishOAuth(req,res,url){
  try{
   if(url.searchParams.get('error'))throw new Error(url.searchParams.get('error_description')||'Bạn đã hủy cấp quyền.');
   const code=url.searchParams.get('code');if(!code)throw new Error('Nền tảng không trả mã xác thực.');
-  const connection=get('connections',record.connectionId);if(!connection||connection.deletedAt||connection.provider!==provider)throw new Error('Kênh kết nối không còn tồn tại hoặc đã đổi nền tảng.');
-  const profile=Object.hasOwn(extraOAuthRequirements,provider)?await exchangeExtra(provider,code,redirectUri(provider,req),state,connection,remote):await exchange(provider,code,redirectUri(provider,req),state,connection);
+  const connection=get('connections',record.connectionId);
+  const matchesSession=current=>current&&!current.deletedAt&&current.provider===provider&&current.authSessionAt===record.authSessionAt;
+  if(!matchesSession(connection))throw Error('Kênh đã thay đổi. Hãy bắt đầu phiên kết nối mới.');
+  const redirect=record.redirect||redirectUri(provider,req);
+  const profile=Object.hasOwn(extraOAuthRequirements,provider)?await exchangeExtra(provider,code,redirect,state,connection,remote):await exchange(provider,code,redirect,state,connection);
+  if(!matchesSession(get('connections',record.connectionId)))throw Error('Kênh đã thay đổi. Hãy bắt đầu phiên kết nối mới.');
   const candidates=profile.accounts||[profile],profiles=connection.expectedAccount?candidates.filter(item=>{try{assertIdentity(connection,{...item,handle:item.handle||item.name});return true;}catch{return false;}}):candidates;
-  if(!profiles.length)throw new Error(`Chưa được cấp quyền đúng kênh ${connection.expectedAccount}. Hãy chọn lại tài khoản.`);let primaryUsed=false;
+  if(!profiles.length)throw new Error(`Chưa được cấp quyền đúng kênh ${connection.expectedAccount}. Hãy chọn lại tài khoản.`);if(provider==='blogger'&&connection.accountId){
+   const selected=profiles.find(item=>String(item.accountId)===String(connection.accountId));
+   if(!selected)throw Error('Tài khoản Google đã chọn không quản lý blog này.');
+   profiles.sort((a,b)=>Number(b===selected)-Number(a===selected));
+  }
+  let primaryUsed=false;
   for(const item of profiles){
-   let target=all('connections').find(c=>!c.deletedAt&&c.provider===provider&&String(c.accountId||'')===String(item.accountId));if(target?.id===connection.id)primaryUsed=true;
+   let target=String(connection.accountId||'')===String(item.accountId)?get('connections',connection.id):all('connections').find(c=>!c.deletedAt&&c.provider===provider&&String(c.accountId||'')===String(item.accountId));if(target?.id===connection.id)primaryUsed=true;
    if(!target&&!primaryUsed){target=connection;primaryUsed=true;}
    if(!target)target=put('connections',{name:item.name,provider,mode:connection.mode});
-   const previous=secret(target.id);
-   saveSecret(target.id,{...previous,token:item.token,...(item.refreshToken?{refreshToken:item.refreshToken}:{}),...(item.expiresIn?{expiresAt:Date.now()+Number(item.expiresIn)*1000}:{}),...(item.extra||{})});
-   target=put('connections',{...target,name:target.name||item.name,mode:oauthMode(provider,target.mode),...(provider==='facebook'||provider==='instagram'?{apiVersion:target.apiVersion||graphVersion}:{}),accountId:String(item.accountId),remoteName:item.name,avatar:item.avatar,status:'connected',verifiedAt:now(),oauthError:''});
-   put('connections',{...target,health:null,...(['youtube','blogger'].includes(provider)?{publishingCheck:null}:{})});recordConnectionCheck(target);
+   const previous=secret(target.id),authSessionAt=now();
+   transaction(()=>{
+    // Keep webhook configuration, but replace the complete OAuth grant as one unit.
+    const {token,refreshToken,expiresAt,googleClientId,googleClientSecret,scope,...configuration}=previous;
+    saveSecret(target.id,{...configuration,token:item.token,...(item.refreshToken?{refreshToken:item.refreshToken}:{}),...(item.expiresIn?{expiresAt:Date.now()+Number(item.expiresIn)*1000}:{}),...(item.extra||{})});
+    target=put('connections',{...target,name:target.name||item.name,mode:oauthMode(provider,target.mode),...(provider==='facebook'||provider==='instagram'?{apiVersion:target.apiVersion||graphVersion}:{}),accountId:String(item.accountId),remoteName:item.name,avatar:item.avatar,status:'connected',verifiedAt:authSessionAt,authSessionAt,oauthError:'',health:null,publishingCheck:null});
+    recordConnectionCheck(target);
+   });
    audit(record.userId,'oauth_connected',target.id,{provider,accountId:item.accountId});
    // A Page's access token alone is not enough: Facebook only starts sending webhook events (comments, messages)
    // for a Page once it is explicitly subscribed to this app via subscribed_apps. Without this call, the
@@ -155,13 +170,13 @@ export async function finishOAuth(req,res,url){
     audit(record.userId,'oauth_webhook_subscribed',target.id);
     const {hydrateCommentAuthors}=await import('./taophacdo.mjs');
     await hydrateCommentAuthors(target,500);
-   }catch(error){audit(record.userId,'oauth_webhook_subscribe_failed',target.id,{error:error.message});}
+   }catch(error){audit(record.userId,'oauth_webhook_subscribe_failed',target.id,{provider});}
    if(provider==='instagram')try{
     await remote(`https://graph.facebook.com/${graphVersion}/${item.accountId}/subscribed_apps?subscribed_fields=comments,messages,message_reactions,messaging_seen,messaging_postbacks`,{method:'POST',headers:{Authorization:`Bearer ${item.token}`}});
     audit(record.userId,'oauth_webhook_subscribed',target.id,{provider:'instagram'});
-   }catch(error){audit(record.userId,'oauth_webhook_subscribe_failed',target.id,{provider:'instagram',error:error.message});}
+   }catch(error){audit(record.userId,'oauth_webhook_subscribe_failed',target.id,{provider:'instagram'});}
   }
   done(true,`Đã kết nối ${profiles.length} ${provider==='facebook'?'Facebook Page':'tài khoản'}.`);
- }catch(error){const message=(connectionErrorMessage(provider,error)||'Kết nối thất bại.').slice(0,300),connection=get('connections',record.connectionId);if(connection&&!connection.deletedAt)put('connections',{...connection,oauthError:message});audit(record.userId,'oauth_failed',record.connectionId,{provider});done(false,message);}
+ }catch(error){const message=(connectionErrorMessage(provider,error)||'Kết nối thất bại.').slice(0,300),connection=get('connections',record.connectionId);if(connection&&!connection.deletedAt&&connection.authSessionAt===record.authSessionAt)put('connections',{...connection,oauthError:message});audit(record.userId,'oauth_failed',record.connectionId,{provider});done(false,message);}
  finally{try{remove('oauth_states',state);}catch{}try{saveSecret(`oauth:${state}`,{});}catch{}}
 }

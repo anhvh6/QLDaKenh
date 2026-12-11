@@ -26,7 +26,7 @@ test('failed checks persist even while configured status stays connected; sensit
  assert.match(connectionHealthBadge(saved),/Cần kết nối lại/);assert.match(connectionHealthSummary(saved),/Thành công gần nhất/);
 });
 test('a later successful check clears auth error but does not prove publishing permissions',()=>{
- const c=get('connections','health-google');put('connections',{...c,health:{checks:[{key:'profile',status:'error'},{key:'comments',status:'error'}]}});recordConnectionCheck(c);
+ const c=get('connections','health-google');put('connections',{...c,health:{checkedAt:new Date().toISOString(),checks:[{key:'profile',status:'error'},{key:'comments',status:'error'}]}});recordConnectionCheck(c);
  assert.equal(get('connections',c.id).health.checks.length,1);assert.equal(connectionState(get('connections',c.id)).label,'Một số chức năng bị lỗi');
  const fresh={...get('connections',c.id),health:null};assert.equal(connectionState(fresh).label,'API hoạt động');
  assert.equal(connectionState(fresh,Date.now()+86400001).label,'Chưa kiểm tra gần đây');

@@ -43,16 +43,21 @@ async function refreshJobs(){
  if(el&&!copyHold&&renderedJobTables.get(el)!==html){const position=captureCopyScroll();el.innerHTML=html;renderedJobTables.set(el,html);restoreCopyScroll(position);}
  }finally{jobsRefreshing=false;}
 }
+function driveHealthText(){
+ const check=drive?.health;
+ if(!check)return '';
+ return `<p class="help-text" role="status">${Date.now()-Date.parse(check.checkedAt)>=86400000?'Kết quả cũ':'Kiểm tra quyền đọc'} · ${e(new Date(check.checkedAt).toLocaleString('vi-VN'))} · ${e(check.message)}</p>`;
+}
 export function openDriveSettings(){H.modal('Kết nối Google Drive',driveSettings());void refreshDrive().catch(error=>H.toast(error.message,true));}
 function updateDriveCards(){
  const connected=document.querySelector('#drive-connected-slot'),available=document.querySelector('#drive-available-slot');
- if(connected){connected.innerHTML=drive?.connected?`<article class="connection-card channel-card" tabindex="0" data-action="channel-details" aria-label="Quản lý Google Drive"><header class="channel-card-header"><a href="https://drive.google.com/" target="_blank" rel="noopener noreferrer" aria-label="Mở Google Drive"><span class="social large" style="background:#4285f4;color:white" aria-hidden="true">△</span></a><div class="channel-card-heading"><div class="channel-platform">Kho nội dung</div><h3><a href="https://drive.google.com/" target="_blank" rel="noopener noreferrer">Google Drive</a></h3><span class="badge success">Đã kết nối</span></div></header><template class="channel-detail-template"><div class="channel-card-body"><p class="help-text">${drive.folderId?'Thư mục kho: '+e(drive.folderId):'Tự tạo thư mục kho khi tải bài đầu tiên'}</p><div class="channel-actions">${button('Cấu hình','settings')}${button('Ngắt kết nối','disconnect')}</div></div></template></article>`:'';}
- if(available)available.innerHTML=drive?.connected?'':`<button type="button" class="connection-card row" style="text-align:left;border:1px dashed var(--line);gap:12px" data-copy-action="settings" aria-label="Google Drive"><span class="social large" style="background:#4285f4;color:white" aria-hidden="true">△</span><span><strong>Google Drive</strong><span class="help-text" style="display:block">Nhấn để kết nối kho bài đăng</span></span></button>`;
+ if(connected)connected.innerHTML=drive&&(drive.connected||drive.oauthError)?`<article class="connection-card channel-card"><header class="channel-card-header"><a href="https://drive.google.com/" target="_blank" rel="noopener noreferrer" aria-label="Mở Google Drive"><span class="social large" style="background:#4285f4;color:white" aria-hidden="true">△</span></a><div class="channel-card-heading"><div class="channel-platform">Kho nội dung</div><h3>Google Drive</h3><span class="badge ${drive.connected?'success':'failed'}">${drive.connected?'Đã kết nối':'Cần kết nối lại'}</span></div></header>${driveHealthText()}<div class="channel-actions">${drive.connected?button('Kiểm tra quyền đọc','drive-health'):button('Kết nối lại','connect')}${button('Chi tiết','settings')}</div></article>`:'';
+ if(available)available.innerHTML=(drive?.connected||drive?.oauthError)?'':`<button type="button" class="connection-card row" style="text-align:left;border:1px dashed var(--line);gap:12px" data-copy-action="settings" aria-label="Google Drive"><span class="social large" style="background:#4285f4;color:white" aria-hidden="true">△</span><span><strong>Google Drive</strong><span class="help-text" style="display:block">Nhấn để kết nối kho bài đăng</span></span></button>`;
  const health=document.querySelector('#drive-health-slot');
  if(health)health.innerHTML=drive?.oauthError?`<div class="notice"><span>${e(drive.oauthError)}</span>${button('Kết nối lại','connect')}</div>`:'';
  const empty=document.querySelector('#channels-empty');if(empty)empty.hidden=!!drive?.connected;
 }
-function refreshDrive(force=false){if(driveLoading&&!force)return driveLoading;const userId=H?.state?.user?.id,generation=++driveGeneration;const job=(async()=>{const result=await H.api('/drive/config');if(userId!==H?.state?.user?.id||generation!==driveGeneration)return;drive=result;lastDriveRefresh=Date.now();updateDriveCards();const el=document.querySelector('#drive-state');if(el)el.innerHTML=`<p>${drive.oauthError?e(drive.oauthError)+' · ':''}${drive.connected?'✓ Đã kết nối Google Drive'+(drive.account?' · '+e(drive.account):''):drive.configured?'Chưa kết nối Drive của bạn':'Chưa cấu hình ứng dụng Google OAuth'}</p>`;const input=document.querySelector('#drive-folder-form [name=folderId]');if(input&&document.activeElement!==input)input.value=drive.folderId;})().finally(()=>{if(driveLoading===job)driveLoading=null;});driveLoading=job;return job;}
+function refreshDrive(force=false){if(driveLoading&&!force)return driveLoading;const userId=H?.state?.user?.id,generation=++driveGeneration;const job=(async()=>{const result=await H.api('/drive/config');if(userId!==H?.state?.user?.id||generation!==driveGeneration)return;drive=result;lastDriveRefresh=Date.now();updateDriveCards();const el=document.querySelector('#drive-state');if(el)el.innerHTML=`<p>${drive.oauthError?e(drive.oauthError)+' · ':''}${drive.connected?'✓ Đã kết nối Google Drive'+(drive.account?' · '+e(drive.account):''):drive.configured?'Chưa kết nối Drive của bạn':'Chưa cấu hình ứng dụng Google OAuth'}</p>${driveHealthText()}${drive.connected?button('Kiểm tra quyền đọc','drive-health'):''}`;const input=document.querySelector('#drive-folder-form [name=folderId]');if(input&&document.activeElement!==input)input.value=drive.folderId;})().finally(()=>{if(driveLoading===job)driveLoading=null;});driveLoading=job;return job;}
 
 export function enhanceCopy(){enhanceAutomation();if(copyUser!==H?.state?.user?.id){copyUser=H?.state?.user?.id;post=null;jobs=[];sourceInput='';drive=null;driveLoading=null;driveGeneration++;lastDriveRefresh=0;Object.assign(jobView,{search:'',filter:'all',sort:'newest',sortKey:'createdAt',platforms:null,platformOpen:false,selecting:false,selected:new Set()});}if(document.querySelector('#copy-jobs'))void refreshJobs().catch(()=>{});if(document.querySelector('#drive-state,#drive-connected-slot')){updateDriveCards();void refreshDrive().catch(e=>H.toast(e.message,true));}}
 export function initCopy(host){H=host;initAutomation(host);initCopySelection();document.addEventListener('toggle',event=>{if(event.target.isConnected&&event.target.matches?.('.copy-platform-filter'))jobView.platformOpen=event.target.open;},true);document.addEventListener('input',event=>{if(event.target.matches('#copy-preview-form [name=url]'))sourceInput=event.target.value;if(event.target.id==='copy-job-search'){jobView.search=event.target.value;document.querySelector('#copy-jobs').innerHTML=jobRows();}});document.addEventListener('change',event=>{
@@ -97,6 +102,14 @@ export function initCopy(host){H=host;initAutomation(host);initCopySelection();d
   }
   if(action==='retry'){await H.api('/copy/retry',{method:'POST',body:{jobId:el.dataset.id}});await refreshJobs();}
   if(action==='connect'){const r=await H.api('/drive/connect',{method:'POST',body:{}});window.open(r.url,'_blank','noopener');}
+  if(action==='drive-health'){
+   el.textContent='Đang kiểm tra…';
+   try{
+    const report=await H.api('/drive/health',{method:'POST',body:{},signal:AbortSignal.timeout(20000)});
+    if(drive)drive={...drive,health:report};
+    await refreshDrive(true);
+   }finally{el.textContent='Kiểm tra quyền đọc';}
+  }
   if(action==='disconnect'){await H.api('/drive/disconnect',{method:'POST',body:{}});await refreshDrive(true);}
   if(action==='pick-folder')await chooseDriveFolder();
   if(action==='folders')await folderPicker();

@@ -4,9 +4,10 @@ import {connectionErrorMessage,isFacebookPermission,isInvalidGrant} from '../pub
 export function connectionFailure(error={},provider){
  const code=String(error.providerCode||error.code||''),http=Number(error.providerStatus||0);
  if(isInvalidGrant(error)||error.reconnectRequired||http===401||['invalid_client','unauthorized_client','190'].includes(code))return 'auth_required';
+ if(provider==='x'&&(http===402||/credits?[_ -]?depleted|insufficient[_ -]?credits|nạp thêm credits/i.test(code+' '+error.message)))return 'quota_exhausted';
  if(http===429||['quotaExceeded','rateLimitExceeded','80002'].includes(code))return 'rate_limited';
- if(http===403&&error.responseFormat!=='html'||provider==='facebook'&&isFacebookPermission(error))return 'permission_required';
  if(error.networkCode||error.retryable||http>=500||error.responseFormat==='html')return 'temporary_error';
+ if(http===403&&error.responseFormat!=='html'||provider==='facebook'&&isFacebookPermission(error))return 'permission_required';
  return 'error';
 }
 
@@ -22,7 +23,7 @@ function profileFields(c,profile){
  return {
   status:'connected',
   ...(accountId&&(!storedId||canonicalId)?{accountId:String(accountId)}:{}),
-  ...(![c.name,c.remoteName].some(value=>String(value||'').trim())&&name?{remoteName:String(name)}:{}),
+  ...(name&&(![c.name,c.remoteName].some(value=>String(value||'').trim())||c.provider==='tiktok'&&(!c.remoteName||/^tiktok$/i.test(c.remoteName))&&!/^tiktok$/i.test(name))?{remoteName:String(name)}:{}),
   ...(![c.handle,c.expectedAccount].some(value=>String(value||'').trim())&&(storedHandle||handle)?{handle:String(storedHandle||handle)}:{})
  };
 }
@@ -38,7 +39,7 @@ export function connectionCheckMessage(c,error){
 
 export function recordConnectionCheck(c,error=null,source='profile',details=null){
  const current=get('connections',c.id);
- if(!current||current.deletedAt||current.status==='disconnected'||current.provider!==c.provider||current.mode!==c.mode||current.accountId!==c.accountId)return;
+ if(!current||current.deletedAt||current.status==='disconnected'||current.provider!==c.provider||current.mode!==c.mode||current.accountId!==c.accountId||current.authSessionAt!==c.authSessionAt)return;
  const key=source==='publish'?'publishingCheck':'connectionCheck',previous=current[key]||{},checkedAt=new Date().toISOString();
  const attempt=source==='publish'?details:null;
  if(attempt?.dispatchedAt&&previous.publicationId!==attempt.id&&previous.dispatchedAt>attempt.dispatchedAt)return;

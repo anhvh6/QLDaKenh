@@ -12,11 +12,11 @@ test('Like updates count immediately, stays idempotent, and never goes negative'
  const m={id:'a',liked:false,likeCount:2};const liked=commentLikeState(m,true);assert.equal(liked.likeCount,3);assert.equal(m.likeCount,2);assert.equal(commentLikeState(liked,true).likeCount,3);assert.equal(commentLikeState(liked,false).likeCount,2);assert.equal(commentLikeState({liked:true},false).likeCount,0);
 });
 
-import {commentCardTime} from '../public/comment-presentation.js';
+import {commentCardTime,commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates} from '../public/comment-presentation.js';
 import {commentPostMedia} from '../public/comment-post-media.js';
-import {commentPostText,commentPostMediaHTML} from '../public/comment-detail.js';
-test('comment cards use Vietnam today, otherwise dd/mm across UTC midnight and year boundaries',()=>{
- const now='2026-10-20T01:00:00Z';assert.equal(commentCardTime('2026-10-19T18:30:00Z',now),'01:30');assert.equal(commentCardTime('2026-10-19T16:30:00Z',now),'19/10');assert.equal(commentCardTime('2025-12-31T10:00:00Z',now),'31/12');assert.equal(commentCardTime('bad',now),'');
+import {commentPostText,commentPostMediaHTML,initCommentVideo} from '../public/comment-detail.js';
+test('comment cards use Vietnam today, include local time and add the year when it changes',()=>{
+ const now='2026-10-20T01:00:00Z';assert.equal(commentCardTime('2026-10-19T18:30:00Z',now),'01:30');assert.equal(commentCardTime('2026-10-19T16:30:00Z',now),'23:30 · 19/10');assert.equal(commentCardTime('2025-12-31T10:00:00Z',now),'17:00 · 31/12/2025');assert.equal(commentCardTime('bad',now),'');
 });
 test('original post supports albums, direct videos, Instagram media and YouTube embeds',()=>{
  const media=commentPostMedia({full_picture:'https://cdn.test/cover.jpg',attachments:{data:[{subattachments:{data:[{type:'photo',media:{image:{src:'https://cdn.test/photo.jpg'}}},{type:'video_inline',media:{source:'https://cdn.test/clip.mp4',image:{src:'https://cdn.test/poster.jpg'}}}]}}]}});
@@ -27,4 +27,59 @@ test('original post supports albums, direct videos, Instagram media and YouTube 
 });
 test('long original text is collapsed with native Show more and safely escaped',()=>{
  const html=commentPostText('a'.repeat(500)+'<script>bad</script>');assert.match(html,/<details class="comment-post-text">/);assert.match(html,/Xem thêm/);assert.match(html,/Thu gọn/);assert.doesNotMatch(html,/<script>/);assert.doesNotMatch(commentPostText('short'),/<details/);
+});
+
+test('comment triage groups duplicate IDs, keeps separate channels and searches Vietnamese without accents',()=>{
+ const root={id:'root',kind:'comment',connectionId:'fb',externalCommentId:'42',customerId:'person',lastCommentDirection:'incoming',unread:true,lastAt:'2026-12-06',lastMessage:'Đừng quên'};
+ const groups=commentGroups([
+  root,{...root,id:'duplicate'}, {...root,id:'other-channel',connectionId:'second'},
+  {...root,id:'own',externalCommentId:'43',ownComment:true},
+  {...root,id:'resolved',externalCommentId:'44',status:'resolved'},
+  {...root,id:'removed',externalCommentId:'deleted',remoteDeleted:true},{...root,id:'stale',externalCommentId:'deleted'},
+  {...root,id:'fallback',externalCommentId:'45',customerId:null,externalUserId:'abc123',lastCommentDirection:'outgoing',unread:false}
+ ],[{id:'person',name:'Huyền Mướp'}],[{id:'fb',status:'connected',name:'Page'},{id:'second',status:'connected'}]);
+ const view=(tab,query='',channels=null)=>groups.filter(group=>matchesCommentGroup(group,tab,normalizeCommentSearch(query),[],channels));
+ assert.equal(groups.length,5);
+ assert.equal(view('pending','huyen muop').length,2);
+ assert.equal(view('pending','dung quen',['fb']).length,1);
+ assert.equal(view('all').length,4);
+ assert.equal(view('unread').length,2);
+ assert.equal(view('own')[0].name,'Page');
+ assert.equal(view('resolved').length,1);
+ assert.equal(view('all','abc123')[0].name,'Khách #abc123');
+});
+
+test('duplicate messages collapse by external ID and preserve distinct same-text comments and deletions',()=>{
+ const a={id:'a',externalId:'42',text:'same',updatedAt:'2026-12-01'};
+ const later={...a,id:'echo',updatedAt:'2026-12-02'};
+ const b={...a,id:'b',externalId:'43'};
+ assert.deepEqual(distinctCommentMessages([a,later,b]).map(m=>m.id),['echo','b']);
+ const deleted={...a,deletedAt:'2026-12-01'};
+ assert.deepEqual(distinctCommentMessages([deleted,later,b]).map(m=>m.id),['b']);
+});
+
+test('public reply drafts allow an attachment-only send and block blank or in-progress sends',()=>{
+ assert.equal(commentDraftReady('  ',[],false),false);
+ assert.equal(commentDraftReady('  ',['img'],false),true);
+ assert.equal(commentDraftReady('Cảm ơn',[],true),false);
+ assert.ok(publicCommentTemplates.every(t=>t.text&&!t.assetIds));
+});
+
+test('post media prefers an actual photo, and a broken thumbnail shows the original link',()=>{
+ const post={url:'https://www.facebook.com/post',attachments:{data:[{type:'photo',source:'https://www.facebook.com/media',media:{image:{src:'https://cdn.test/photo.jpg'}}}]}};
+ assert.equal(commentPostMedia(post)[0].url,'https://cdn.test/photo.jpg');
+ const html=commentPostMediaHTML(post);
+ assert.match(html,/comment-media-fallback" hidden/);
+ assert.match(html,/href="https:\/\/www.facebook.com\/post"/);
+ const listeners=new Map();
+ const previous=globalThis.document;
+ globalThis.document={addEventListener:(type,listener)=>listeners.set(type,listener)};
+ try{
+  initCommentVideo();
+  const fallback={hidden:true};
+  const image={tagName:'IMG',hidden:false,closest:selector=>selector==='.comment-post-media-item'?{dataset:{},querySelector:()=>fallback}:null};
+  listeners.get('error')({target:image});
+  assert.equal(image.hidden,true);
+  assert.equal(fallback.hidden,false);
+ }finally{globalThis.document=previous;}
 });

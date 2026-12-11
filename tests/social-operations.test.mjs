@@ -24,10 +24,11 @@ test('connection forms cannot create simulated channels through the server',()=>
 
 test('connection badges expose failed authentication, partial API access, and stopped Zalo sessions',()=>{
  assert.match(connectionHealthBadge({status:'connected',connectionCheck:{status:'auth_required'},health:{checks:[{key:'profile',status:'error'}]}}),/Cần kết nối lại/);
- assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'profile',status:'error'}]}}),/Một số chức năng bị lỗi/);
- assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'comments',status:'error'}]}}),/Một số chức năng bị lỗi/);
+ const checkedAt=new Date().toISOString();
+ assert.match(connectionHealthBadge({mode:'api',status:'connected',health:{checkedAt,checks:[{key:'profile',status:'error'}]}}),/Kiểm tra API thất bại/);
+ assert.match(connectionHealthBadge({mode:'api',status:'connected',health:{checkedAt,checks:[{key:'comments',status:'error'}]}}),/Một số chức năng bị lỗi/);
  assert.match(connectionHealthBadge({status:'configured',mode:'api'}),/Chưa xác thực/);
- assert.match(connectionHealthBadge({provider:'zalo_personal',status:'error',listenerState:'stopped'}),/Phiên chưa hoạt động/);
+ assert.match(connectionHealthBadge({provider:'zalo_personal',mode:'api',status:'error',listenerState:'stopped'}),/Phiên chưa hoạt động/);
  assert.match(connectionHealthBadge({provider:'zalo_personal',status:'connected',listenerState:'listening'}),/Đang nhận tin/);
  assert.match(connectionHealthBadge({provider:'zalo_personal',status:'disconnected',health:{checks:[{key:'chat',status:'error'}]}}),/Đã ngắt/);
  const healthy={status:'connected',health:{checks:[{key:'profile',status:'ok'},{key:'comments',status:'ok'}]}};
@@ -88,7 +89,13 @@ test('Bluesky refuses private publication before any network request',async()=>{
 });
 test('capability report distinguishes implemented features from live delivery proof',async()=>{
  assert.equal(socialCan('bluesky','chat'),true);assert.equal(socialCan('bluesky','reply'),true);assert.equal(socialCan('blogger','reply'),false);
- const report=await checkSocialHealth({...bsky,id:'health'},async url=>String(url).includes('createSession')?{did:'did:plc:self',handle:'self.bsky.social',accessJwt:'access',refreshJwt:'refresh'}:String(url).includes('getSession')?{did:'did:plc:self',handle:'self.bsky.social'}:{feed:[]});
+ saveSecret('health',{token:'fixture-app-password'});
+ const report=await checkSocialHealth({...bsky,id:'health'},async (url,options)=>{
+  if(url.includes('createSession')){assert.equal(JSON.parse(options.body).password,'fixture-app-password');return {did:'did:plc:self',handle:'self.bsky.social',accessJwt:'access',refreshJwt:'refresh'};}
+  if(url.includes('getSession'))return {did:'did:plc:self',handle:'self.bsky.social'};
+  if(url.includes('listConvos')){assert.equal(options.headers.Authorization,'Bearer access');return {convos:[]};}
+  assert.match(url,/getAuthorFeed/);return {feed:[]};
+ });
  assert.equal(report.operations.publish.verification,'not_tested');assert.equal(report.operations.chat.verification,'ok');
  assert.ok(!socialHealthHTML({provider:'bluesky',health:{...report,checks:[{key:'comments',status:'error',message:'<script>alert(1)</script>'}]}}).includes('<script>'));
 });
@@ -128,4 +135,122 @@ test('an empty Instagram inbox is not proof that incoming chat works',async()=>{
  const c={id:'empty-ig-inbox',provider:'instagram',accountId:'ig-id',mode:'api',status:'connected'};saveSecret(c.id,{token:'page-token'});
  const report=await checkSocialHealth(c,async url=>url.includes('subscribed_apps')?{data:[{subscribed_fields:['comments','messages']}]}:url.includes('?fields=id,username')?{id:'ig-id',username:'brand'}:{data:[]});
  assert.equal(report.operations.chat.verification,'waiting');assert.match(report.checks.find(x=>x.key==='chat').message,/hội thoại trống/);
+});
+
+test('temporary Meta webhook failures remain warnings with successful data reads',async()=>{
+ const c={id:'facebook-webhook-warning',provider:'facebook',mode:'api',status:'connected',accountId:'123'};
+ saveSecret(c.id,{token:'fixture'});
+ const report=await checkSocialHealth(c,async(url,options)=>{
+  assert.ok(!options.method||options.method==='GET');
+  if(url.includes('subscribed_apps'))throw Object.assign(Error('Temporary failure'),{providerStatus:503});
+  if(url.includes('?fields=id,name'))return {id:'123',name:'QA'};
+  return {data:[{id:'456'}]};
+ });
+ assert.equal(report.checks.find(item=>item.key==='webhook').severity,'warning');
+ assert.equal(report.operations.comments.verification,'ok');
+ assert.match(connectionHealthBadge({...c,connectionCheck:{status:'ok',checkedAt:report.checkedAt},health:report}),/API hoạt động/);
+});
+
+test('Zalo profile read uses the active account and separately reports listener health',async()=>{
+ const c={id:'zalo-profile-fixture',provider:'zalo_personal',mode:'api',status:'connected',listenerState:'listening'};
+ const report=await checkSocialHealth(c,()=>assert.fail('no HTTP gateway'),{zaloProfile:async id=>{
+  assert.equal(id,c.id);return {accountId:'123',name:'QA'};
+ }});
+ assert.deepEqual(report.checks.map(({key,status})=>[key,status]),[['profile','ok'],['chat','ok']]);
+});
+
+test('new remote delete and repost operations use provider endpoints and validate acknowledgements',async()=>{
+ const {deletePublication}=await import('../server/connectors.mjs');
+ const {shareSocialPost}=await import('../server/social-publication-actions.mjs');
+ const channel=(provider,accountId='123')=>{
+  const c={id:'actions-'+provider,provider,accountId,mode:'api',status:'connected'};
+  saveSecret(c.id,{token:'fixture',...(provider==='bluesky'?{refreshToken:'refresh',expiresAt:Date.now()+3600000}:{}),...(provider==='reddit'?{scope:'identity read edit'}:{})});
+  return c;
+ };
+ const mastodon=channel('mastodon');
+ await deletePublication(mastodon,{externalId:'42'},async(url,options)=>{
+  assert.match(url,/statuses\/42$/);assert.equal(options.method,'DELETE');return {id:'42'};
+ });
+ await assert.rejects(shareSocialPost(mastodon,'42',async()=>({id:'99'})),{unknown:true});
+ assert.deepEqual(await shareSocialPost(mastodon,'42',async(url,options)=>{
+  assert.match(url,/statuses\/42\/reblog$/);assert.equal(options.method,'POST');return {id:'99',reblog:{id:'42'}};
+ }),{uri:'99'});
+ assert.deepEqual(await shareSocialPost(channel('x'),'42',async(url,options)=>{
+  assert.match(url,/users\/123\/retweets$/);assert.deepEqual(JSON.parse(options.body),{tweet_id:'42'});return {data:{retweeted:true}};
+ }),{uri:'42'});
+ await deletePublication(channel('bluesky','did:plc:self'),{externalId:'at://did:plc:self/app.bsky.feed.post/key'},async(url,options)=>{
+  assert.match(url,/repo.deleteRecord$/);assert.deepEqual(JSON.parse(options.body),{repo:'did:plc:self',collection:'app.bsky.feed.post',rkey:'key'});return {};
+ });
+ await deletePublication(channel('tumblr','sample'),{externalId:'42'},async(url,options)=>{
+  assert.match(url,/blog\/sample\/post\/delete$/);assert.equal(options.body.get('id'),'42');return {};
+ });
+ let deleted=false;
+ await deletePublication(channel('reddit'),{externalId:'t3_test'},async(url,options)=>{
+  if(url.endsWith('/me'))return {id:'123',name:'qa'};
+  if(url.includes('/api/info'))return {data:{children:deleted?[]:[{data:{name:'t3_test',author:'qa'}}]}};
+  assert.match(url,/api\/del$/);assert.equal(options.body.get('id'),'t3_test');deleted=true;return {};
+ });
+ assert.equal(deleted,true);
+});
+
+test('publication metrics preserve actual zero counts and omit unavailable metrics',async()=>{
+ const {publicationMetrics}=await import('../server/social-metrics.mjs');
+ for(const [provider,id,payload,expected] of [
+  ['facebook','123_456',{likes:{summary:{total_count:2}},comments:{summary:{total_count:0}}},{likes:2,replies:0}],
+  ['instagram','456',{like_count:5,comments_count:1},{likes:5,replies:1}],
+  ['youtube','abcdefghijk',{items:[{id:'abcdefghijk',statistics:{viewCount:'0',commentCount:'3'}}]},{views:0,replies:3}],
+  ['x','456',{data:{id:'456',public_metrics:{like_count:2,retweet_count:3}}},{likes:2,reposts:3}]
+ ]){
+  const c={id:'metrics-'+provider,provider};saveSecret(c.id,{token:'fixture'});
+  assert.deepEqual(await publicationMetrics(c,{externalId:id},async(url,options)=>{
+   assert.ok(url.includes(id));assert.equal(options.headers.Authorization,'Bearer fixture');assert.equal(options.method,undefined);return payload;
+  }),expected);
+ }
+});
+
+test('Drive read check uses the token refresh binding and reads only account and folder metadata',async()=>{
+ const {checkDriveAccess,driveState}=await import('../server/social-copy.mjs');
+ const user={id:'drive-health',role:'owner'};
+ saveSecret('drive-'+user.id,{refreshToken:'fixture-refresh',googleClientId:'fixture-id',googleClientSecret:'fixture-client',folderId:'qa-folder'});
+ const original=global.fetch;
+ try{
+  global.fetch=async(url,options)=>{
+   if(String(url).startsWith('https://oauth2.googleapis.com/')){
+    assert.equal(options.body.get('client_id'),'fixture-id');return Response.json({access_token:'fixture-access'});
+   }
+   assert.equal(new Headers(options.headers).get('Authorization'),'Bearer fixture-access');
+   assert.equal(options.method,undefined);
+   return Response.json(String(url).includes('/about?')?{user:{permissionId:'qa'}}:{id:'qa-folder',mimeType:'application/vnd.google-apps.folder'});
+  };
+  const result=await checkDriveAccess(user);
+  assert.equal(result.status,'ok');assert.deepEqual(driveState(user).health,result);
+ }finally{global.fetch=original;}
+});
+
+test('an older capability report remains dated and no longer controls the channel badge',()=>{
+ const checkedAt=new Date().toISOString(),old=new Date(Date.now()-2*86400000).toISOString();
+ const c={id:'historical-health',provider:'x',mode:'api',status:'connected',authSessionAt:checkedAt,connectionCheck:{status:'ok',checkedAt},health:{checkedAt:old,checks:[{key:'comments',status:'error',failure:'quota_exhausted'}]}};
+ assert.match(socialHealthHTML(c),/Kết quả cũ/);
+ assert.match(connectionHealthBadge(c),/API hoạt động/);
+ assert.match(socialHealthHTML({...c,mode:'assisted'}),/Kết quả cũ/);
+ assert.match(socialHealthHTML({...c,status:'disconnected'}),/Kết quả cũ/);
+});
+
+test('simultaneous comment syncs across reconnect use the renewed session and ignore late old data',async()=>{
+ const first=put('connections',{id:'sync-reconnect',provider:'blogger',mode:'api',status:'connected',accountId:'blog',authSessionAt:'2026-12-10T07:00:00Z'});
+ saveSecret(first.id,{token:'old-fixture'});
+ const started=Promise.withResolvers(),response=Promise.withResolvers();
+ const waiting=syncComments(first,()=>{started.resolve();return response.promise;});
+ await started.promise;
+ const next=put('connections',{...first,authSessionAt:'2026-12-11T07:00:00Z'});
+ saveSecret(first.id,{token:'new-fixture'});
+ let requests=0;
+ const latest=syncComments(next,async(url,options)=>{
+  requests++;assert.equal(options.headers.Authorization,'Bearer new-fixture');return {items:[]};
+ });
+ response.resolve({items:[{id:'obsolete'}]});
+ assert.equal((await waiting).status,'superseded');
+ assert.equal((await latest).status,'ready');
+ assert.equal(get('comment_sync',first.id).authSessionAt,next.authSessionAt);
+ assert.equal(requests,1);
 });

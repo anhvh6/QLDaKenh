@@ -166,3 +166,53 @@ test('X refreshes an expired OAuth token before publishing',async()=>{
   assert.equal(result.externalId,'tweet-1');assert.equal(calls.length,2);assert.equal(calls[0].url,'https://api.x.com/2/oauth2/token');assert.equal(calls[1].options.headers.Authorization,'Bearer fresh-token');
  }finally{globalThis.fetch=original;}
 });
+
+test('Blogger reconnect replaces the old grant and profile and comment sync refresh with the issuing client',async()=>{
+ const {put,secret}=await import('../server/store.mjs');
+ const {finishOAuth}=await import('../server/oauth.mjs');
+ const {testConnection}=await import('../server/connectors.mjs');
+ const {syncComments}=await import('../server/comments.mjs');
+ const c=put('connections',{id:'blogger-reconnect',provider:'blogger',mode:'api',status:'connected',accountId:'qa-blog',googleOAuthClientKey:'qa-client'});
+ saveSecret(c.id,{token:'old-token',refreshToken:'old-refresh',googleClientId:'old-id',googleClientSecret:'old-client',verifyToken:'keep'});
+ saveSecret('google-oauth-client:qa-client',{clientId:'issuing-id',clientSecret:'issuing-client'});
+ const authorizing=new URL(startOAuth(user,c,req).url),state=authorizing.searchParams.get('state');
+ assert.equal(authorizing.searchParams.get('client_id'),'issuing-id');
+ saveSecret('google-oauth-client:qa-client',{clientId:'next-id',clientSecret:'next-client'});
+ const original=global.fetch;
+ try{
+  global.fetch=async(url,options)=>{
+   if(String(url).startsWith('https://oauth2.googleapis.com/')){
+    const fields=new URLSearchParams(options.body);
+    assert.equal(fields.get('client_id'),'issuing-id');
+    assert.equal(fields.get('client_secret'),'issuing-client');
+    return Response.json({access_token:'new-token',refresh_token:'new-refresh',expires_in:3600});
+   }
+   assert.match(String(url),/users\/self\/blogs$/);
+   return Response.json({items:[{id:'another-blog',name:'Other Blog'},{id:'qa-blog',name:'QA Blog'}]});
+  };
+  let location='';
+  const response={writeHead(status,headers){location=headers.Location;},end(){}};
+  await finishOAuth(req,response,new URL('https://hub.example.test/api/oauth/blogger/callback?'+new URLSearchParams({state,code:'fixture'})));
+  assert.match(location,/oauth=success/);
+  const saved=secret(c.id);
+  assert.equal(saved.refreshToken,'new-refresh');assert.equal(saved.googleClientId,'issuing-id');assert.equal(saved.verifyToken,'keep');
+  const connected=get('connections',c.id);assert.equal(connected.accountId,'qa-blog');
+  let refreshes=0;
+  const request=async(url,options)=>{
+   if(String(url).startsWith('https://oauth2.googleapis.com/')){
+    refreshes++;
+    assert.equal(options.body.get('refresh_token'),'new-refresh');
+    assert.equal(options.body.get('client_id'),'issuing-id');
+    assert.equal(options.body.get('client_secret'),'issuing-client');
+    return {access_token:'fresh',expires_in:3600};
+   }
+   assert.equal(options.headers.Authorization,'Bearer fresh');
+   return url.includes('/posts?')?{items:[]}:{id:'qa-blog'};
+  };
+  saveSecret(c.id,{...saved,expiresAt:1});
+  await testConnection(connected,request);
+  saveSecret(c.id,{...secret(c.id),expiresAt:1});
+  assert.equal((await syncComments(connected,request)).status,'ready');
+  assert.equal(refreshes,2);
+ }finally{global.fetch=original;}
+});

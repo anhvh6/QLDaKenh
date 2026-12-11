@@ -20,18 +20,18 @@ import {operationalReportTotals} from './report-model.js';
 import {stateRequests} from './state-request.js';
 import {platformTextIssues} from './platform-text-rules.js';
 import {socialCan} from './social-capabilities.js';
-import {connectionNeedsReconnect,socialHealthHTML,connectionHealthBadge,connectionHealthSummary} from './social-health.js';
+import {connectionNeedsReconnect,socialHealthHTML,connectionHealthBadge,connectionHealthSummary,channelSyncHTML} from './social-health.js';
 import {groupConnections} from './connection-groups.js';
 import {connectionIdentity,connectionProfileURL} from './connection-profile.js';
 import {ensureOrderAddress} from './shipping-address.js';
 import {mediaPicker} from './chat-media-picker.js';
-import {visibleComment,commentMatchesTags,unreadCommentCount,commentLikeState,commentCardTime} from './comment-presentation.js';
+import {commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates,unreadCommentCount,commentLikeState,commentCardTime} from './comment-presentation.js';
 import {calendarEventClass,calendarStateLabel,calendarLegend} from './calendar-presentation.js';
 import {showPublishReview} from './publish-review.js';
 import {enhanceTopicMenus} from './chat-topic-menus.js';
 import {chatTagStyle} from './chat-list-style.js';
-import {commentAwaitingReply,commentProfileURL,commentPrivateChat} from './comment-presentation.js';
-import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,toggleCommentChannel} from './comment-channel-filter.js';
+import {commentProfileURL,commentPrivateChat} from './comment-presentation.js';
+import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
 import {composerType,formatLabels,formatHint} from './composer-format.js';
 import {newComposerChannels,inferredPostType,newComposerWarnings} from './new-composer-model.js';
 import {contentGroups} from './content-groups.js';
@@ -67,8 +67,8 @@ import { icon } from './icons.js';
 import { initCare, carePage, enhanceCare } from './care.js';
 initCommentVideo();
 let commentTags=[],commentTagsOpen=false;const commentSending=new Set(),commentPendingMessages=new Map();
-let commentChannels=null,commentSyncLoading=false,commentSyncRows=[],commentSyncAt=0;const commentDrafts=new Map(),commentContexts=new Map(),commentContextLoading=new Set(),commentReplyTargets=new Map();
-let S = null, route = location.hash.slice(1) || 'dashboard', filter = 'all', query = '', selectedConversation = null, selectedCommentPost = null, calendarDate = vnDate(), modalKind = '', modalRecord = null, draftAssets = [], orderItems = [], commentDraftAsset = [];
+let commentChannels=null,commentSyncLoading=false,commentSyncRows=[],commentSyncAt=0;const commentDrafts=new Map(),commentDraftMedia=new Map(),commentContexts=new Map(),commentContextLoading=new Set(),commentReplyTargets=new Map();
+let S = null, route = location.hash.slice(1) || 'dashboard', filter = location.hash==='#comments'?'pending':'all', query = '', selectedConversation = null, selectedCommentPost = null, calendarDate = vnDate(), modalKind = '', modalRecord = null, draftAssets = [], orderItems = [];
 const $ = s => document.querySelector(s); const $$ = s => [...document.querySelectorAll(s)];
 const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = v => Number(v || 0).toLocaleString('vi-VN') + ' ₫';
@@ -92,7 +92,7 @@ const field = (label, name, value = '', type = 'text', extra = '') => `<div clas
 const area = (label, name, value = '', extra = '') => `<div class="field"><label for="f-${name}">${label}</label><textarea id="f-${name}" name="${name}" ${extra}>${e(value)}</textarea></div>`;
 const select = (label, name, options, value, extra = '') => `<div class="field"><label for="f-${name}">${label}</label><select id="f-${name}" name="${name}" ${extra}>${options.map(([v, t]) => `<option value="${e(v)}" ${String(v) === String(value) ? 'selected' : ''}>${e(t)}</option>`).join('')}</select></div>`;
 const title = (name, desc, actions = '') => `<div class="page-head"><div><h1>${name}</h1><p>${desc}</p></div><div class="row head-actions">${actions}</div></div>`;
-const search = (placeholder = 'Tìm kiếm…') => `<div class="search-field">${icon('search', 16)}<input id="page-search" aria-label="Tìm kiếm" placeholder="${placeholder}" value="${e(query)}"></div>`;
+const search = (placeholder = 'Tìm kiếm…',suffix='') => `<div class="search-field">${icon('search', 16)}<input id="page-search" aria-label="Tìm kiếm" placeholder="${placeholder}" value="${e(query)}">${suffix}</div>`;
 const tabs = items => `<div class="tabs">${items.map(([v, t]) => `<button class="tab ${filter === v ? 'active' : ''}" data-action="filter" data-id="${v}">${t}</button>`).join('')}</div>`;
 function composerCover(c){return mediaPreview(find('assets',c?.assets?.[0]));}
 function thumb(c, cls = 'thumbnail') { if(!S||!c?.id)return `<div class="${cls} thumb-art ${e(c?.color||'sage')}"></div>`;const ids=[...(c?.assets||[]),...[...contentPublications(S.publications,c?.id)].sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||''))).flatMap(p=>p.assets||[])]; const a=ids.map(id=>find('assets',id)).find(a=>a&&a.active!==false&&['image','video'].includes(a.type)); const preview=!a&&sourcePreviewImage(c);if(preview)return `<div class="${cls}"><img src="${e(preview)}" alt="Ảnh xem trước bài nguồn" loading="lazy" decoding="async"></div>`; return `<div class="${cls} ${!a ? 'thumb-art ' + e(c?.color || 'sage') : ''}">${mediaCover(a)}</div>`; }
@@ -129,9 +129,10 @@ async function loadState() { const requestSequence=++stateRequestSequence;const 
 async function refresh(renderNow = true) { stateLoads++; try { S = await loadState(); updateChatNotifications(S.notifications || []); $('#care-updates')?.remove(); if (renderNow) render(); stateFailures = 0; stateRetryAfter = 0; } catch (err) { stateFailures++; stateRetryAfter = Date.now() + Math.min(120000, 15000 * 2 ** Math.min(stateFailures, 3)); throw err; } finally { stateLoads--; } }
 const refreshBackground=backgroundRefresh(async()=>{const previous=S;await refresh(false);if(previous!==S&&pageDataKey(route,previous)!==pageDataKey(route,S))render();},{allowed:()=>!stateLoads&&Date.now()>=stateRetryAfter&&!document.hidden&&!document.querySelector('.modal-backdrop')&&!document.activeElement?.matches('input,textarea,select')});
 let updatingInbox = false, inboxRefreshPending = false, inboxRefreshTimer, inboxPaintDeferred = false;
+const activeThreadId=()=>route==='comments'?$('#comment-context-slot')?.dataset.id:$('#reply-form')?.dataset.id;
 const liveInboxLoads=new Set();let liveInboxDeferred = false; const liveInboxRevisions = new Map();
 function removeConversations(ids) {
-  if (!S || !ids.length) return; navigationSnapshots.clear(); const removed = new Set(ids), activeId = $('#reply-form')?.dataset.id; for (const id of ids) removedConversations.add(id);
+  if (!S || !ids.length) return; navigationSnapshots.clear(); const removed = new Set(ids), activeId = activeThreadId(); for (const id of ids) removedConversations.add(id);
   if (removed.has(activeId)) { $('#reply-form')?.remove(); selectedConversation = null; liveInboxDeferred = false; }
   forgetInboxConversations(ids); S.conversations = S.conversations.filter(c => !removed.has(c.id)); S.messages = S.messages.filter(m => !removed.has(m.conversationId));
   for (const key of ['notifications', 'conversationCare', 'staffHandoffs', 'chatMentions', 'chatbotRuns', 'chat_reminders']) if (Array.isArray(S[key])) S[key] = S[key].filter(r => !removed.has(r.conversationId || r.id));
@@ -142,23 +143,23 @@ let presenceLoading = false;
 async function checkConversationPresence() { if (route !== 'inbox' || document.hidden || presenceLoading || !S?.conversations?.length) return; presenceLoading = true; try { const data = await api('/chat/conversation-presence', { method: 'POST', body: { ids: S.conversations.map(c => c.id) } }); if (data.removedIds.length) { removeConversations(data.removedIds); void refreshBackground().catch(() => { }); } } catch { } finally { presenceLoading = false; } }
 setInterval(() => void checkConversationPresence(), 5000);
 async function refreshLiveInbox() {
-  const id = $('#reply-form')?.dataset.id,liveRoute=route,loadKey=S?.user?.id+':'+id; if (!id || !['inbox','comments'].includes(route) || document.hidden || liveInboxLoads.has(loadKey)) return;
+  const id = activeThreadId(),liveRoute=route,loadKey=S?.user?.id+':'+id; if (!id || !['inbox','comments'].includes(route) || document.hidden || liveInboxLoads.has(loadKey)) return;
   liveInboxLoads.add(loadKey); try {
-    const liveUserId = S.user.id, revisionKey = liveUserId + ':' + id; const window=inboxWindows.get(id),params=new URLSearchParams();if(!window?.full)params.set('limit','60');if(window&&liveInboxRevisions.has(revisionKey))params.set('since',liveInboxRevisions.get(revisionKey));let data=await api('/chat/conversations/'+id+'/live?'+params); if (route !== liveRoute || $('#reply-form')?.dataset.id !== id || !S || S.user.id !== liveUserId) return;
+    const liveUserId = S.user.id, revisionKey = liveUserId + ':' + id; const window=inboxWindows.get(id),params=new URLSearchParams();if(!window?.full)params.set('limit','60');if(window&&liveInboxRevisions.has(revisionKey))params.set('since',liveInboxRevisions.get(revisionKey));let data=await api('/chat/conversations/'+id+'/live?'+params); if (route !== liveRoute || activeThreadId() !== id || !S || S.user.id !== liveUserId) return;
     const c = S.conversations.find(c => c.id === id); if (!c || !conversationConnected(S, c)) return; if (data.revision) liveInboxRevisions.set(revisionKey, data.revision); if (data.unchanged) { if (!liveInboxDeferred || inboxInteractionActive()) return; data = { conversation: c, messages: S.messages.filter(m => m.conversationId === id) }; }
-    const previous = S.messages.filter(m => m.conversationId === id);if(!data.unchanged)mergeChatWindow(id,data,{full:!!window?.full});data.messages=S.messages.filter(m=>m.conversationId===id);
+    const previous = S.messages.filter(m => m.conversationId === id),statusChanged=route==='comments'&&data.conversation.status!==c.status;if(!data.unchanged)mergeChatWindow(id,data,{full:!!window?.full});data.messages=S.messages.filter(m=>m.conversationId===id);
     const pinsChanged = JSON.stringify(c.platformPins || []) !== JSON.stringify(data.conversation.platformPins || []);
     Object.assign(c, data.conversation);
     if (pinsChanged) syncChatPins();
     if(route==='inbox')enhanceLiveMessages();
-    if (window && JSON.stringify(previous) === JSON.stringify(data.messages) && !liveInboxDeferred) return;
+    if (window && !statusChanged && JSON.stringify(previous) === JSON.stringify(data.messages) && !liveInboxDeferred) return;
     if(route==='comments'){if(inboxInteractionActive()){liveInboxDeferred=true;return;}liveInboxDeferred=false;render();return;}
     if (inboxInteractionActive()) { syncIncomingWhileInteracting({ ...S, messages: [...S.messages.filter(m => m.conversationId !== id), ...data.messages] }); liveInboxDeferred = true; syncChatPins(); return; }
     liveInboxDeferred = false;
     S.messages = [...S.messages.filter(m => m.conversationId !== id), ...data.messages];
     const chat = $('.chat-messages'); if (!chat) return; const top = chat.scrollTop, bottom = chat.scrollHeight - chat.clientHeight - top < 60;
     reconcileMessageNodes(chat,chatHistoryControl(id)+chatMessages(data.messages.filter(m=>!m.deletedAt),c,S)); enhanceLiveMessages(); syncChatPins(); chat.scrollTop=bottom?chat.scrollHeight:top;if(notificationMessage){if(!data.messages.some(m=>m.id===notificationMessage)){await loadFullChat(id);}else{document.querySelector('[data-message="'+CSS.escape(notificationMessage)+'"]')?.scrollIntoView({block:'center'});document.querySelector('[data-message="'+CSS.escape(notificationMessage)+'"]')?.classList.add('notification-message-target');notificationMessage=null;}}
-  } catch (error) { if (error.status === 404 && $('#reply-form')?.dataset.id === id) { removeConversations([id]); void refreshBackground().catch(() => { }); } } finally { liveInboxLoads.delete(loadKey); }
+  } catch (error) { if (error.status === 404 && activeThreadId() === id) { removeConversations([id]); void refreshBackground().catch(() => { }); } } finally { liveInboxLoads.delete(loadKey); }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ['inbox','comments'].includes(route)) void refreshInbox().catch(() => { }); });
 window.addEventListener('online', () => { if (['inbox','comments'].includes(route)) void refreshInbox().catch(() => { }); });
@@ -189,7 +190,7 @@ function syncIncomingWhileInteracting(next) {
 }
 function navigate(next,keyword='') {
  if(S&&!routeAllowed(S.user,next)){toast('Bạn không có quyền truy cập chức năng này.',true);return;}
- filter='all';query=keyword;routeLoadError=null;
+ filter=next==='comments'?(keyword?'all':commentDefaultFilter):'all';query=keyword;routeLoadError=null;
  if(next!=='inbox'||find('conversations',selectedConversation)?.kind==='comment')selectedConversation=null;
  if(location.hash!=='#'+next)history.pushState(null,'','#'+next);
  route=next;document.body.classList.remove('menu-open');render();
@@ -242,7 +243,11 @@ function render() {
   const openChannelPanels=new Set([...document.querySelectorAll('details.channel-card-details[open]')].map(el=>el.dataset.channelDetails));
   const openHealthPanels=new Set([...document.querySelectorAll('details.social-health[open]')].map(el=>el.dataset.healthChannel));
   const oldOrderScroll=[...document.querySelectorAll('.orders-table-scroll,.orders-status-tabs,.orders-view-tabs')].map(el=>({el,selector:'.'+el.classList[0],left:el.scrollLeft,top:el.scrollTop,html:el.innerHTML}));
-  const previousCommentMedia=[...document.querySelectorAll('[data-comment-media]')];const commentTagMenu=route==='comments'?$('.chat-header-tags'):null,commentTagOpen=commentTagMenu?.open,commentTagId=commentTagMenu?.dataset.conversation;const commentForm=route==='comments'?$('#reply-form'):null,commentTop=$('.comment-feed-scroll')?.scrollTop||0,commentListTop=$('.comment-post-list')?.clientHeight?$('.comment-post-list').scrollTop:commentListPosition;commentListPosition=commentListTop;if(commentForm)commentDrafts.set(commentForm.dataset.id,commentForm.elements.text.value);
+  const previousCommentMedia=[...document.querySelectorAll('[data-comment-media]')];const commentTagMenu=route==='comments'?$('.chat-header-tags'):null,commentTagOpen=commentTagMenu?.open,commentTagId=commentTagMenu?.dataset.conversation;const previousCommentId=$('#comment-context-slot')?.dataset.id,commentForm=route==='comments'?$('#reply-form'):null,commentTop=$('.comment-feed-scroll')?.scrollTop||0,commentListTop=$('.comment-post-list')?.clientHeight?$('.comment-post-list').scrollTop:commentListPosition;commentListPosition=commentListTop;
+  const oldCommentList=$('.comment-post-list'),oldCommentToolbar=oldCommentList?.querySelector('.comment-toolbar');
+  const commentAnchor=oldCommentList?.clientHeight&&commentListTop>0&&[...oldCommentList.querySelectorAll('[data-comment-group]')].find(card=>card.getBoundingClientRect().bottom>oldCommentToolbar.getBoundingClientRect().bottom);
+  const commentAnchorOffset=commentAnchor&&commentAnchor.getBoundingClientRect().top-oldCommentToolbar.getBoundingClientRect().bottom;
+  if(commentForm)commentDrafts.set(commentForm.dataset.id,commentForm.elements.text.value);
   if (!S || !Array.isArray(S.conversations) || !Array.isArray(S.notifications)) return; const previousChat = route === 'inbox' ? $('.chat-messages') : null, previousChatId = $('#reply-form')?.dataset.id, previousChatTop = previousChat?.scrollTop || 0, previousChatBottom = !previousChat || previousChat.scrollHeight - previousChat.clientHeight - previousChatTop < 60; const previousList = $('.conversation-list'), listTop = previousList?.scrollTop || 0, listAnchor = previousList && [...previousList.querySelectorAll('.conversation-item')].find(el => el.getBoundingClientRect().bottom > previousList.getBoundingClientRect().top + 60), anchorId = listAnchor?.dataset.id, anchorOffset = listAnchor && listAnchor.getBoundingClientRect().top - previousList.getBoundingClientRect().top; loadInbox(); rememberInboxDraft(); const name = navs.find(x => x[0] === route)?.[2] || 'Tổng quan'; const unread = S.dashboardCompact?Number(S.dashboardCounts?.unreadInbox||0):inboxUnreadCount(S, route === 'inbox' ? query : ''); const ncount = S.notifications.filter(x => !x.read).length; updateDeviceBadge(ncount + (S.dashboardCompact?Number(S.dashboardCounts?.unreadInbox||0):S.conversations.filter(c => c.unread && S.notificationConversationIds?.includes(c.id)).length)); const pushConversation = new URLSearchParams(location.search).get("conversation"); if (pushConversation && ['inbox', 'comments'].includes(route) && S.conversations.some(c => c.id === pushConversation)) { selectedConversation = pushConversation;filter="all";query="";commentChannels=null; const u = new URL(location.href); notificationMessage=u.searchParams.get("message");u.searchParams.delete("message");u.searchParams.delete("conversation"); history.replaceState(null, "", u); }
   paintCommentApp($('#app'), `<div class="mobile-scrim" data-action="menu"></div><div class="layout"><aside class="sidebar"><button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="Thu gọn/Mở rộng menu"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button><button type="button" class="brand" data-action="profile" aria-label="Tài khoản MeGa Phương"><span class="workspace-logo" aria-hidden="true">m</span><span class="brand-copy"><span class="brand-word">MeGa Phương</span><small>Social & Care</small></span></button><div class="nav-label">Không gian sáng tạo</div>${navs.slice(0, 4).map(nav).join('')}<div class="nav-label">Kết nối & kinh doanh</div>${navs.slice(4, 12).map(nav).join('')}<div class="nav-label">Quản lý</div>${navs.slice(12).map(nav).join('')}<div class="sidebar-bottom"><div class="local-pill">Đang chạy trên máy của bạn</div></div></aside><main class="main">${!navigator.onLine ? '<div class="offline-banner">Mất kết nối mạng. Không đóng trang khi đang soạn nội dung chưa lưu.</div>' : ''}<header class="topbar"><div class="row"><button class="icon-btn mobile-only" data-action="menu" aria-label="Mở menu">${icon('menu')}</button><div class="breadcrumb" id="main-breadcrumb"><a href="#inbox" data-route="inbox" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center;" title="Chat">${icon('home', 16)}</a> ${icon('right', 12)} <a href="#${route}" ${route === 'phacdo' ? 'data-plan="list"' : 'data-route="' + route + '"'} style="text-decoration:none;color:inherit;" id="breadcrumb-app-name"><strong>${name}</strong></a><span id="phacdo-breadcrumb-portal"></span></div></div><div class="row" id="topbar-right">${route === 'phacdo' ? '<div id="phacdo-portal-target" class="row"></div>' : `${route === 'dashboard' ? '' : `<div class="top-search">${icon('search', 16)}<input id="global-search" placeholder="Tìm nội dung, khách hàng…" aria-label="Tìm toàn hệ thống"><span class="keycap">↵</span></div>`}<button class="icon-btn" data-action="notifications" aria-label="${ncount?`Thông báo · ${ncount} chưa đọc`:'Thông báo'}" style="position:relative;">${icon('bell')}${ncount ? '<i class="notification-dot" style="position:absolute;top:5px;right:5px;background:red;width:8px;height:8px;border-radius:50%;"></i>' : ''}</button>${deviceNotificationPrompt()}<span style="height:23px;border-left:1px solid var(--line)"></span><button class="icon-btn" data-action="profile" aria-label="Tài khoản">${avatar(S.user.name, 'peach')}</button><div class="desktop-profile"><strong class="small">${e(S.user.name)}</strong><div class="muted" style="font-size:10px">${e(S.user.roleLabel||labels[S.user.role]||S.user.role)}</div></div>`}</div></header><div data-page="${e(route)}" class="content ${['inbox', 'comments'].includes(route) ? 'inbox-page' : ''}" id="page">${loadingPage?(routeLoadError?.view===view?empty('Không tải được trang',e(routeLoadError.message),'retry-page','Thử lại'):routeSkeleton()):page()}</div></main></div><nav class="mobile-bottom"><button data-route="dashboard" class="${route === 'dashboard' ? 'active' : ''}">${icon('grid', 20)}Tổng quan</button><button data-route="calendar" class="${route === 'calendar' ? 'active' : ''}">${icon('calendar', 20)}Lịch</button><button class="new-button" data-action="new-content" aria-label="Tạo nội dung">${icon('plus', 23)}</button><button data-route="inbox" class="${route === 'inbox' ? 'active' : ''}">${icon('inbox', 20)}Hộp thư</button><button data-action="menu">${icon('menu', 20)}Thêm</button></nav>`, route==='comments'&&previousCommentMedia.length>0&&document.querySelector('#comment-context-slot')?.dataset.id===selectedConversation||route==='phacdo'&&!!$('.plan-editor-frame'));
   if(loadingPage)return;
@@ -253,13 +258,23 @@ function render() {
   for(const panel of document.querySelectorAll('details.channel-card-details'))panel.open=openChannelPanels.has(panel.dataset.channelDetails);
   function nav([id, ic, text]) { if(!routeAllowed(S.user,id))return '';return `<button class="nav-item ${route === id ? 'active' : ''}" data-route="${id}" ${route === id ? 'aria-current="page"' : ''}>${icon(ic, 18)}<span class="nav-text">${text}</span>${(id==='inbox'?unread:id==='comments'?unreadCommentCount(S):0)?`<span class="nav-badge" title="${id==='inbox'?unread:unreadCommentCount(S)} ${id==='comments'?'bình luận':'hội thoại'} chưa đọc">${id==='inbox'?unread:unreadCommentCount(S)}</span>`:''}</button>`; }
   const replacementChat = $('.chat-messages'), sameChat = previousChat && replacementChat && $('#reply-form')?.dataset.id === previousChatId; if (sameChat) { reconcileMessageNodes(previousChat, replacementChat.innerHTML); replacementChat.replaceWith(previousChat); }
-  if(route==='comments'){const f=$('#reply-form');if(f)f.elements.text.value=commentDrafts.get(f.dataset.id)||'';const feed=$('.comment-feed-scroll');if(feed)feed.scrollTop=commentTop;const list=$('.comment-post-list');if(list)list.scrollTop=commentListTop;void enhanceCommentStatus();void enhanceCommentContext();}
+  if(route==='comments'){
+   const f=$('#reply-form');if(f){f.elements.text.value=commentDrafts.get(f.dataset.id)||'';updateCommentSend(f);}
+   const feed=$('.comment-feed-scroll');if(feed&&previousCommentId===activeThreadId())feed.scrollTop=commentTop;
+   const list=$('.comment-post-list');
+   if(list?.clientHeight){
+    list.scrollTop=commentListTop;
+    const card=commentAnchor&&list.querySelector('[data-comment-group="'+CSS.escape(commentAnchor.dataset.commentGroup)+'"]');
+    if(card)list.scrollTop+=card.getBoundingClientRect().top-list.querySelector('.comment-toolbar').getBoundingClientRect().bottom-commentAnchorOffset;
+   }
+   void enhanceCommentStatus();void enhanceCommentContext();
+  }
   document.querySelectorAll('[data-route]').forEach(el=>{if(!routeAllowed(S.user,el.dataset.route))el.hidden=true;});if(!accessAllowed(S.user,'menu.content'))document.querySelectorAll('[data-action=new-content]').forEach(el=>el.hidden=true);
   void enhanceAccessManagement();void enhanceCustomerDirectory();void enhanceDashboard();enhanceCare(); if(route==='comments'&&selectedConversation){const c=find('conversations',selectedConversation);if(c)enhanceTopicMenus({get state(){return S;},api,render,toast},c);if(commentTagOpen&&commentTagId===selectedConversation&&$('.chat-header-tags'))$('.chat-header-tags').open=true;} enhanceInbox(); enhanceBot(); compactChatHead(); enhanceCopy(); restoreCopyScroll(copyScroll);enhanceThreadLayout();
   if(openInboxTools){const tools=$('.chat-toolbar details');if(tools)tools.open=true;}
   const restoredList = $('.conversation-list'); if (previousList && restoredList) { const oldTimes = new Map([...previousList.querySelectorAll('.conversation-item')].map(el => [el.dataset.id, el.dataset.lastAt])); const incoming = [...restoredList.querySelectorAll('.conversation-item.chat-unread')].some(el => oldTimes.get(el.dataset.id) !== el.dataset.lastAt); if (incoming) { restoredList.scrollTop = 0; } else { restoredList.scrollTop = listTop; const anchor = [...restoredList.querySelectorAll('.conversation-item')].find(el => el.dataset.id === anchorId); if (anchor) restoredList.scrollTop += anchor.getBoundingClientRect().top - restoredList.getBoundingClientRect().top - anchorOffset; } }
   const chat = $('.chat-messages'); if (chat) chat.scrollTop = sameChat && !previousChatBottom ? previousChatTop : chat.scrollHeight;
-  if(['inbox','comments'].includes(route)&&S.snapshotView!=='full'&&!inboxWindows.has($('#reply-form')?.dataset.id))void refreshLiveInbox();
+  if(['inbox','comments'].includes(route)&&S.snapshotView!=='full'&&!inboxWindows.has(activeThreadId()))void refreshLiveInbox();
   if(notificationMessage){const id=notificationMessage;requestAnimationFrame(()=>{const row=document.querySelector('[data-message="'+CSS.escape(id)+'"]');if(row){row.scrollIntoView({block:'center'});row.classList.add('notification-message-target');notificationMessage=null;}});}
   const handoff=new URLSearchParams(location.search).get('handoff');if(route==='handoffs'&&handoff&&S.staffHandoffs.some(h=>h.id===handoff)){notificationHandoff=handoff;const u=new URL(location.href);u.searchParams.delete('handoff');history.replaceState(null,'',u);queueMicrotask(()=>{document.querySelector('[data-bot="open-task"][data-id="'+CSS.escape(notificationHandoff)+'"]')?.click();notificationHandoff=null;});}
 
@@ -353,33 +368,132 @@ function commentPostGroups() {
   }
   return [...groups.values()].map(g => ({ ...g, conversations: g.conversations.sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0)) })).sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0));
 }
+const commentDefaultFilter='pending';
+const commentTabs=[['pending','Chưa trả lời'],['unread','Chưa đọc'],['all','Tất cả'],['resolved','Đã xử lý'],['own','Của kênh']];
 let commentListLimit=150,commentListPosition=0;
-function commentsPage() {
- if(selectedConversation&&find('conversations',selectedConversation)?.kind!=='comment')selectedConversation=null;
-  const grouped = new Map(),customersById=new Map(S.customers.map(c=>[c.id,c])),channelsById=new Map(S.connections.map(c=>[c.id,c]));
-  for (const conversation of S.conversations.filter(c => visibleComment(S,c) && commentMatchesTags(c,commentTags) && (commentChannels===null||commentChannels.includes(c.connectionId)) && (filter==='all'||filter==='unread'&&c.unread||filter==='pending'&&commentAwaitingReply(c)))) {
-    const person = customersById.get(conversation.customerId), key = conversation.externalCommentId ? JSON.stringify([conversation.connectionId,conversation.externalCommentId]) : conversation.id;
-    if (!grouped.has(key)) grouped.set(key, { key, person, conversations: [], lastAt: conversation.lastAt });
-    const group = grouped.get(key); group.conversations.push(conversation); if (Date.parse(conversation.lastAt || 0) > Date.parse(group.lastAt || 0)) group.lastAt = conversation.lastAt;
-  }
-  let people = [...grouped.values()].map(group => ({ ...group, conversations: group.conversations.sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0)) }));
-  if (query) { const q = query.toLowerCase(); people = people.filter(group => `${group.person?.name || ''} ${group.conversations.map(c => c.lastMessage || '').join(' ')}`.toLowerCase().includes(q)); }
-  people = people.filter(group => filter === 'all' || group.conversations.some(c => filter === 'unread' ? c.unread : filter==='pending'&&commentAwaitingReply(c))).sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0));
-  const selectedGroup = people.find(group => group.conversations.some(c => c.id === selectedConversation));
-  const conv = selectedGroup?.conversations.find(c => c.id === selectedConversation) || selectedGroup?.conversations[0] || null;
-  if(conv)selectedConversation=conv.id;
-  const customer = selectedGroup?.person || null, ch = conv ? find('connections', conv.connectionId) : null;
-  const groupConversationIds = new Set(selectedGroup?.conversations.map(c => c.id) || []);
-  const messages = S.messages.filter(message => groupConversationIds.has(message.conversationId)).sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
-  const visiblePeople=people.slice(0,commentListLimit);if(selectedGroup&&!visiblePeople.includes(selectedGroup))visiblePeople.push(selectedGroup);
-  const peopleCards = visiblePeople.map((group, index) => { const latest = group.conversations[0], channel = channelsById.get(latest.connectionId), unread = group.conversations.filter(c => c.unread).length, count = group.conversations.length; return `<button class="comment-person-card ${selectedGroup?.key === group.key ? 'active' : ''}" data-action="open-conversation" data-id="${e(latest.id)}">${commentAvatar(group.person, ['sage', 'peach', 'lilac'][index % 3])}<div class="grow"><div class="comment-person-name"><strong>${e(group.person?.name || 'Người dùng Facebook')}</strong><time>${commentCardTime(group.lastAt)}</time></div><p>${e(latest.lastMessage || 'Bình luận Facebook')}</p><small>${social(channel?.provider || 'facebook')} ${e(connectionName(channel))} · ${count} bình luận${latest.authorMissing||group.person?.name==='Khách từ bình luận'?' · Nền tảng chưa cung cấp tên':''}</small><div class="comment-card-tags">${(latest.tags||[]).map(name=>`<span class="chat-list-tag" style="${chatTagStyle(S.tags.find(t=>t.name===name)?.color)}">${e(name)}</span>`).join('')}</div></div>${unread ? `<b>${unread}</b>` : ''}</button>`; }).join('');
-  const context=conv?commentContexts.get(conv.id)||localCommentDetail(conv):null,replyTarget=conv?commentReplyTargets.get(conv.id)||'current':'current';
-  const commentCards = messages.filter(message => !message.deletedAt).map(message => { const messageConv = find('conversations', message.conversationId), messageChannel = find('connections', messageConv?.connectionId), incoming = message.direction === 'incoming', failed = !incoming && ['failed','unknown'].includes(message.status); return `<article data-message="${e(message.id)}" class="comment-message ${incoming ? 'incoming' : 'outgoing'} ${failed ? 'failed' : ''}">${incoming ? commentAvatar(customer, 'sage') : ''}<div class="comment-message-content"><div class="comment-message-bubble">${!incoming&&message.replyTarget==='parent'?'<small class="comment-reply-target-label">Trả lời bình luận gốc</small>':''}${message.text ? `<p>${e(message.text)}</p>` : `<p>${failed ? 'Media chưa gửi được' : 'Đã gửi media'}</p>`}${(message.attachments || []).map(a => a.type === 'video' ? commentVideoHTML(a) : `<img src="${e(a.url)}" loading="lazy" alt="Ảnh bình luận">`).join('')}</div><div class="comment-message-meta"><time>${time(message.createdAt)}</time>${messageConv?.postUrl?`<a class="text-btn" href="${e(messageConv.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài gốc ↗</a>`:''}${messageChannel?.provider==='reddit'&&message.score!=null?`<span>Điểm Reddit: ${e(message.score)}</span>`:''}${incoming ? `${socialCan(messageChannel?.provider,'like')||messageChannel?.mode==='demo'?`<button type="button" class="text-btn ${message.liked ? 'active' : ''}" data-action="react-comment" data-id="${e(message.id)}" aria-pressed="${!!message.liked}" title="Like · Nhấn giữ để chọn cảm xúc">${icon('thumb-up', 13)}${messageChannel?.provider==='reddit'?(message.liked?'Đã Upvote':'Upvote'):(message.liked ? 'Đã Like' : 'Like')}${message.likeCount?` <span>${e(message.likeCount)}</span>`:''}</button>`:''}${socialCan(messageChannel?.provider,'share')?`<button type="button" class="text-btn" data-action="share-comment" data-id="${e(message.id)}" ${message.sharedExternalId?'disabled':''}>${message.sharedExternalId?'Đã chia sẻ':'Chia sẻ'}</button>`:''}${socialCan(messageChannel?.provider,'reply')||messageChannel?.mode==='demo'?`<button type="button" class="text-btn" data-action="comment-reply-current" data-id="${e(messageConv?.id || '')}">${icon('send', 12)}Trả lời</button>`:''}${['facebook','instagram'].includes(messageChannel?.provider)||messageChannel?.mode==='demo'?`<button type="button" class="text-btn danger-text" data-action="delete-comment" data-id="${e(message.id)}">${icon('close', 12)}Xóa</button>`:''}` : `<span>${failed ? `${message.status==='unknown'?'Cần kiểm tra trên nền tảng':'Thất bại'}${message.error ? ' · ' + e(message.error) : ''}` : message.status==='sending'?'Đang gửi':`Đã gửi · ${e(connectionName(messageChannel))}`}</span>`}</div></div></article>`; }).join('') || empty(conv?'Chưa có nội dung':'Chọn một bình luận', conv?'Bình luận của người này sẽ xuất hiện tại đây.':'Chọn người bình luận trong danh sách để xem và trả lời.');
-  const detail = conv && !socialCan(ch?.provider,'reply') && ch?.mode!=='demo' ? `<div class="chat-compose">Kênh này chưa hỗ trợ trả lời qua API. ${conv.postUrl?`<a href="${e(conv.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài gốc để trả lời ↗</a>`:''}</div>` : conv ? `<form class="chat-compose" id="reply-form" data-id="${conv.id}"><input type="hidden" name="note"><input type="hidden" name="replyTarget" value="${e(replyTarget)}">${replyTarget==='parent'?`<div class="comment-reply-destination">Trả lời bình luận gốc của ${e(context?.parent?.name||'khách hàng')}</div>`:''}<div id="comment-reply-preview">${commentPreviewHTML()}</div><textarea name="text" placeholder="Trả lời ${e(customer?.name || 'bình luận')}…" aria-label="Nội dung trả lời"></textarea><div class="row between"><div class="row" style="gap:5px">${['facebook','threads'].includes(ch?.provider)||ch?.mode==='demo'?`<button type="button" class="icon-btn" data-action="comment-library" aria-label="Thêm ảnh hoặc video" title="Thêm ảnh hoặc video">${icon('image',18)}</button><input id="comment-upload" type="file" class="hidden" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime">`: ''}<button type="button" class="icon-btn" data-action="reply-templates" data-id="${conv.id}" aria-label="Mẫu trả lời">${icon('note', 18)}</button></div><button class="btn primary" type="submit" ${commentSending.has(conv.id)?'disabled':''}>${commentSending.has(conv.id)?'Đang gửi…':'Gửi'} ${icon('send', 15)}</button></div></form>` : '';
-  const profileURL=commentProfileURL(conv,ch),privateChat=commentPrivateChat(conv,ch,S.conversations);
-  const chatHead = conv ? `<div class="comment-chat-head"><button class="icon-btn mobile-only" data-action="back-comments" aria-label="Quay lại danh sách bình luận">${icon('left', 18)}</button>${commentAvatar(customer, 'sage')}<div class="grow"><div class="comment-name-line">${profileURL?`<a class="comment-author-link" href="${e(profileURL)}" target="_blank" rel="noopener noreferrer" title="Mở trang cá nhân"><strong>${e(customer?.name||'Người bình luận')}</strong></a>`:`<strong>${e(customer?.name||'Người bình luận')}</strong>`}</div><small>${e(connectionName(ch))}</small></div>${privateChat||['facebook','instagram'].includes(ch?.provider)?`<button class="icon-btn" data-action="comment-private-chat" data-id="${e(conv.id)}" aria-label="Nhắn tin riêng" title="Nhắn tin riêng">${icon('chat',20)}</button>`:''}</div>` : '';
+const commentActionPending=new Set();
+let commentSyncPending=false;
+const commentActionKey=(action,id)=>action+':'+id;
+const commentBusy=(action,id)=>commentActionPending.has(commentActionKey(action,id));
 
-  return title('Bình luận', 'Theo dõi và trả lời theo từng người bình luận.') + `<div class="comments-workspace ${selectedGroup ? 'has-post' : ''} ${conv ? 'has-selection' : ''}"><aside class="comment-post-list"><div class="toolbar comment-toolbar"><div class="comment-filter-row">${tabs([['all', 'Tất cả'], ['unread', 'Chưa đọc'], ['pending', 'Đang chờ']])}${commentTagFilterHTML()}</div><div class="comment-list-controls">${commentChannelPicker(availableCommentChannels(S.connections),commentChannels,$('#comment-channel-picker')?.open||false,commentSyncRows)}${search('Tìm người bình luận…')}<div class="comment-sync-control"><button class="icon-btn comment-sync-button" data-action="sync-comments" aria-label="Đồng bộ bình luận" title="Đồng bộ bình luận">${icon('refresh',18)}</button><span class="comment-total" aria-label="${people.length} mục bình luận">${people.length}</span></div></div></div>${peopleCards || empty('Chưa có người bình luận', 'Bình luận của các kênh hỗ trợ sẽ xuất hiện sau khi đồng bộ.')}${people.length>commentListLimit?'<button class="btn full" data-action="more-comments">Xem thêm bình luận</button>':''}</aside><section class="comment-work-area">${chatHead}<div class="comment-feed-scroll"><div id="comment-context-slot" data-id="${e(conv?.id||'')}">${context?commentContextPanel(context,replyTarget):''}</div>${conv?chatHistoryControl(conv.id):''}${commentCards}</div><div class="chat comment-detail">${detail}</div></section></div>`;
+function commentMessageHTML(message,conversation,channel,customer){
+ const id=e(message.id),incoming=message.direction==='incoming',failed=!incoming&&['failed','unknown'].includes(message.status);
+ const can=action=>socialCan(channel?.provider,action)||channel?.mode==='demo';
+ const likeBusy=commentLikePending.has(message.id);
+ const shareBusy=commentBusy('share-comment',message.id)||message.shareStatus==='sending';
+ const deleteBusy=commentBusy('delete-comment',message.id);
+ const likeText=channel?.provider==='reddit'?(message.liked?'Đã Upvote':'Upvote'):(message.liked?'Đã Like':'Like');
+ return `<article data-message="${id}" class="comment-message ${incoming?'incoming':'outgoing'} ${failed?'failed':''}">
+  ${incoming?commentAvatar(customer,'sage'):''}
+  <div class="comment-message-content">
+   <div class="comment-message-bubble">
+    ${!incoming&&message.replyTarget==='parent'?'<small class="comment-reply-target-label">Trả lời bình luận gốc</small>':''}
+    ${message.text?`<p>${e(message.text)}</p>`:message.attachments?.length?'':`<p>${failed?'Media chưa gửi được':'Bình luận có tệp đính kèm'}</p>`}
+    ${(message.attachments||[]).map(a=>a.type==='video'?commentVideoHTML(a):`<img src="${e(a.url)}" loading="lazy" alt="Ảnh bình luận">`).join('')}
+   </div>
+   <div class="comment-message-meta">
+    <time>${e(commentCardTime(message.createdAt))}</time>
+    ${channel?.provider==='reddit'&&message.score!=null?`<span>Điểm Reddit: ${e(message.score)}</span>`:''}
+    ${incoming?`
+     ${can('like')?`<button type="button" class="text-btn ${message.liked?'active':''}" data-action="react-comment" data-id="${id}" aria-pressed="${!!message.liked}" title="Like · Nhấn giữ để chọn cảm xúc" ${likeBusy||deleteBusy?'disabled':''}>${icon('thumb-up',13)}${likeBusy?'Đang cập nhật…':likeText}${message.likeCount?` <span>${e(message.likeCount)}</span>`:''}</button>`:''}
+     ${socialCan(channel?.provider,'share')?`<button type="button" class="text-btn" data-action="share-comment" data-id="${id}" ${shareBusy||deleteBusy||message.sharedExternalId||message.shareStatus==='unknown'?'disabled':''}>${shareBusy?'Đang chia sẻ…':message.sharedExternalId?'Đã chia sẻ':message.shareStatus==='unknown'?'Cần kiểm tra chia sẻ':'Chia sẻ'}</button>`:''}
+     ${can('reply')?`<button type="button" class="text-btn" data-action="comment-reply-current" data-id="${e(conversation.id)}">${icon('send',12)}Trả lời</button>`:''}
+     `:`<span>${failed?`${message.status==='unknown'?'Cần kiểm tra trên nền tảng':'Thất bại'}${message.error?' · '+e(message.error):''}`:message.status==='sending'?'Đang gửi':`Đã gửi · ${e(connectionName(channel))}`}</span>`}
+   </div>
+   ${incoming&&(['facebook','instagram'].includes(channel?.provider)||channel?.mode==='demo')?`<div class="comment-moderation"><button type="button" class="text-btn danger-text" data-action="delete-comment" data-id="${id}" ${deleteBusy||likeBusy||shareBusy?'disabled':''}>${deleteBusy?'Đang xóa…':'Xóa bình luận'}</button></div>`:''}
+  </div>
+ </article>`;
+}
+
+function commentsPage(){
+ const groups=commentGroups(S.conversations,S.customers,S.connections);
+ const keyword=normalizeCommentSearch(query);
+ const people=groups.filter(group=>matchesCommentGroup(group,filter,keyword,commentTags,commentChannels));
+ const selected=groups.find(group=>group.conversations.some(c=>c.id===selectedConversation));
+ const conv=selected?.conversations.find(c=>c.id===selectedConversation);
+ if(!conv)selectedConversation=null;
+ const ch=selected?.channel,customer=selected?.person,author=selected?.name;
+ const visiblePeople=people.slice(0,commentListLimit);
+ const cards=visiblePeople.map((group,index)=>{
+  const latest=group.latest,platform=S.providers?.[group.channel.provider]?.label||group.channel.provider;
+  const channelName=connectionName(group.channel);
+  return `<button class="comment-person-card ${selected?.key===group.key?'active':''}" data-action="open-conversation" data-id="${e(latest.id)}" data-comment-group="${e(group.key)}">
+   ${commentAvatar({...group.person,name:group.name},['sage','peach','lilac'][index%3])}
+   <div class="grow"><div class="comment-person-name"><strong>${e(group.name)}</strong><time>${e(commentCardTime(group.lastAt))}</time></div>
+   <p>${e(latest.lastMessage||'Bình luận có tệp đính kèm')}</p>
+   <small title="${e([platform,channelName].filter(Boolean).join(' · '))}">${e([platform,channelName&&channelName!==platform?channelName:''].filter(Boolean).join(' · '))}</small>
+   <div class="comment-card-tags">${(latest.tags||[]).map(name=>`<span class="chat-list-tag" style="${chatTagStyle(S.tags.find(t=>t.name===name)?.color)}">${e(name)}</span>`).join('')}</div></div>
+   ${group.unread?'<b aria-label="Chưa đọc">1</b>':''}
+  </button>`;
+ }).join('');
+ const ids=new Map(selected?.conversations.map(c=>[c.id,c]));
+ const messages=distinctCommentMessages(S.messages.filter(message=>ids.has(message.conversationId)));
+ const latestOrCurrent=conv&&commentContexts.get(conv.id)||conv&&localCommentDetail(conv);
+ const replyTarget=conv?commentReplyTargets.get(conv.id)||'current':'current';
+ const commentCards=messages.map(m=>commentMessageHTML(m,ids.get(m.conversationId),ch,customer)).join('')
+  ||(conv&&!inboxWindows.has(conv.id)&&S.snapshotView!=='full'?'':empty(conv?'Chưa có nội dung':'Chọn một bình luận',conv?'Bình luận sẽ xuất hiện tại đây.':'Chọn một mục trong danh sách để xem chi tiết.'));
+ const sending=conv&&commentSending.has(conv.id);
+ const detail=conv&&!socialCan(ch?.provider,'reply')&&ch?.mode!=='demo'
+  ?`<div class="chat-compose">Kênh này chưa hỗ trợ trả lời qua API. ${conv.postUrl?`<a href="${e(conv.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài gốc để trả lời ↗</a>`:''}</div>`
+  :conv?`<form class="chat-compose" id="reply-form" data-id="${e(conv.id)}">
+   <input type="hidden" name="note"><input type="hidden" name="replyTarget" value="${e(replyTarget)}">
+   ${replyTarget==='parent'?`<div class="comment-reply-destination">Trả lời bình luận gốc của ${e(latestOrCurrent?.parent?.name||'khách hàng')}</div>`:''}
+   <div id="comment-reply-preview">${commentPreviewHTML(conv.id)}</div>
+   <textarea name="text" placeholder="Trả lời ${e(author)}…" aria-label="Nội dung trả lời"></textarea>
+   <div class="row between comment-compose-actions"><div class="row comment-compose-tools">
+    ${['facebook','threads'].includes(ch?.provider)||ch?.mode==='demo'?`<button type="button" class="btn small" data-action="comment-library" title="Thêm ảnh hoặc video">${icon('image',16)}Thêm ảnh</button><input id="comment-upload" type="file" class="hidden" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime">`:''}
+    <button type="button" class="btn small" data-action="reply-templates" data-id="${e(conv.id)}">${icon('note',16)}Mẫu</button>
+    ${!selected.own?`<button type="button" class="btn small soft" data-action="ai-reply" data-id="${e(conv.id)}" ${commentBusy('ai-reply',conv.id)?'disabled':''}>${icon('spark',15)}${commentBusy('ai-reply',conv.id)?'Đang gợi ý…':'Gợi ý AI'}</button>`:''}
+   </div>
+   <button class="btn primary" type="submit" ${commentDraftReady(commentDrafts.get(conv.id),commentDraftMedia.get(conv.id)||[],sending)?'':'disabled'}>${sending?'Đang gửi…':'Gửi'} ${icon('send',15)}</button></div>
+  </form>`:'';
+ const profileURL=commentProfileURL(conv,ch),privateChat=commentPrivateChat(conv,ch,S.conversations);
+ const chatHead=conv?`<div class="comment-chat-head">
+  <button class="btn small mobile-only" data-action="back-comments" aria-label="Quay lại danh sách bình luận">${icon('left',16)}Quay lại</button>
+  ${commentAvatar({...customer,name:author},'sage')}
+  <div class="grow"><div class="comment-name-line">${profileURL?`<a class="comment-author-link" href="${e(profileURL)}" target="_blank" rel="noopener noreferrer" title="Mở trang cá nhân"><strong>${e(author)}</strong></a>`:`<strong>${e(author)}</strong>`}</div>
+  <small>${e(connectionName(ch))}</small></div>
+  <div class="comment-head-actions">
+   ${!selected.own&&(privateChat||['facebook','instagram'].includes(ch?.provider))?`<button class="btn small" data-action="comment-private-chat" data-id="${e(conv.id)}">${icon('chat',16)}Nhắn riêng</button>`:''}
+   ${!selected.own?`<button class="btn small" data-action="resolve-comment" data-id="${e(conv.id)}" ${commentBusy('resolve-comment',conv.id)?'disabled':''}>${conv.status==='resolved'?'Mở lại':'Hoàn tất'}</button>`:''}
+  </div>
+ </div>`:'';
+
+ const available=availableCommentChannels(S.connections);
+ const total=groups.length,unread=groups.filter(g=>g.unread&&!g.resolved).length,awaiting=groups.filter(g=>g.awaiting).length;
+ const hasFilter=keyword||commentTags.length||commentChannels!==null||filter!=='all';
+ const emptyTitles={pending:'Không có bình luận chưa trả lời',unread:'Không có bình luận chưa đọc',resolved:'Chưa có bình luận đã xử lý',own:'Chưa có bình luận của kênh'};
+ const emptyList=keyword?empty('Không tìm thấy bình luận',`Không có tên hoặc bình luận mới nhất khớp với “${e(query.trim())}”.`)
+  :empty(commentTags.length||commentChannels!==null?'Không có bình luận khớp bộ lọc':emptyTitles[filter]||'Chưa có bình luận',
+   hasFilter?'':'Bình luận sẽ xuất hiện sau khi đồng bộ.');
+ return title('Bình luận','Theo dõi và trả lời bình luận công khai.')+`<div class="comments-workspace ${conv?'has-post has-selection':''}">
+  <aside class="comment-post-list">
+   <div class="toolbar comment-toolbar">
+    <div class="comment-filter-row">${tabs(commentTabs)}</div>
+    <div class="comment-list-controls">
+     ${commentChannelPicker(available,commentChannels,$('#comment-channel-picker')?.open||false,commentSyncRows)}
+     ${commentTagFilterHTML()}
+     <button class="btn small comment-sync-button" data-action="sync-comments" ${commentSyncPending?'disabled':''}>${icon('refresh',16)}${commentSyncPending?'Đang đồng bộ…':'Đồng bộ'}</button>
+    </div>
+    <div class="comment-channel-selection" title="${e(commentChannelSelectionLabel(available,commentChannels))}">${e(commentChannelSelectionLabel(available,commentChannels))}</div>
+    <p class="comment-sync-warning" hidden></p>
+    ${search('Tìm tên hoặc bình luận mới nhất…',query?`<button type="button" class="text-btn comment-clear-search" data-action="clear-comment-search" aria-label="Xóa tìm kiếm">${icon('close',16)}</button>`:'')}
+    <div class="comment-total">${total} bình luận · ${unread} chưa đọc · ${awaiting} chưa trả lời</div>
+   </div>
+   ${cards||`<div class="comment-empty">${emptyList}${hasFilter?'<button class="btn small" data-action="clear-comment-filters">Xóa bộ lọc</button>':''}</div>`}
+   <div class="comment-list-footer"><span>Đang hiển thị ${visiblePeople.length}/${total}</span>
+   ${people.length>commentListLimit?'<button class="btn small" data-action="more-comments">Xem thêm bình luận</button>':''}</div>
+  </aside>
+  <section class="comment-work-area">
+   ${chatHead}
+   <div class="comment-feed-scroll">${conv?chatHistoryControl(conv.id):''}${commentCards}</div>
+   ${conv?`<details class="comment-context-disclosure" data-comment-context="${e(conv.id)}" ${$('.comment-context-disclosure')?.dataset.commentContext===conv.id&&$('.comment-context-disclosure')?.open?'open':''}>
+    <summary>Ngữ cảnh bài viết</summary>
+    <div id="comment-context-slot" data-id="${e(conv.id)}">${commentContextPanel(latestOrCurrent,replyTarget)}</div>
+   </details>`:''}
+   <div class="chat comment-detail">${detail}</div>
+  </section>
+ </div>`;
 }
 function inboxPage() {
   const conversations = inboxThreads(S, query, filter); let conv = find('conversations', selectedConversation); if (!conv && window.innerWidth > 760) conv = conversations[0]; const customer = conv ? find('customers', conv.customerId) : null; const ch = conv ? find('connections', conv.connectionId) : null; const messages = conv ? S.messages.filter(m => m.conversationId === conv.id).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)) : [];
@@ -423,6 +537,9 @@ function settingsPage() {
       const cleanup=btn('Xóa kết nối','delete-connection','close','small danger',c.id);
       const check=connectionCheckButton(c,'test-connection');
       const capabilityCheck=connectionCheckButton(c,'check-social-health');
+      const canDiagnose=c.mode==='api'&&!connectionInProgress(c)&&(connected||c.provider==='zalo_personal'&&c.status==='error');
+      const sync=connected&&c.mode==='api'&&socialCan(c.provider,'comments')?connectionCheckButton(c,'sync-channel'):'';
+      const syncButton=activeZalo?btn('Đồng bộ ngay','sync-zalo','refresh','small',c.id):sync;
       const oAuthError=connectionErrorMessage(c.provider,c.oauthError);
       return `<article class="connection-card channel-card" tabindex="0" data-action="channel-details" data-id="${e(c.id)}" aria-label="Quản lý kênh ${e(label)}">
         <header class="channel-card-header">
@@ -437,10 +554,11 @@ function settingsPage() {
         ${needsConnection&&!reconnect&&!account?`<p class="channel-card-note">Chưa có tài khoản hoặc ID kênh.</p>`:''}
         ${missingOAuth&&needsConnection?`<p class="channel-card-note">Máy chủ chưa cấu hình OAuth ${e(platform)}. Quản trị viên cần bổ sung ${e(config.missing.join(', '))}.</p>`:''}
         ${connectionHealthSummary(c)}
+        ${channelSyncHTML(c)}
         <div class="channel-actions">
           ${canManage&&needsConnection?connect:''}
-          ${canManage&&connected&&c.mode==='api'&&c.provider!=='zalo_personal'?check+capabilityCheck:''}
-          ${canManage&&activeZalo?btn('Đồng bộ tin nhắn','sync-zalo','refresh','small',c.id):''}
+          ${canManage&&canDiagnose?(connected?check:'')+capabilityCheck:''}
+          ${canManage?syncButton:''}
           ${canManage&&c.status==='disconnected'?cleanup:''}
           ${btn('Chi tiết','channel-details','','small',c.id)}
         </div>
@@ -451,13 +569,16 @@ function settingsPage() {
             ${oAuthError&&!connectionNeedsReconnect(c)?`<p class="help-text" role="alert">${e(oAuthError)}</p>`:''}
             ${c.provider==='zalo_personal'?`<div class="help-text">Nhận tin: ${e(c.listenerState||'Chưa chạy')}<br>${e(c.listenerError||'')}${c.zaloSync?`<br>Đồng bộ: ${e(({running:'Đang tải',complete:'Hoàn tất phần có thể tải',partial:'Một phần',failed:'Lỗi'})[c.zaloSync.status]||c.zaloSync.status)} · ${Number(c.zaloSync.contacts||0)} liên hệ · ${Number(c.zaloSync.messages||0)} tin đã nhận<br>${e(c.zaloSync.error||c.zaloSync.note||'')}`:''}</div>`:''}
             <p>${e(provider?.hint)}</p>
-            ${socialHealthHTML(c)}
+            ${channelSyncHTML(c)}
+            ${socialHealthHTML(c,connectionAttemptErrors.get(c.id))}
             <div class="row between wrap" style="margin-top:15px">
               <span class="muted small">${e(labels[c.mode])}</span>
               ${canManage?`<div class="channel-actions">
                 ${connect}
-                ${c.mode==='api'&&c.status!=='disconnected'&&c.provider!=='zalo_personal'?check+(connected?capabilityCheck:''):''}
-                ${c.provider==='zalo_personal'&&['connected','error'].includes(c.status)&&!connectionInProgress(c)?btn('Đồng bộ tin nhắn','sync-zalo','refresh','small',c.id)+btn('Tải thêm lịch sử','sync-zalo-older','','small',c.id):''}
+                ${c.mode==='api'&&c.status!=='disconnected'&&(c.provider!=='zalo_personal'||connected)?check:''}
+                ${canDiagnose?capabilityCheck:''}
+                ${sync}
+                ${c.provider==='zalo_personal'&&['connected','error'].includes(c.status)&&!connectionInProgress(c)?btn('Đồng bộ ngay','sync-zalo','refresh','small',c.id)+btn('Tải thêm lịch sử','sync-zalo-older','','small',c.id):''}
                 ${btn('Sửa','edit-connection','edit','small text',c.id)}
                 ${c.status==='disconnected'?cleanup:btn('Ngắt kết nối','disconnect-connection','close','small danger',c.id)}
               </div>`:''}
@@ -508,23 +629,25 @@ function settingsPage() {
 }
 
 function modal(name, body, footer = '', wide = false) { $('#modal-root').innerHTML = `<div class="modal-backdrop"><section class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><h2 id="modal-title">${name}</h2><button class="icon-btn" data-action="close-modal" aria-label="Đóng">${icon('close')}</button></header><div class="modal-body">${body}</div>${footer ? `<footer class="modal-footer">${footer}</footer>` : ''}</section></div>`; document.body.style.overflow = 'hidden'; setTimeout(() => $('.modal input:not([type=hidden]),.modal textarea,.modal button')?.focus(), 50); }
-const connectionChecks=new Map();
+const connectionChecks=new Map(),connectionAttemptErrors=new Map();
 const connectionPlatform=c=>S.providers[c.provider]?.label||c.provider;
-const connectionCheckLabels={'test-connection':'Kiểm tra kết nối','check-social-health':'Kiểm tra API từng chức năng'};
+const connectionCheckLabels={'test-connection':'Kiểm tra kết nối','check-social-health':'Kiểm tra API từng chức năng','sync-channel':'Đồng bộ ngay'};
+const connectionActionEndpoint={'test-connection':'test','check-social-health':'health','sync-channel':'sync'};
 const channelCard=id=>document.querySelector(`.channel-card[data-id="${CSS.escape(id)}"]`);
 
 function connectionCheckButton(c,action){
   const current=connectionChecks.get(c.id),running=current===action;
-  return `<button type="button" class="btn small" data-action="${action}" data-id="${e(c.id)}" ${current?'disabled':''} aria-busy="${running}">${running?'Đang kiểm tra…':connectionCheckLabels[action]}</button>`;
+  return `<button type="button" class="btn small" data-action="${action}" data-id="${e(c.id)}" ${current?'disabled':''} aria-busy="${running}">${running?(action==='sync-channel'?'Đang đồng bộ…':'Đang kiểm tra…'):connectionCheckLabels[action]}</button>`;
 }
 
 function paintConnectionCheckButtons(id){
   const current=connectionChecks.get(id);
   for(const button of document.querySelectorAll(`button[data-id="${CSS.escape(id)}"][aria-busy]`)){
     const action=button.dataset.action,running=current===action;
+    if(!Object.hasOwn(connectionCheckLabels,action))continue;
     button.disabled=!!current;
     button.setAttribute('aria-busy',running);
-    button.textContent=running?'Đang kiểm tra…':connectionCheckLabels[action];
+    button.textContent=running?(action==='sync-channel'?'Đang đồng bộ…':'Đang kiểm tra…'):connectionCheckLabels[action];
   }
 }
 
@@ -541,35 +664,46 @@ async function runConnectionCheck(id,action){
   const c=find('connections',id);
   if(!c||connectionChecks.has(id))return;
   const name=connectionIdentity(c,connectionPlatform(c)).label;
-  const dialog=$('#modal-root [role=dialog]');
-  const inChannelDialog=dialog?.dataset.channelId===id;
-  const expanded=inChannelDialog&&dialog.querySelector('details.social-health')?.open;
+  const capabilityCheck=action==='check-social-health',sync=action==='sync-channel',userId=S.user.id;
   connectionChecks.set(id,action);
   paintConnectionCheckButtons(id);
   let message,failed=false;
   try{
-    const capabilityCheck=action==='check-social-health';
-    const result=await api(`/connections/${encodeURIComponent(id)}/${capabilityCheck?'health':'test'}`,{method:'POST',body:{}});
-    const issue=result.checks?.find(check=>check.status==='error');
-    failed=!!issue;
-    message=issue?connectionErrorMessage(c.provider,issue)||'Một số chức năng cần xử lý.':capabilityCheck?'Đã kiểm tra các chức năng API.':result.message;
+    const result=await api(`/connections/${encodeURIComponent(id)}/${connectionActionEndpoint[action]}`,{method:'POST',body:{},signal:AbortSignal.timeout(sync?120000:60000)});
+    const issue=result.checks?.find(check=>check.status==='error'&&check.severity!=='warning');
+    const warning=result.checks?.find(check=>check.severity==='warning');
+    failed=!!issue||['error','warning','superseded'].includes(result.status);
+    message=issue?.message||warning?.message||result.message||'Đã kiểm tra các chức năng API.';
+    const current=find('connections',id);
+    if(S?.user?.id===userId&&current&&current.authSessionAt===c.authSessionAt&&current.status!=='disconnected'){
+      if(capabilityCheck){current.health=result;connectionAttemptErrors.delete(id);}
+      if(result.connectionCheck)current.connectionCheck=result.connectionCheck;
+      if(sync&&result.syncStatus)current.syncStatus=result.syncStatus;
+    }
   }catch(error){
     failed=true;
-    message=connectionErrorMessage(c.provider,error);
-  }
-  try{
-    await refresh();
-  }catch{
-    message=[message,'Chưa tải lại được trạng thái kênh.'].filter(Boolean).join(' ');
-    failed=true;
+    message=error.name==='TimeoutError'?'Yêu cầu đã hết thời gian chờ. Hãy thử lại.':connectionErrorMessage(c.provider,error);
+    if(capabilityCheck&&S?.user?.id===userId)connectionAttemptErrors.set(id,{message,checkedAt:new Date().toISOString(),authSessionAt:c.authSessionAt});
   }finally{
     connectionChecks.delete(id);
-    if(inChannelDialog&&dialog.isConnected)openChannelDetails(id,expanded);
     paintConnectionCheckButtons(id);
   }
+  const updateChannel=()=>{
+    const dialog=$('#modal-root [role=dialog]');
+    if(dialog?.dataset.channelId===id){
+      const expanded=capabilityCheck||dialog.querySelector('details.social-health')?.open;
+      const body=dialog.querySelector('.modal-body'),top=body.scrollTop,active=document.activeElement?.dataset.action;
+      openChannelDetails(id,expanded);
+      const updated=$('#modal-root [role=dialog]');
+      updated.querySelector('.modal-body').scrollTop=top;
+      if(active)updated.querySelector(`button[data-action="${CSS.escape(active)}"]`)?.focus({preventScroll:true});
+    }
+  };
+  if(route==='settings'&&S?.user?.id===userId){render();updateChannel();}
   $('#toast-root .connection-check-toast')?.remove();
   toast(`${name} · ${message||'Đã kiểm tra kết nối.'}`,failed);
   $('#toast-root').lastElementChild?.classList.add('connection-check-toast');
+  void refresh().then(updateChannel).catch(()=>{});
 }
 
 function closeModal() { if ($('.upload-progress')) { toast('Đợi tải media xong trước khi đóng.', true); return; } $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; modalKind = ''; modalRecord = null; }
@@ -657,7 +791,7 @@ function publicationDetail(id) {
   const canDeleteRemote = canDeleteRemotePublication(p, ch), localDeleted = !!p.contentId && !content;
   const cleanup = localDeleted && p.status === 'published' ? `<div class="notice publication-remote-cleanup"><div><strong>Nội dung đã được xóa khỏi hệ thống.</strong><p class="help-text">Bản ghi lịch sử vẫn được giữ lại. ${canDeleteRemote ? 'Nếu bài vẫn còn trên nền tảng, bạn có thể xóa riêng bài đó tại đây.' : 'Không thể xóa từ xa vì lịch sử không còn đủ định danh hoặc nền tảng chưa hỗ trợ thao tác này.'}</p></div>${canDeleteRemote ? remoteDeleteButton(p, ch) : ''}</div>` : '';
   const queuedEditor=(p.status==='scheduled'||p.textRuleBlocked)?`<form id="queued-variant-form"><div class="form-error"></div><input type="hidden" name="publicationId" value="${e(p.id)}"><input type="hidden" name="version" value="${p.version}"><p class="help-text">Chỉ sửa ${e(connectionName(ch))}. Giữ nguyên tác vụ và lịch ${date(p.scheduleAt)} ${time(p.scheduleAt)}.</p>${platformTextIssues(ch?.provider,p).map(i=>`<p style="color:#92400e">⚠ ${e(i.message)}</p>`).join('')}${field('Tiêu đề riêng cho kênh','title',p.title||'')}<label>Nội dung riêng cho kênh<textarea name="caption" class="input" rows="8">${e(p.caption||'')}</textarea></label><button class="publication-icon" type="submit" aria-label="Lưu riêng kênh · giữ lịch đăng" title="Lưu riêng kênh · giữ lịch đăng">${icon('check',19)}</button></form>`:'';
-  modal('Chi tiết đích đăng', `<div class="publication-detail">${queuedEditor}<div class="row between" style="margin-bottom:17px"><div class="row">${social(ch?.provider)}<strong>${e(connectionName(ch))}</strong></div>${badge(p.status)}</div><h3>${e(p.title)}</h3><p class="help-text" style="white-space:pre-wrap;margin-top:12px">${e(p.caption)}</p><div class="row wrap" style="margin:17px 0"><span class="badge">${date(p.scheduleAt)} · ${time(p.scheduleAt)}</span></div>${p.status==='published'&&socialCan(ch?.provider,'metrics')?`<section style="margin:16px 0"><strong>Số liệu từ nền tảng</strong><p class="help-text">${p.metrics?Object.entries(p.metrics.values).map(([k,v])=>e(({views:'Lượt xem',likes:'Like',replies:'Bình luận',reposts:'Repost',quotes:'Trích dẫn',shares:'Chia sẻ',score:'Điểm Reddit (không phải số Like)',upvoteRatio:'Tỷ lệ Upvote',crossposts:'Crosspost'})[k]||k)+': '+e(v)).join(' · ')+' · Cập nhật '+date(p.metrics.checkedAt)+' '+time(p.metrics.checkedAt):'Chưa lấy số liệu.'}</p>${publicationIcon('Cập nhật số liệu','publication-metrics','refresh','',p.id)}</section>`:''}${cleanup}${p.autoComment?.enabled?`<div class=notice>Tự động comment: ${e(({sent:'Đã gửi',sending:'Đang gửi',retry:'Chờ thử lại',failed:'Không gửi được',unknown:'Cần kiểm tra trên bài gốc',skipped:'Bỏ qua theo khả năng nền tảng'})[p.autoCommentStatus]||'Chờ đăng thành công')}${p.autoCommentError?' · '+e(p.autoCommentError):''}${p.autoCommentWarning?' · '+e(p.autoCommentWarning):''}</div>`:''}${p.error ? `<div class="notice">${e(p.error)}</div>` : ''}${p.url ? `<a class="publication-icon" href="${e(p.url)}" target="_blank" rel="noopener" aria-label="Mở bài đã đăng" title="Mở bài đã đăng">${icon('eye',19)}</a>` : ''}<div class="row wrap" style="margin-top:17px">${publicationIcon('Sao chép caption', 'copy-caption', 'copy', '', p.id)}${content ? publicationIcon('Nhân bản bài', 'duplicate-content', 'copy', '', p.contentId) : ''}${(p.assets || []).map(id => { const a = find('assets', id); return a ? `<a class="publication-icon" href="${e(a.url)}" download="${e(a.name)}" aria-label="Tải ${e(a.name)}" title="Tải ${e(a.name)}">${icon('download',19)}</a>` : ''; }).join('')}${publicationIcon('Mở nền tảng', 'open-platform', 'arrow', '', ch?.provider)}</div>${['awaiting_manual', 'unknown', 'processing'].includes(p.status) ? `<form id="publication-confirm-form" data-publication-id="${e(p.id)}" data-publication-action="${p.status === 'awaiting_manual' ? 'confirm' : 'resolve'}" style="margin-top:20px"><div class="form-error"></div>${field('URL bài đã kiểm tra / hoàn tất đăng', 'url', '', 'url', 'required placeholder="https://…"')}<button class="publication-icon" type="submit" aria-label="Xác nhận đã đăng" title="Xác nhận đã đăng">${icon('check',19)}</button></form>` : ''}<div class="row wrap" style="margin-top:17px">${p.status === 'scheduled' ? publicationIcon('Đăng ngay', 'publish-now', 'send', 'primary', p.id) : ''}${['failed', 'blocked'].includes(p.status) ? publicationIcon('Thử lại đích này', 'retry-publication', 'refresh', 'primary', p.id) : ''}${['scheduled', 'awaiting_manual', 'failed', 'blocked'].includes(p.status) ? publicationIcon('Hủy đích đăng', 'cancel-publication', 'close', 'danger', p.id) : ''}${canDeleteRemote && !localDeleted ? remoteDeleteButton(p, ch) : ''}</div></div>`);
+  modal('Chi tiết đích đăng', `<div class="publication-detail">${queuedEditor}<div class="row between" style="margin-bottom:17px"><div class="row">${social(ch?.provider)}<strong>${e(connectionName(ch))}</strong></div>${badge(p.status)}</div><h3>${e(p.title)}</h3><p class="help-text" style="white-space:pre-wrap;margin-top:12px">${e(p.caption)}</p><div class="row wrap" style="margin:17px 0"><span class="badge">${date(p.scheduleAt)} · ${time(p.scheduleAt)}</span></div>${p.status==='published'&&socialCan(ch?.provider,'metrics')?`<section style="margin:16px 0"><strong>Số liệu từ nền tảng</strong><p class="help-text">${p.metrics?Object.entries(p.metrics.values).map(([k,v])=>e(({views:'Lượt xem',likes:'Like',replies:'Bình luận',reposts:'Repost',quotes:'Trích dẫn',shares:'Chia sẻ',score:'Điểm Reddit (không phải số Like)',upvoteRatio:'Tỷ lệ Upvote',crossposts:'Crosspost',bookmarks:'Lượt lưu'})[k]||k)+': '+e(v)).join(' · ')+' · Cập nhật '+date(p.metrics.checkedAt)+' '+time(p.metrics.checkedAt):'Chưa lấy số liệu.'}</p>${publicationIcon('Cập nhật số liệu','publication-metrics','refresh','',p.id)}</section>`:''}${cleanup}${p.autoComment?.enabled?`<div class=notice>Tự động comment: ${e(({sent:'Đã gửi',sending:'Đang gửi',retry:'Chờ thử lại',failed:'Không gửi được',unknown:'Cần kiểm tra trên bài gốc',skipped:'Bỏ qua theo khả năng nền tảng'})[p.autoCommentStatus]||'Chờ đăng thành công')}${p.autoCommentError?' · '+e(p.autoCommentError):''}${p.autoCommentWarning?' · '+e(p.autoCommentWarning):''}</div>`:''}${p.error ? `<div class="notice">${e(p.error)}</div>` : ''}${p.url ? `<a class="publication-icon" href="${e(p.url)}" target="_blank" rel="noopener" aria-label="Mở bài đã đăng" title="Mở bài đã đăng">${icon('eye',19)}</a>` : ''}<div class="row wrap" style="margin-top:17px">${publicationIcon('Sao chép caption', 'copy-caption', 'copy', '', p.id)}${content ? publicationIcon('Nhân bản bài', 'duplicate-content', 'copy', '', p.contentId) : ''}${(p.assets || []).map(id => { const a = find('assets', id); return a ? `<a class="publication-icon" href="${e(a.url)}" download="${e(a.name)}" aria-label="Tải ${e(a.name)}" title="Tải ${e(a.name)}">${icon('download',19)}</a>` : ''; }).join('')}${publicationIcon('Mở nền tảng', 'open-platform', 'arrow', '', ch?.provider)}</div>${['awaiting_manual', 'unknown', 'processing'].includes(p.status) ? `<form id="publication-confirm-form" data-publication-id="${e(p.id)}" data-publication-action="${p.status === 'awaiting_manual' ? 'confirm' : 'resolve'}" style="margin-top:20px"><div class="form-error"></div>${field('URL bài đã kiểm tra / hoàn tất đăng', 'url', '', 'url', 'required placeholder="https://…"')}<button class="publication-icon" type="submit" aria-label="Xác nhận đã đăng" title="Xác nhận đã đăng">${icon('check',19)}</button></form>` : ''}<div class="row wrap" style="margin-top:17px">${p.status === 'scheduled' ? publicationIcon('Đăng ngay', 'publish-now', 'send', 'primary', p.id) : ''}${['failed', 'blocked'].includes(p.status) ? publicationIcon('Thử lại đích này', 'retry-publication', 'refresh', 'primary', p.id) : ''}${['scheduled', 'awaiting_manual', 'failed', 'blocked'].includes(p.status) ? publicationIcon('Hủy đích đăng', 'cancel-publication', 'close', 'danger', p.id) : ''}${canDeleteRemote && !localDeleted ? remoteDeleteButton(p, ch) : ''}</div></div>`);
 }
 function finishUpload(xhr,resolve,reject){
  let data;try{data=xhr.responseText?JSON.parse(xhr.responseText):{};}catch{
@@ -716,8 +850,24 @@ async function uploadAsset(file,conversationId) {
     return await new Promise((resolve, reject) => { const xhr = new XMLHttpRequest(); xhr.open('POST', '/api/upload'+(conversationId?'?conversationId='+encodeURIComponent(conversationId):'')); xhr.setRequestHeader('Content-Type', file.type); xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name)); xhr.setRequestHeader('X-CSRF-Token', S.user.csrf); xhr.onload = () => finishUpload(xhr,resolve,reject); xhr.onerror = () => reject(new Error('Mất kết nối khi upload. Vui lòng chọn lại file để tải.')); xhr.onabort=()=>reject(new Error('Upload đã bị hủy.'));xhr.send(file); });
   } finally { notice.remove(); }
 }
-function commentPreviewHTML() { return commentDraftAsset.map(id=>{const a=find('assets',id);if(!a)return '';const media=a.type==='video'?commentVideoHTML(a):`<img src="${e(a.url)}" alt="${e(a.name)}">`;return `<div class="comment-media-preview">${media}<span title="${e(a.name)}">${e(a.name)}</span><button type="button" data-action="comment-remove-media" data-id="${e(id)}" aria-label="Bỏ media" title="Bỏ media">×</button></div>`;}).join(''); }
-async function uploadCommentAsset(file) { if (!file) return; try { const c=find('conversations',$('#reply-form')?.dataset.id),threads=find('connections',c?.connectionId)?.provider==='threads';if(threads&&(!file.type.startsWith('image/')||commentDraftAsset.length>=10))throw Error('Threads hỗ trợ tối đa 10 ảnh.');const asset = await uploadAsset(file,c?.id); S.assets.unshift(asset); commentDraftAsset = threads?[...commentDraftAsset,asset.id]:[asset.id]; const box = $('#comment-reply-preview'); if (box) box.innerHTML = commentPreviewHTML(); } catch (err) { toast(err.message, true); } }
+function commentPreviewHTML(id=$('#reply-form')?.dataset.id) { return (commentDraftMedia.get(id)||[]).map(id=>{const a=find('assets',id);if(!a)return '';const media=a.type==='video'?commentVideoHTML(a):`<img src="${e(a.url)}" alt="${e(a.name)}">`;return `<div class="comment-media-preview">${media}<span title="${e(a.name)}">${e(a.name)}</span><button type="button" data-action="comment-remove-media" data-id="${e(id)}" aria-label="Bỏ media" title="Bỏ media">×</button></div>`;}).join(''); }
+async function uploadCommentAsset(file){
+ const c=find('conversations',$('#reply-form')?.dataset.id);if(!file||!c)return;
+ try{
+  const threads=find('connections',c.connectionId)?.provider==='threads';
+  if(threads&&(!file.type.startsWith('image/')||(commentDraftMedia.get(c.id)||[]).length>=10))throw Error('Threads hỗ trợ tối đa 10 ảnh.');
+  const asset=await uploadAsset(file,c.id);
+  S.assets.unshift(asset);
+  const current=commentDraftMedia.get(c.id)||[];
+  commentDraftMedia.set(c.id,threads?[...current,asset.id].slice(0,10):[asset.id]);
+  if($('#reply-form')?.dataset.id===c.id)paintCommentDraftMedia(c.id);
+ }catch(error){toast(error.message,true);}
+}
+function paintCommentDraftMedia(id){
+ const box=$('#comment-reply-preview');
+ if(box)box.innerHTML=commentPreviewHTML(id);
+ updateCommentSend();
+}
 function chooseUpload() { const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,audio/ogg,audio/mp4'; input.multiple = true; input.onchange = () => uploadFiles([...input.files]); input.click(); }
 async function boot() {
   try {
@@ -725,7 +875,7 @@ async function boot() {
   } catch (err) { $('#app').innerHTML = empty('Chưa kết nối được máy chủ', e(err.message)) + '<div class="row" style="justify-content:center"><button class="btn primary" data-action="retry-load">Thử tải lại</button></div>'; }
 }
 function registerTools() { if (!document.modelContext?.registerTool) return; try { document.modelContext.registerTool({ name: 'list_local_content', description: 'Read content in the currently authenticated local workspace. Does not publish.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true, untrustedContentHint: true }, execute: async () => { const state=await requestState(new URLSearchParams({view:'workspace'}),S.user.id); return state.contents.map(c => ({ id: c.id, title: c.title, status: contentStatus(c,state) })); } }); } catch { } }
-window.addEventListener('hashchange', () => { routeLoadError=null; route = location.hash.slice(1) || 'dashboard'; filter = 'all'; query = ''; render(); });
+window.addEventListener('hashchange', () => { routeLoadError=null; route = location.hash.slice(1) || 'dashboard'; filter = route==='comments'&&find('conversations',selectedConversation)?.kind!=='comment'?commentDefaultFilter:'all'; query = ''; render(); });
 window.addEventListener('online', () => toast('Đã có kết nối mạng.')); window.addEventListener('offline', () => toast('Mất kết nối mạng. Giữ nguyên trang để không mất bản soạn.', true));
 if ('serviceWorker' in navigator){
  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
@@ -816,7 +966,12 @@ document.addEventListener('click', async event => {
     }
     if (action === 'retry-load') { target.disabled = true; try { await boot(); } finally { target.disabled = false; } return; }
     if (action === 'menu') { document.body.classList.toggle('menu-open'); return; }
-    if (action === 'filter') { filter = id; query = ''; render(); return; }
+    if (action === 'filter') { filter=id;if(route==='comments'){selectedConversation=null;commentListLimit=150;}else query='';render();return; }
+    if(action==='clear-comment-search'||action==='clear-comment-filters'){
+     clearTimeout(searchTimer);query='';commentListLimit=150;
+     if(action==='clear-comment-filters'){filter='all';commentTags=[];commentTagsOpen=false;commentChannels=null;const picker=$('#comment-channel-picker');if(picker)picker.open=false;}
+     render();if(action==='clear-comment-search')$('#page-search')?.focus();return;
+    }
     if (action === 'toggle-zalo-guide') { const g = $('#zalo-guide-content'); if (g) g.style.display = g.style.display === 'none' ? 'block' : 'none'; return; }
     if (action === 'close-modal') { closeModal(); return; }
     if (action === 'new-content' || action === 'edit-content') { if(S.dashboardCompact){route='content';filter='all';history.replaceState(null,'','#content');await refresh();}contentModal(id); return; }
@@ -847,16 +1002,52 @@ document.addEventListener('click', async event => {
     const editMap = { 'customer': 'customers', 'product': 'products', 'campaign': 'campaigns', 'template': 'templates', 'knowledge': 'knowledge', 'workflow': 'workflows', 'task': 'tasks', 'connection': 'connections' };
     const edit = action.match(/^(new|edit)-(.+)$/); if (edit && editMap[edit[2]]) { const provider = target.dataset.provider; recordModal(editMap[edit[2]], id, provider ? { provider, name: S.providers[provider]?.label || provider, mode: S.providers[provider]?.publish ? 'api' : 'assisted' } : {}); return; }
     if (action === 'remove-asset') { draftAssets = draftAssets.filter(a => a !== id); $('#upload-list').innerHTML = assetPreviews(); $('#preview-media').innerHTML = composerCover({ assets: draftAssets });updateComposerHints(); return; }
-    if (action === 'comment-remove-media') { commentDraftAsset = commentDraftAsset.filter(assetId=>assetId!==id); const box = $('#comment-reply-preview'); if (box) box.innerHTML = commentPreviewHTML(); return; }
-    if (action === 'select-comment-post') { selectedCommentPost = id; selectedConversation = window.innerWidth > 980 ? (commentPostGroups().find(g => g.key === id)?.conversations[0]?.id || null) : null; commentDraftAsset = []; render(); return; }
+    if(action==='comment-remove-media'){
+     const conversationId=$('#reply-form')?.dataset.id;if(!conversationId)return;
+     commentDraftMedia.set(conversationId,(commentDraftMedia.get(conversationId)||[]).filter(assetId=>assetId!==id));
+     paintCommentDraftMedia(conversationId);return;
+    }
+    if (action === 'select-comment-post') { selectedCommentPost = id; selectedConversation = window.innerWidth > 980 ? (commentPostGroups().find(g => g.key === id)?.conversations[0]?.id || null) : null; render(); return; }
     if (action === 'back-comment-posts') { selectedConversation = null; selectedCommentPost = null; render(); return; }
     if (action === 'back-comments') { threadLayout.back(); return; }
     if(action==='comment-private-chat'){const source=find('conversations',id);if(!source)return;const cached=S.conversations.find(c=>c.id===source.privateConversationId||c.privateReplySourceId===source.id);target.disabled=true;target.setAttribute('aria-busy','true');try{const peer=cached||await api('/comments/conversations/'+encodeURIComponent(id)+'/private-chat',{method:'POST',body:{}});const existing=find('conversations',peer.id);if(existing)Object.assign(existing,peer);else S.conversations.push(peer);source.privateConversationId=peer.id;route='inbox';filter='all';query='';selectedConversation=peer.id;history.replaceState(null,'','#inbox');render();void refreshLiveInbox();}finally{target.disabled=false;target.removeAttribute('aria-busy');}return;}
     if(action==='comment-reply-current'){commentReplyTargets.set(id,'current');selectedConversation=id;render();$('#reply-form textarea')?.focus();return;}
     if(action==='comment-reply-target'){const c=find('conversations',$('#reply-form')?.dataset.id),choice=target.dataset.target;if(!c||!['parent','current'].includes(choice))return;if(choice==='parent'&&!commentContexts.get(c.id)?.parent?.id){toast('Chưa đọc được bình luận gốc.',true);return;}commentReplyTargets.set(c.id,choice);render();$('#reply-form textarea')?.focus();return;}
-    if (action === 'sync-comments') {target.disabled=true;try{const r=await api('/comments/sync',{method:'POST',body:{}});commentSyncAt=0;await enhanceCommentStatus();toast('Đã bắt đầu đồng bộ '+r.started+' kênh.');}finally{target.disabled=false;}return;}
+    if(action==='sync-comments'){
+     if(commentSyncPending)return;
+     commentSyncPending=true;render();
+     try{const r=await api('/comments/sync',{method:'POST',body:{}});commentSyncAt=0;toast('Đã bắt đầu đồng bộ '+r.started+' kênh.');}
+     finally{commentSyncPending=false;if(route==='comments')render();}
+     return;
+    }
     if (action === 'react-comment') { if(Date.now()<commentReactionSuppress)return;if(target.closest('.modal-backdrop'))closeModal();await toggleCommentLike(id);return; }
-    if (action === 'delete-comment') { const message = S.messages.find(x => x.id === id); if (!message || !confirm('Xóa bình luận này trên Facebook? Thao tác không thể hoàn tác.')) return; target.disabled = true; try { await api(`/messages/${id}`, { method: 'DELETE' }); await refresh(); toast('Đã xóa bình luận trên Facebook.'); } catch (err) { toast(err.message, true); } finally { target.disabled = false; } return; }
+    if(action==='delete-comment'||action==='share-comment'){
+     const message=S.messages.find(m=>m.id===id);
+     if(!message||message.deletedAt||['share-comment','delete-comment'].some(a=>commentBusy(a,id))||commentLikePending.has(id))return;
+     const deleting=action==='delete-comment';
+     if(!deleting&&(message.sharedExternalId||['sending','unknown'].includes(message.shareStatus)))return;
+     const c=find('conversations',message.conversationId),ch=find('connections',c?.connectionId);
+     const platform=S.providers?.[ch?.provider]?.label||ch?.provider||'nền tảng';
+     if(deleting&&!confirm(ch?.mode==='demo'?'Xóa bình luận mẫu này?':`Xóa bình luận này trên ${platform}? Thao tác không thể hoàn tác.`))return;
+     await runCommentAction(action,id,async()=>{
+      const result=await api(`/messages/${encodeURIComponent(id)}${deleting?'':'/share'}`,{method:deleting?'DELETE':'POST',...(deleting?{}:{body:{}})});
+      const local=S.messages.find(m=>m.id===id);
+      if(local)Object.assign(local,deleting?{deletedAt:result.deletedAt||new Date().toISOString()}:{sharedExternalId:result.id,shareStatus:'accepted'});
+      await refresh();
+      toast(deleting?'Đã xóa bình luận.':'Đã chia sẻ trên nền tảng.');
+     });
+     return;
+    }
+    if(action==='resolve-comment'){
+     const c=find('conversations',id);if(!c)return;
+     const status=c.status==='resolved'?'open':'resolved';
+     await runCommentAction(action,id,async()=>{
+      const updated=await api('/conversations/'+encodeURIComponent(id),{method:'PATCH',body:{status,version:c.version,...(status==='resolved'?{unread:false}:{})}});
+      const local=find('conversations',id);if(local)Object.assign(local,updated);
+      toast(status==='resolved'?'Đã hoàn tất bình luận.':'Đã mở lại bình luận.');
+     });
+     return;
+    }
     if (action === 'toggle-content-asset') { const adding = !draftAssets.includes(id); draftAssets = adding ? [...draftAssets, id] : draftAssets.filter(a => a !== id); target.classList.toggle('selected', draftAssets.includes(id)); if (adding) syncContentType(find('assets', id)); $('#upload-list').innerHTML = assetPreviews(); $('#preview-media').innerHTML = composerCover({ assets: draftAssets }); return; }
     if (action === 'upload-media') { chooseUpload(); return; }
     if (action === 'show-connections') { navigate('settings'); return; }
@@ -878,7 +1069,7 @@ document.addEventListener('click', async event => {
     if(action==='more-comments'){commentListLimit+=150;render();return;}
     if(action==='older-chat'){await loadOlderChat(id);return;}
     if(action==='dashboard-order'){await openOrderEditor(id);return;}
-    if (action === 'open-conversation') { threadLayout.open(id,find('conversations',id)?.kind==='comment'?'comments':'inbox');closeModal(); if (selectedConversation !== id) commentDraftAsset = []; selectedConversation = id; route = find('conversations',id)?.kind==='comment'?'comments':'inbox'; if (location.hash !== '#' + route) location.hash = route; const c = find('conversations', id); render(); if(c?.unread){let updated;try{updated=await api('/chat/conversations/'+id+'/read',{method:'POST',body:{}});}catch(error){if(error.status!==404)throw error;try{updated=await api('/conversations/'+id,{method:'PATCH',body:{unread:false,version:c.version}});}catch(conflict){if(conflict.status!==409)throw conflict;updated=(await api('/chat/conversations/'+id+'/live?limit=1')).conversation;}}const local=find('conversations',id);if(local)Object.assign(local,updated);if($('#reply-form')?.dataset.id===id)render();} return; }
+    if (action === 'open-conversation') { threadLayout.open(id,find('conversations',id)?.kind==='comment'?'comments':'inbox');closeModal(); selectedConversation = id; route = find('conversations',id)?.kind==='comment'?'comments':'inbox'; if (location.hash !== '#' + route) location.hash = route; const c = find('conversations', id); render(); if(c?.unread){let updated;try{updated=await api('/chat/conversations/'+id+'/read',{method:'POST',body:{}});}catch(error){if(error.status!==404)throw error;try{updated=await api('/conversations/'+id,{method:'PATCH',body:{unread:false,version:c.version}});}catch(conflict){if(conflict.status!==409)throw conflict;updated=(await api('/chat/conversations/'+id+'/live?limit=1')).conversation;}}const local=find('conversations',id);if(local)Object.assign(local,updated);if(activeThreadId()===id)render();} return; }
     if (action === 'back-inbox') { threadLayout.back(); return; }
     if (action === 'resolve-chat' || action === 'pending-chat') { const c = find('conversations', id); await api(`/conversations/${id}`, { method: 'PATCH', body: { status: action === 'pending-chat' ? 'pending' : c.status === 'resolved' ? 'open' : 'resolved', version: c.version } }); await refresh(); toast('Đã cập nhật hội thoại.'); return; }
     if(action==='comment-library'){openCommentLibrary();return;}
@@ -903,8 +1094,7 @@ document.addEventListener('click', async event => {
     if (action === 'merge-customer') { modalKind = 'merge'; modalRecord = find('customers', id); modal('Gộp hồ sơ khách', `<form id="merge-form"><div class="form-error"></div><p class="help-text" style="margin-bottom:17px">Chuyển quan hệ đơn và hội thoại của <strong>${e(modalRecord.name)}</strong> sang hồ sơ đích. Giữ bản ghi nguồn và audit. Bản này chưa có nút hoàn tác gộp tự động; hãy xác minh hai hồ sơ cùng một người.</p>${select('Hồ sơ đích', 'target', S.customers.filter(c => c.id !== id && !c.mergedInto).map(c => [c.id, c.name + ' · ' + c.phone]), '', 'required')}<label class="check-label"><input type="checkbox" required>Tôi đã xác minh đây là cùng một khách hàng</label></form>`, formFooter('Gộp hồ sơ', 'merge-form')); return; }
     if (action === 'import-customers') { modal('Nhập khách hàng từ JSON', `<form id="import-form"><div class="form-error"></div><p class="help-text" style="margin-bottom:15px">Dán mảng tối đa 1.000 khách. Trùng số điện thoại sẽ bỏ qua. Không tự bật đồng ý marketing.</p>${area('Dữ liệu', 'rows', '[\n  {"name":"Tên khách","phone":"0900000000","email":"","address":""}\n]', 'required style="min-height:210px"')}<div id="import-result"></div></form>`, formFooter('Nhập khách hàng', 'import-form')); return; }
     if (action === 'new-connection' || action === 'edit-connection') { modalKind = 'connections'; modalRecord = action === 'edit-connection' ? find('connections', id) : null; const initialProvider = modalRecord?.provider || target.dataset.provider || 'zalo_personal', initialMode = (modalRecord?.mode==='assisted'?'assisted':'api'); modal(modalRecord ? 'Sửa kênh kết nối' : 'Thêm kênh mới', `<form id="record-form"><div class="form-error"></div>${select('Nền tảng', 'provider', Object.entries(S.providers).map(([k, v]) => [k, v.label]), initialProvider)}<p class="help-text" id="provider-hint" style="margin-top:-10px;margin-bottom:15px">${e(S.providers[initialProvider].hint)}${initialProvider === 'zalo_personal' ? ` <a href="#" data-action="toggle-zalo-guide" style="color:var(--primary);text-decoration:none" title="Xem hướng dẫn chi tiết">${icon("help", 15)}</a>` : ''}</p><div id="zalo-guide-content" style="display:none;background:var(--surface-sunken);padding:12px;border-radius:8px;margin-top:-5px;margin-bottom:15px;font-size:13px"><p style="margin:0 0 8px 0;font-weight:600">Cách lấy Cookie Zalo Web:</p><ol style="margin:0;padding-left:20px;line-height:1.5"><li>Mở tab mới, vào <strong>chat.zalo.me</strong> và đăng nhập.</li><li>Bấm <strong>F12</strong> mở DevTools &gt; chọn tab <strong>Network</strong>.</li><li>Bấm <strong>F5</strong> tải lại trang.</li><li>Bấm vào một request bất kỳ (ví dụ: <code>sticker_detail</code>, <code>poll</code>...).</li><li>Bên phải chọn tab <strong>Headers</strong> &gt; <strong>Request Headers</strong>.</li><li>Tìm dòng <strong>cookie:</strong>, chuột phải vào giá trị dài ngoằng đó chọn <strong>Copy value</strong> rồi dán vào ô Token bên dưới.</li></ol></div>${field('Tên hiển thị (Tự do)', 'name', modalRecord?.name || S.providers[initialProvider].label, 'text', 'required')}${select('Chế độ', 'mode', [['api', 'API thực tế'], ['assisted', 'Hỗ trợ đăng thủ công']], initialMode)}<div class="api-fields ${initialMode === 'api' ? '' : 'hidden'}">${field('Access Token / API Key / Zalo Cookie (Tùy kênh)', 'token', '', 'password', 'autocomplete="new-password" placeholder="Token hoặc mật khẩu ứng dụng (Bluesky)..."')}${field('Tài khoản cần kết nối (handle hoặc ID)', 'expectedAccount', modalRecord?.expectedAccount || '', 'text', 'autocomplete="off"')}${field('Liên kết hồ sơ', 'profileUrl', modalRecord?.profileUrl || '', 'url')}${field('Account ID / Page ID (Tùy kênh)', 'accountId', modalRecord?.accountId || '', 'text', 'placeholder="ID..."')}${field('Cấu hình API bổ sung (JSON)', 'config', modalRecord?.config || '', 'text', 'placeholder="{}"')}</div></form>`, formFooter(modalRecord ? 'Lưu thay đổi' : 'Thêm kênh', 'record-form')); return; }
-    if(action==='share-comment'){target.disabled=true;try{await api(`/messages/${id}/share`,{method:'POST',body:{}});await refresh();toast('Đã chia sẻ trên Bluesky.');}finally{target.disabled=false;}return;}
-    if (action === 'test-connection' || action === 'check-social-health') { await runConnectionCheck(id,action); return; }
+    if (Object.hasOwn(connectionActionEndpoint,action)) { await runConnectionCheck(id,action); return; }
     if (action === 'disconnect-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Ngắt kết nối nền tảng', `<div class="stack"><p>Bạn có chắc muốn ngắt kết nối <strong>${e(connectionIdentity(connection,connectionPlatform(connection)).label)}</strong>?</p><div class="notice">Token và thông tin xác thực lưu trên máy sẽ bị xóa. Các lịch đăng chưa chạy của kênh sẽ bị hủy; nội dung, bài đã đăng và lịch sử hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Ngắt kết nối', 'confirm-disconnect-connection', 'close', 'danger', connection.id)}`); return; }
     if (action === 'confirm-disconnect-connection') { target.disabled = true; await api(`/records/connections/${id}`, { method: 'DELETE', body: {} }); closeModal(); await refresh(); toast('Đã ngắt kết nối nền tảng và xóa thông tin xác thực cục bộ.'); return; }
     if (action === 'delete-connection') { const connection = find('connections', id); if (!connection) return; modalRecord = connection; modal('Xóa kết nối', `<div class="stack"><p>Xóa <strong>${e(connectionIdentity(connection,connectionPlatform(connection)).label)}</strong> khỏi danh sách kênh?</p><div class="notice">Kết nối sẽ bị ẩn khỏi Cài đặt và không thể chọn để đăng bài. Lịch sử nội dung và hội thoại vẫn được giữ để truy vết.</div></div>`, `${btn('Hủy', 'close-modal')}${btn('Xóa kết nối', 'confirm-delete-connection', 'close', 'danger', connection.id)}`); return; }
@@ -968,6 +1158,20 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'ai-config' || action === 'shipping-config') { modalKind = action === 'ai-config' ? 'ai' : 'shipping'; modal(action === 'ai-config' ? 'Cấu hình AI' : 'Cấu hình GHN', `<form id="integration-form"><div class="form-error"></div>${field('API token (để trống = giữ nguyên)', 'token', '', 'password', 'autocomplete="new-password"')}${action === 'ai-config' ? field('Model ID bạn có quyền sử dụng', 'model', S.integrations.aiModel || '', 'text', 'required') : field('GHN Shop ID', 'shopId', '', 'text', 'required')}<p class="help-text">Khóa lưu mã hóa phía máy chủ, không gửi lại trình duyệt. Các yêu cầu thực tế có thể phát sinh phí nhà cung cấp.</p></form>`, formFooter('Lưu cấu hình', 'integration-form')); return; }
+    if(action==='ai-reply'&&route==='comments'){
+     const form=$('#reply-form');if(form?.dataset.id!==id)return;
+     const original=form.elements.text.value,targetType=form.elements.replyTarget.value;
+     await runCommentAction(action,id,async()=>{
+      const result=await api('/comments/conversations/'+encodeURIComponent(id)+'/suggest',{method:'POST',body:{replyTarget:targetType}});
+      const current=$('#reply-form');
+      if(route!=='comments'||current?.dataset.id!==id)return;
+      if(current.elements.text.value!==original||current.elements.replyTarget.value!==targetType){toast('Bản nháp đã thay đổi. Bấm Gợi ý AI để tạo lại.');return;}
+      current.elements.text.value=result.text;
+      current.elements.text.dispatchEvent(new Event('input',{bubbles:true}));
+      toast('Đã tạo bản nháp AI. Kiểm tra trước khi gửi.');
+     });
+     return;
+    }
     if (action === 'ai-content' || action === 'ai-reply') {
       if (action === 'ai-reply') { target.disabled = true; const conversationId = id || $('#reply-form')?.dataset.id; const r = await api('/chatbot/conversations/' + conversationId + '/suggest', { method: 'POST', body: {} }); if (r.needsStaff) { toast(r.reason, true); return; } const el = $('#reply-form textarea'); if (el && $('#reply-form')?.dataset.id === conversationId) { el.value = r.text; el.dispatchEvent(new Event('input', { bubbles: true })); for (const assetId of r.assetIds || []) attachLibraryMedia(conversationId, assetId); render(); toast('Đã chọn mẫu trả lời. Kiểm tra bản nháp trước khi gửi.'); } return; }
       if (!S.integrations.ai) { toast('Cấu hình API key và model ở Cài đặt → AI & vận chuyển để dùng AI.', true); return; } target.disabled = true;
@@ -1011,12 +1215,12 @@ document.addEventListener('change', async event => {
       if(!value||(kind==='from'?contentLibraryFilters.to&&value>contentLibraryFilters.to:contentLibraryFilters.from&&value<contentLibraryFilters.from)){el.setCustomValidity('Nhập DD/MM/YY hợp lệ, ngày bắt đầu không sau ngày kết thúc.');el.reportValidity();return;}
       el.setCustomValidity('');contentLibraryFilters[kind]=value;render();return;
     }
-    if(el.matches('[data-comment-tag]')){commentTags=[...el.closest('.comment-tag-filter').querySelectorAll('[data-comment-tag]:checked')].map(x=>x.value);commentTagsOpen=true;render();return;}
+    if(el.matches('[data-comment-tag]')){commentListLimit=150;commentTags=[...el.closest('.comment-tag-filter').querySelectorAll('[data-comment-tag]:checked')].map(x=>x.value);commentTagsOpen=true;render();return;}
     if(el.id==='comment-library-upload'){for(const file of [...el.files])await uploadCommentAsset(file);closeModal();return;}
     if(el.matches('[data-calendar-channel],[data-calendar-channels-all]')){const picker=el.closest('.calendar-channel-filter');if(el.hasAttribute('data-calendar-channels-all'))picker.querySelectorAll('[data-calendar-channel]').forEach(b=>b.checked=el.checked);const ids=[...picker.querySelectorAll('[data-calendar-channel]:checked')].map(b=>b.dataset.calendarChannel);calendarChannels=ids.length===S.connections.length?null:ids;render();const next=document.querySelector('.calendar-channel-filter');next.open=true;next.querySelector('[data-calendar-channels-all]').indeterminate=calendarChannels!==null&&calendarChannels.length>0;return;}
     if(el.matches('[data-calendar-type],[data-calendar-all]')){const picker=el.closest('.calendar-filter');if(el.hasAttribute('data-calendar-all'))picker.querySelectorAll('[data-calendar-type]').forEach(b=>b.checked=el.checked);calendarSelection=[...picker.querySelectorAll('[data-calendar-type]:checked')].map(b=>b.dataset.calendarType);render();const next=document.querySelector('.calendar-filter');if(next){next.open=true;const all=next.querySelector('[data-calendar-all]');all.indeterminate=calendarSelection.length>0&&calendarSelection.length<4;}return;}
     if (el.id === 'content-upload') { await uploadFiles([...el.files], true); el.value = ''; return; }
-    if(el.matches('[data-comment-channel]')){commentChannels=toggleCommentChannel(commentChannels,availableCommentChannels(S.connections),el.dataset.commentChannel,el.checked);selectedConversation=null;render();return;}
+    if(el.matches('[data-comment-channel]')){commentListLimit=150;commentChannels=toggleCommentChannel(commentChannels,availableCommentChannels(S.connections),el.dataset.commentChannel,el.checked);selectedConversation=null;render();return;}
     if (el.id === 'comment-upload') { await uploadCommentAsset(el.files[0]); el.value = ''; return; }
     if (el.name === 'provider' && modalKind === 'connections') { $('#provider-hint').innerHTML = e(S.providers[el.value].hint) + (el.value === 'zalo_personal' ? ` <a href="#" data-action="toggle-zalo-guide" style="color:var(--primary);text-decoration:none" title="Xem hướng dẫn chi tiết">${icon("help", 15)}</a>` : ''); const g = $('#zalo-guide-content'); if (g) g.style.display = 'none'; }
     if (el.name === 'mode' && modalKind === 'connections') $('.api-fields').classList.toggle('hidden', el.value !== 'api');
@@ -1030,7 +1234,9 @@ document.addEventListener('change', async event => {
   } catch (err) { toast(err.message, true); }
 });
 let searchTimer; document.addEventListener('input', event => {
-  const el = event.target; if (el.id === 'page-search') { query = el.value; clearTimeout(searchTimer); searchTimer = setTimeout(() => { render(); const search = $('#page-search'); search?.focus(); search?.setSelectionRange(query.length, query.length); }, 180); }
+  const el = event.target;
+  if(route==='comments'&&el.matches('#reply-form textarea')){commentDrafts.set(el.form.dataset.id,el.value);updateCommentSend(el.form);}
+  if (el.id === 'page-search') { query = el.value; if(route==='comments')commentListLimit=150;clearTimeout(searchTimer); searchTimer = setTimeout(() => { render(); const search = $('#page-search');if(search&&search.value!==query)search.value=query;search?.focus(); search?.setSelectionRange(query.length, query.length); }, 180); }
   if(el.closest('#content-form')?.dataset.simpleComposer&&!el.matches('[data-composer-all]'))updateComposerHints();
   if (el.name === 'caption' && $('#preview-caption')) { $('#preview-caption').textContent = el.value; if(!el.closest('[data-simple-composer]'))$('#char-count').textContent = el.value.length + ' ký tự'; }
   if (el.name === 'transferAmount') el.dataset.manual = 'true'; if (['discount', 'shippingFee', 'freeShipping', 'bankTransfer'].includes(el.name)) updateTotals();
@@ -1088,6 +1294,11 @@ async function enhanceCommentStatus(){
  if(route!=='comments'||commentSyncLoading)return;commentSyncLoading=true;
  try{if(Date.now()-commentSyncAt>5000){commentSyncRows=await api('/comments/status');commentSyncAt=Date.now();}
  const picker=$('#comment-channel-picker');if(!picker)return;
+ const warning=$('.comment-sync-warning'),failed=commentSyncRows.filter(row=>['error','warning'].includes(row.status)&&(commentChannels===null||commentChannels.includes(row.id)));
+ if(warning){
+  warning.hidden=!failed.length;
+  warning.textContent=failed.length?`Đồng bộ cần kiểm tra · ${failed.map(row=>row.name).join(', ')}`:'';
+ }
  for(const row of commentSyncRows){const node=picker.querySelector(`[data-channel-status="${CSS.escape(row.id)}"]`);if(!node)continue;const health=commentChannelHealth(row);if(node.textContent!==health.text)node.textContent=health.text;node.classList.toggle('error',health.error);}
 
  }catch(error){console.warn('Không cập nhật được trạng thái bình luận:',error.message);}finally{commentSyncLoading=false;}
@@ -1120,11 +1331,31 @@ initCommunicationCampaigns({get state(){return S;},route:()=>route,api,refresh,r
 document.addEventListener('click',event=>{const picker=document.querySelector('#comment-channel-picker[open]');if(picker&&!picker.contains(event.target))picker.open=false;});
 document.addEventListener('keydown',event=>{if(event.key==='Escape'){const picker=document.querySelector('#comment-channel-picker');if(picker)picker.open=false;}});
 
-function commentTagFilterHTML(){return `<details class="comment-tag-filter" ${commentTagsOpen?'open':''}><summary>Tag${commentTags.length?' · '+commentTags.length:''} ▾</summary><div class="comment-tag-options">${(S.tags||[]).map(t=>`<label><input type="checkbox" data-comment-tag aria-label="${e(t.name)}" value="${e(t.name)}" ${commentTags.includes(t.name)?'checked':''}><span class="chat-list-tag" style="${chatTagStyle(t.color)}">${e(t.name)}</span></label>`).join('')||'<p>Chưa có thẻ</p>'}</div></details>`;}
-function openCommentLibrary(){const c=find('conversations',$('#reply-form')?.dataset.id);if(!c)return;const threads=find('connections',c.connectionId)?.provider==='threads';mediaPicker({get state(){return S;},api,modal,closeModal,toast},c,commentDraftAsset,ids=>{if($('#reply-form')?.dataset.id!==c.id)return;commentDraftAsset=ids;$('#comment-reply-preview').innerHTML=commentPreviewHTML();},{maxSelected:threads?10:1,...(threads?{types:['image'],accept:'image/jpeg,image/png,image/webp'}:{}),uploadInputId:'comment-library-upload'});}
-function openCommentTemplates(){modal('Tin nhắn mẫu',`<input class="input" id="comment-template-search" placeholder="Tìm mẫu, chủ đề, nội dung…" aria-label="Tìm tin nhắn mẫu"><div class="comment-template-list">${[...(S.templates||[])].filter(t=>t.enabled!==false).sort((a,b)=>(a.sortOrder||1)-(b.sortOrder||1)).map(t=>{const topic=S.quick_reply_topics?.find(x=>x.id===t.topicId)?.name||t.name;return `<section data-comment-template-row data-search="${e((topic+' '+t.name+' '+t.text+' '+(t.blocks||[]).map(b=>b.text||'').join(' ')).toLocaleLowerCase('vi'))}"><strong>${e(topic)}</strong><small>${e(t.name)}</small>${(t.blocks?.length?t.blocks:[{text:t.text,assetIds:t.assetIds}]).map((b,i)=>`<button type="button" class="comment-template-choice" data-action="comment-template-block" data-id="${e(t.id+':'+i)}"><span>${e(b.text||'Ảnh / video')}</span>${(b.assetIds||[]).slice(0,1).map(id=>{const a=find('assets',id);return a?.type==='image'?`<img src="${e(a.url)}" alt="Ảnh mẫu">`:'';}).join('')}<small>Chọn nội dung${t.blocks?.length>1?' '+(i+1):''}</small></button>`).join('')}</section>`;}).join('')||'<p>Chưa có tin nhắn mẫu đang bật.</p>'}</div>`,'',true);}
-function useCommentTemplate(key){const split=key.lastIndexOf(':'),t=find('templates',key.slice(0,split)),i=Number(key.slice(split+1)),b=t?.blocks?.length?t.blocks[i]:t&&{text:t.text,assetIds:t.assetIds};if(!b)return;const form=$('#reply-form'),c=find('conversations',form?.dataset.id);if(!c)return;const p=find('customers',c.customerId),assets=(b.assetIds||[]).filter(id=>{const a=find('assets',id);return a&&['image','video'].includes(a.type)&&a.active!==false&&(!a.connectionId||a.connectionId===c.connectionId);});closeModal();form.elements.text.value=String(b.text||'').replaceAll('{{name}}',p?.name||'bạn');commentDrafts.set(c.id,form.elements.text.value);commentDraftAsset=find('connections',c.connectionId)?.provider==='threads'?assets.filter(id=>find('assets',id)?.type==='image').slice(0,10):assets.slice(0,1);$('#comment-reply-preview').innerHTML=commentPreviewHTML();form.elements.text.focus();if(assets.length>commentDraftAsset.length||(b.contactIds||[]).length||(b.files||[]).length||(b.photos||[]).length)toast('Một số tệp trong mẫu không phù hợp với kênh. Kiểm tra nội dung trước khi gửi.');}
-document.addEventListener('input',event=>{if(event.target.id==='comment-template-search'){const q=event.target.value.toLocaleLowerCase('vi');document.querySelectorAll('[data-comment-template-row]').forEach(row=>row.hidden=!row.dataset.search.includes(q));}});
+function commentTagFilterHTML(){return `<details class="comment-tag-filter" ${commentTagsOpen?'open':''}><summary>Thẻ${commentTags.length?' · '+commentTags.length:''} ▾</summary><div class="comment-tag-options">${(S.tags||[]).map(t=>`<label><input type="checkbox" data-comment-tag aria-label="${e(t.name)}" value="${e(t.name)}" ${commentTags.includes(t.name)?'checked':''}><span class="chat-list-tag" style="${chatTagStyle(t.color)}">${e(t.name)}</span></label>`).join('')||'<p>Chưa có thẻ</p>'}</div></details>`;}
+function openCommentLibrary(){const c=find('conversations',$('#reply-form')?.dataset.id);if(!c)return;const threads=find('connections',c.connectionId)?.provider==='threads';mediaPicker({get state(){return S;},api,modal,closeModal,toast},c,commentDraftMedia.get(c.id)||[],ids=>{if($('#reply-form')?.dataset.id!==c.id)return;commentDraftMedia.set(c.id,ids);paintCommentDraftMedia(c.id);},{maxSelected:threads?10:1,...(threads?{types:['image'],accept:'image/jpeg,image/png,image/webp'}:{}),uploadInputId:'comment-library-upload'});}
+function openCommentTemplates(){
+ modal('Mẫu trả lời bình luận',`<div class="comment-template-list">${publicCommentTemplates.map(t=>`<section><strong>${e(t.name)}</strong><button type="button" class="comment-template-choice" data-action="comment-template-block" data-id="${e(t.id)}"><span>${e(t.text)}</span></button></section>`).join('')}</div>`,'',true);
+}
+function useCommentTemplate(id){
+ const template=publicCommentTemplates.find(t=>t.id===id),form=$('#reply-form');
+ if(!template||!form||route!=='comments')return;
+ closeModal();
+ form.elements.text.value=template.text;
+ form.elements.text.dispatchEvent(new Event('input',{bubbles:true}));
+ form.elements.text.focus();
+}
+async function runCommentAction(action,id,run){
+ if(commentBusy(action,id))return;
+ const key=commentActionKey(action,id);
+ commentActionPending.add(key);if(route==='comments')render();
+ try{await run();}
+ finally{commentActionPending.delete(key);if(route==='comments')render();}
+}
+function updateCommentSend(form=$('#reply-form')){
+ if(route!=='comments'||!form)return;
+ const button=form.querySelector('[type=submit]');
+ if(button)button.disabled=!commentDraftReady(form.elements.text.value,commentDraftMedia.get(form.dataset.id)||[],commentSending.has(form.dataset.id));
+}
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.comment-tag-filter'))commentTagsOpen=event.target.open;},true);
 document.addEventListener('click',event=>{const d=$('.comment-tag-filter[open]');if(d&&!d.contains(event.target)){d.open=false;commentTagsOpen=false;}});
 function paintCommentSend(){
@@ -1133,23 +1364,33 @@ function paintCommentSend(){
  const template=document.createElement('template');template.innerHTML=commentsPage();
  const feed=$('.comment-feed-scroll'),next=template.content.querySelector('.comment-feed-scroll');
  if(feed&&next){const bottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;paintCommentApp(feed,next.innerHTML,true);if(bottom)feed.scrollTop=feed.scrollHeight;}
- const button=form.querySelector('[type=submit]'),sending=commentSending.has(form.dataset.id);button.disabled=sending;button.innerHTML=(sending?'Đang gửi…':'Gửi')+' '+icon('send',15);enhanceThreadLayout();
+ const button=form.querySelector('[type=submit]'),sending=commentSending.has(form.dataset.id);updateCommentSend(form);button.innerHTML=(sending?'Đang gửi…':'Gửi')+' '+icon('send',15);enhanceThreadLayout();
 }
 async function sendCommentDraft(form,data){
  const c=find('conversations',form.dataset.id);if(!c||commentSending.has(c.id))return;
- const assets=[...commentDraftAsset],text=String(data.text||'');if(!text.trim()&&!assets.length)throw Error('Nhập nội dung hoặc chọn ảnh/video.');
+ const assets=[...(commentDraftMedia.get(c.id)||[])],text=String(data.text||'');if(!commentDraftReady(text,assets,false))return;
  const id='comment-pending-'+crypto.randomUUID();
- commentSending.add(c.id);commentDrafts.delete(c.id);commentDraftAsset=[];form.elements.text.value='';const preview=$('#comment-reply-preview');if(preview)preview.innerHTML='';
+ commentSending.add(c.id);commentDrafts.delete(c.id);commentDraftMedia.delete(c.id);form.elements.text.value='';const preview=$('#comment-reply-preview');if(preview)preview.innerHTML='';
  const pending={id,conversationId:c.id,direction:'outgoing',text,attachments:assets.map(id=>find('assets',id)).filter(Boolean),status:'sending',createdAt:new Date().toISOString()};commentPendingMessages.set(id,pending);S.messages.push(pending);paintCommentSend();
- try{const send=()=>api(`/conversations/${c.id}/messages`,{method:'POST',body:{text,note:false,version:c.version,assetIds:assets,replyTarget:data.replyTarget||'current'}});let sent;try{sent=await send();}catch(error){if(error.status!==409||!/Hội thoại vừa thay đổi/.test(error.message))throw error;const latest=await api('/chat/conversations/'+c.id+'/live?limit=1');Object.assign(c,latest.conversation);sent=await send();}if(sent.conversationVersion)c.version=sent.conversationVersion;commentPendingMessages.delete(id);S.messages=S.messages.filter(m=>m.id!==id);mergeChatWindow(c.id,{messages:[sent]});}
- catch(err){const pending=S.messages.find(m=>m.id===id);if(pending)Object.assign(pending,{status:err.unknown?'unknown':'failed',error:err.message});const current=$('#reply-form');if(current?.dataset.id===c.id&&!current.elements.text.value.trim()&&!commentDraftAsset.length){current.elements.text.value=text;commentDrafts.set(c.id,text);commentDraftAsset=assets;const preview=$('#comment-reply-preview');if(preview)preview.innerHTML=commentPreviewHTML();}toast(err.message,true);}
+ try{const send=()=>api(`/conversations/${c.id}/messages`,{method:'POST',body:{text,note:false,version:c.version,assetIds:assets,replyTarget:data.replyTarget||'current'}});let sent;try{sent=await send();}catch(error){if(error.status!==409||!/Hội thoại vừa thay đổi/.test(error.message))throw error;const latest=await api('/chat/conversations/'+c.id+'/live?limit=1');Object.assign(c,latest.conversation);sent=await send();}const local=find('conversations',c.id);if(local&&(!sent.conversationVersion||local.version<=sent.conversationVersion)){if(sent.conversationVersion)local.version=sent.conversationVersion;local.lastCommentDirection='outgoing';local.lastMessage=text;local.lastAt=sent.createdAt||local.lastAt;local.unread=false;}commentPendingMessages.delete(id);S.messages=S.messages.filter(m=>m.id!==id);mergeChatWindow(c.id,{messages:[sent]});}
+ catch(err){
+  const pending=S.messages.find(m=>m.id===id);
+  if(pending)Object.assign(pending,{status:err.unknown?'unknown':'failed',error:err.message});
+  const current=$('#reply-form'),sameThread=current?.dataset.id===c.id;
+  const draftText=sameThread?current.elements.text.value:commentDrafts.get(c.id);
+  if(!draftText?.trim()&&!(commentDraftMedia.get(c.id)||[]).length){
+   commentDrafts.set(c.id,text);commentDraftMedia.set(c.id,assets);
+   if(sameThread){current.elements.text.value=text;paintCommentDraftMedia(c.id);}
+  }
+  toast(err.message,true);
+ }
  finally{commentSending.delete(c.id);paintCommentSend();void refreshLiveInbox();}
 }
 const commentLikePending=new Set();let commentReactionSuppress=0,commentReactionHold=null;
-async function toggleCommentLike(id){const m=S.messages.find(m=>m.id===id);if(!m||commentLikePending.has(id))return;const before={...m};commentLikePending.add(id);Object.assign(m,commentLikeState(m,!m.liked));render();try{const updated=await api(`/messages/${id}/react`,{method:'POST',body:{like:m.liked}});const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,updated);}catch(err){const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,before);toast(err.message,true);}finally{commentLikePending.delete(id);render();}}
+async function toggleCommentLike(id){const m=S.messages.find(m=>m.id===id);if(!m||m.deletedAt||commentLikePending.has(id)||commentBusy('delete-comment',id))return;const before={...m};commentLikePending.add(id);Object.assign(m,commentLikeState(m,!m.liked));render();try{const updated=await api(`/messages/${id}/react`,{method:'POST',body:{like:m.liked}});const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,updated);}catch(err){const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,before);toast(err.message,true);}finally{commentLikePending.delete(id);render();}}
 function commentReactions(id){const m=S.messages.find(m=>m.id===id),c=find('conversations',m?.conversationId),url=m?.permalink||c?.postUrl;modal('Cảm xúc bình luận',`<div class="comment-reaction-options"><button type="button" class="btn" data-action="react-comment" data-id="${e(id)}">${icon('thumb-up',20)} Like</button>${['❤️','🥰','😆','😮','😢','😡'].map(emoji=>url?`<a class="comment-reaction-native" href="${e(url)}" target="_blank" rel="noopener noreferrer" title="Chọn cảm xúc trên Facebook">${emoji}</a>`:'').join('')}</div><p>Like được gửi trực tiếp. Các cảm xúc khác mở bình luận trên Facebook để chọn.</p>`);}
 function cancelCommentHold(){if(commentReactionHold)clearTimeout(commentReactionHold.timer);commentReactionHold=null;}
-document.addEventListener('pointerdown',event=>{const b=event.target.closest('[data-action="react-comment"]');if(!b||event.button!==0||b.closest('.modal-backdrop'))return;const message=S.messages.find(m=>m.id===b.dataset.id),channel=find('connections',find('conversations',message?.conversationId)?.connectionId);if(channel?.provider!=='facebook'&&channel?.mode!=='demo')return;cancelCommentHold();commentReactionHold={x:event.clientX,y:event.clientY,timer:setTimeout(()=>{commentReactionSuppress=Date.now()+900;cancelCommentHold();commentReactions(b.dataset.id);},550)};});
+document.addEventListener('pointerdown',event=>{const b=event.target.closest('[data-action="react-comment"]');if(!b||b.disabled||event.button!==0||b.closest('.modal-backdrop'))return;const message=S.messages.find(m=>m.id===b.dataset.id),channel=find('connections',find('conversations',message?.conversationId)?.connectionId);if(channel?.provider!=='facebook'&&channel?.mode!=='demo')return;cancelCommentHold();commentReactionHold={x:event.clientX,y:event.clientY,timer:setTimeout(()=>{commentReactionSuppress=Date.now()+900;cancelCommentHold();commentReactions(b.dataset.id);},550)};});
 document.addEventListener('pointermove',event=>{if(commentReactionHold&&Math.hypot(event.clientX-commentReactionHold.x,event.clientY-commentReactionHold.y)>10)cancelCommentHold();});
 for(const type of ['pointerup','pointercancel'])document.addEventListener(type,cancelCommentHold,true);
 document.addEventListener('contextmenu',event=>{const b=event.target.closest('[data-action="react-comment"]');if(b){const message=S.messages.find(m=>m.id===b.dataset.id),channel=find('connections',find('conversations',message?.conversationId)?.connectionId);if(channel?.provider!=='facebook'&&channel?.mode!=='demo')return;event.preventDefault();cancelCommentHold();commentReactionSuppress=Date.now()+900;commentReactions(b.dataset.id);}});

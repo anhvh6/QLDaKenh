@@ -28,7 +28,7 @@ try{
  browser=await chromium.launch({executablePath:process.env.BROWSER_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
  const context=await browser.newContext({viewport:{width:840,height:700},isMobile:true,hasTouch:true});const page=await context.newPage();
  assert.equal((await context.request.post(base+'/api/setup',{data:{name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true}})).status(),200);await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));await page.goto(base);await page.waitForSelector('.sidebar');
- execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});for(let n=1;n<=31;n++){const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});}`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
+ execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});put('messages',{id:id+'-msg',conversationId:id,externalId:id+'-ext',direction,status:'demo',text,createdAt:'2026-12-06T08:00:00.000Z'});}put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});for(let n=1;n<=31;n++){const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});}`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
  const cases=[];
  for(const [name,width,height]of [['phone',390,844],['fold-open',840,700],['fold-landscape',1100,600]]){
   await page.setViewportSize({width,height});await page.waitForTimeout(300);
@@ -52,6 +52,7 @@ try{
     assert.equal(await page.locator('#global-search').isVisible(),true,'mobile search '+route);
     assert.equal(await page.locator('.topbar [data-action=notifications]').isVisible(),true,'mobile notifications '+route);
    }
+   if(route==='comments')await checkComments(page,{width,height,compact:true,name});
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await page.locator('.chat-toolbar summary').click();
@@ -90,6 +91,48 @@ try{
  const productTable=await desktop.locator('.product-catalog-table').evaluate(table=>({table:table.getBoundingClientRect().right,wrapper:table.parentElement.getBoundingClientRect().right}));
  assert.ok(productTable.table<=productTable.wrapper+2,'Products at 1024px');
  await desktop.screenshot({path:'test-results/fold-navigation/desktop-1024-products.png'});
+ await desktop.setViewportSize({width:1440,height:900});await desktop.goto(base+'/#comments');
+ await checkComments(desktop,{width:1440,height:900,compact:false,name:'desktop-1440'});
  cases.push({name:'desktop-mouse',passed:true});
  writeFileSync('test-results/fold-navigation/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();server.kill();}
+
+async function checkComments(page,{width,height,compact,name}){
+ const list=page.locator('.comment-post-list'),form=page.locator('#reply-form');
+ const customer=page.locator('.comment-person-card[data-id=fold-comment]'),own=page.locator('.comment-person-card[data-id=fold-own]');
+ await customer.waitFor();
+ assert.equal(await own.count(),0,'channel-owned comment hidden by default '+name);
+ await page.locator('#page-search').fill('huyen muop qa');
+ const clearSearch=page.getByRole('button',{name:'Xóa tìm kiếm'});
+ await clearSearch.waitFor();
+ await customer.waitFor();
+ await clearSearch.click();
+ await page.getByRole('button',{name:'Của kênh',exact:true}).click();
+ await own.waitFor();
+ await page.getByRole('button',{name:'Chưa trả lời',exact:true}).click();
+ await customer.click();
+ await form.waitFor();
+ await page.getByText('Bình luận cần trả lời',{exact:true}).last().waitFor();
+ assert.equal(await list.isVisible(),!compact,'comment list visibility '+name);
+ assert.ok(await form.locator('[type=submit]').isDisabled(),'blank comment draft '+name);
+ await form.locator('textarea').fill('Bản nháp QA');
+ assert.ok(await form.locator('[type=submit]').isEnabled(),'typed comment draft '+name);
+ const box=await form.boundingBox(),boundary=compact?(await page.locator('.mobile-bottom').boundingBox()).y:height;
+ assert.ok(box.y+box.height<=boundary+2,'comment composer inside viewport '+name);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'comment detail overflow '+name);
+ if(width===390){
+  await form.locator('textarea').focus();
+  await page.setViewportSize({width,height:height-220});
+  await page.waitForFunction(()=>{
+   const box=document.querySelector('#reply-form')?.getBoundingClientRect();
+   return box&&box.bottom<=(window.visualViewport?.height||innerHeight)+2;
+  });
+  await page.setViewportSize({width,height});
+  await form.locator('textarea').blur();
+ }
+ await page.screenshot({path:'test-results/fold-navigation/'+name+'-comment-detail.png'});
+ if(compact){
+  await page.getByRole('button',{name:'Quay lại danh sách bình luận'}).click();
+  await customer.waitFor();
+ }
+}

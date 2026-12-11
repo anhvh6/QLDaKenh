@@ -15,6 +15,7 @@ const env={...process.env,HOST:'127.0.0.1',PORT:port,DATA_DIR:dir,PLAN_REMOTE_CA
  GOOGLE_CLIENT_ID:'fixture',GOOGLE_CLIENT_SECRET:'fixture',
  X_CLIENT_ID:'fixture',X_CLIENT_SECRET:'fixture',
  META_APP_ID:'fixture',META_APP_SECRET:'fixture',
+ TIKTOK_CLIENT_KEY:'sb_fixture',TIKTOK_CLIENT_SECRET:'fixture',
  REDDIT_CLIENT_ID:'',REDDIT_CLIENT_SECRET:''};
 const server=spawn(process.execPath,['server/index.mjs'],{env,stdio:'pipe',windowsHide:true});
 let browser,stderr='';
@@ -46,6 +47,7 @@ try{
  channel('x','x','QA X',{status:'configured',expectedAccount:'@qa_x'});
  channel('zalo','zalo_personal','QA Zalo',{listenerState:'stopped'});
  channel('disconnected','youtube','QA disconnected',{status:'disconnected'});
+ channel('tiktok','tiktok','TikTok',{remoteName:'QA TikTok',handle:'@qa-tiktok',accountId:'opaque-fixture-id',connectionCheck:check('ok')});
  `],{env,stdio:'pipe'});
  const errors=[];
  let lastPage;
@@ -75,6 +77,8 @@ try{
   assert.equal(await pending('reddit').getByRole('button',{name:'Xem cấu hình OAuth'}).count(),1);
   assert.equal(await card('zalo').getByRole('button',{name:'Quét lại mã QR'}).count(),1);
   assert.equal(await card('disconnected').getByRole('button',{name:'Xóa kết nối'}).count(),1);
+  assert.match(await card('tiktok').innerText(),/QA TikTok.*@qa-tiktok.*TikTok Sandbox/s);
+  assert.doesNotMatch(await card('tiktok').innerText(),/opaque-fixture-id/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
   await page.screenshot({path:join(output,name+'.png')});
   await banner.getByRole('button',{name:/Blogger/}).click();
@@ -82,7 +86,22 @@ try{
   await card('expired').press('Enter');
   const dialog=page.getByRole('dialog');
   await dialog.locator('summary').click();
-  await dialog.getByText('Kiểm tra API từng chức năng',{exact:true}).waitFor();
+  const release=Promise.withResolvers(),received=Promise.withResolvers();
+  await page.route('**/api/connections/health-expired/health',async request=>{
+   received.resolve();
+   await release.promise;
+   await request.fulfill({status:502,json:{error:'QA lỗi đọc hồ sơ'}});
+  });
+  const action=dialog.getByRole('button',{name:'Kiểm tra API từng chức năng'});
+  await action.click();
+  await received.promise;
+  try{
+   assert.equal(await dialog.getByRole('button',{name:'Đang kiểm tra…'}).isDisabled(),true);
+  }finally{release.resolve();}
+  await dialog.locator('.social-health [role=alert]').getByText(/QA lỗi đọc hồ sơ/).waitFor();
+  assert.equal(await action.isEnabled(),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
+  await page.screenshot({path:join(output,name+'-details.png')});
   await page.keyboard.press('Escape');
   console.log(`Settings viewport passed: ${name} (${width}px).`);
   if(touch)await context.close();

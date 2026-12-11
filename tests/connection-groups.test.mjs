@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connectionGroup,groupConnections} from '../public/connection-groups.js';
 test('connection groups distinguish failures, pending permissions, reconnecting, manual and disconnected channels',()=>{
- assert.equal(connectionGroup({status:'connected',health:{checks:[{key:'chat',status:'error'}]}}),'attention');
+ const checkedAt=new Date().toISOString();
+ assert.equal(connectionGroup({mode:'api',status:'connected',health:{checkedAt,checks:[{key:'chat',status:'error'}]}}),'connected');
+ assert.equal(connectionGroup({mode:'api',status:'connected',connectionCheck:{status:'auth_required',checkedAt}}),'attention');
  assert.equal(connectionGroup({status:'connected',health:{checks:[{status:'ok'}]}}),'connected');
  assert.equal(connectionGroup({provider:'zalo_personal',status:'connected',listenerState:'stopped'}),'attention');
  assert.equal(connectionGroup({provider:'zalo_personal',status:'connected',listenerState:'listening'}),'connected');

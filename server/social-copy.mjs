@@ -32,15 +32,16 @@ export function manifest(post,files){return {schema:'qlda-social-post',version:1
 const mimeFor=name=>({'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime'}[extname(name).toLowerCase()]);
 function owned(user,id,kind='copy_posts'){permission(user,'content');const p=get(kind,id);if(!p||p.userId!==user.id)fail('Không tìm thấy bài trong kho của bạn.',404);return p;}
 export function normalizeDriveFolder(value){const text=String(value||'').trim();if(!text)return '';if(/^[\w-]+$/.test(text))return text;try{const url=new URL(text);const id=url.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)\/?$/)?.[1];if(url.protocol==='https:'&&url.hostname==='drive.google.com'&&id)return id;}catch{}fail('ID thư mục không hợp lệ. Dán ID hoặc link thư mục Google Drive.');}
-export function driveState(user){const app=secret('drive-oauth'),s=secret('drive-'+user.id);return {configured:!!(app.clientId&&app.clientSecret),connected:!!s.refreshToken&&!s.oauthError,oauthError:s.oauthError||'',folderId:s.folderId||'',account:s.account||'',redirectUri:app.redirectUri||''};}
+export function driveState(user){const app=secret('drive-oauth'),s=secret('drive-'+user.id);return {configured:!!(app.clientId&&app.clientSecret),connected:!!s.refreshToken&&!s.oauthError,oauthError:s.oauthError||'',folderId:s.folderId||'',account:s.account||'',redirectUri:app.redirectUri||'',health:s.health||null};}
 async function google(url,options={}){const r=await copyGoogleFetch(url,options,new URL(url).hostname==='oauth2.googleapis.com'?'Làm mới phiên Google Drive':'Kiểm tra/lưu dữ liệu Google Drive');let d;try{d=await r.json();}catch{d={};}if(!r.ok){const message=d.error?.message||d.error_description||'Google Drive trả lỗi '+r.status;if(r.status===404)fail('Không tìm thấy mục trong Google Drive hoặc ứng dụng chưa được cấp quyền truy cập. Với thư mục có sẵn, bấm “Chọn thư mục từ Google Drive” để cấp quyền; kiểm tra đúng tài khoản và ID thư mục.',404);if(r.status===403)fail('Google Drive từ chối truy cập: '+message,403);if(r.status===400&&d.error==='invalid_grant')throw Object.assign(Error('invalid_grant · Phiên Google Drive đã hết hạn hoặc bị thu hồi. Kết nối lại trong Cài đặt.'),{status:409,oauthCode:'invalid_grant'});fail(message,502);}return d;}
-async function access(userId){
+async function access(userId,signal){
  const app=secret('drive-oauth'),id='drive-'+userId,s=secret(id);
  if(s.oauthError)fail(s.oauthError,409);
  if(!s.refreshToken)fail('Kết nối Google Drive trong Cài đặt trước.');
  const client=googleRefreshClient(s,{GOOGLE_CLIENT_ID:app.clientId,GOOGLE_CLIENT_SECRET:app.clientSecret});
  try{
-  const r=await google('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:client.clientId,client_secret:client.clientSecret,refresh_token:s.refreshToken,grant_type:'refresh_token'})});
+  const r=await google('https://oauth2.googleapis.com/token',{method:'POST',signal,body:new URLSearchParams({client_id:client.clientId,client_secret:client.clientSecret,refresh_token:s.refreshToken,grant_type:'refresh_token'})});
+  if(!r.access_token)fail('Google Drive chưa trả access token.',502);
   return r.access_token;
  }catch(error){
   if(error.oauthCode==='invalid_grant'){
@@ -99,13 +100,38 @@ export function recoverCopyJobs(){for(const job of all('copy_jobs').filter(j=>['
 export function copyArchive(user,id){const j=owned(user,id,'copy_jobs');if(j.status!=='done'&&!j.zipSaved)fail('Gói tải chưa hoàn tất.',409);return join(root,j.archiveJobId||j.id)+'.zip';}
 export async function copyPreviewMedia(user,id,index,poster,range){const p=owned(user,id),m=p.media[Number(index)];if(!m)fail('Không tìm thấy media.',404);const url=poster?m.poster:m.url;if(!url)fail('Media không có bản xem trước.',404);if(range&&!/^bytes=\d+-\d*$/.test(range))fail('Phạm vi video không hợp lệ.',416);const response=await safeFetch(url,{headers:{'User-Agent':'Mozilla/5.0',Referer:p.url,...(range?{Range:range}:{})}});if(!/^(image|video|audio)\//.test(response.headers.get('content-type')||''))fail('Nền tảng không trả media hợp lệ.',502);return response;}
 export function publishMedia(asset,scheduleAt){let s=secret('copy-signing');if(!s.key){s={key:randomBytes(32).toString('hex')};saveSecret('copy-signing',s);}const expires=Math.max(Date.now(),Date.parse(scheduleAt)||0)+7*86400000;const token=createHmac('sha256',s.key).update(asset.id+':'+expires).digest('hex');const base=secret('drive-oauth').publicOrigin||process.env.PUBLIC_ORIGIN;if(!base)fail('Cấu hình địa chỉ ứng dụng công khai trong Google Drive.');return base+'/api/copy/public-media/'+asset.id+'?expires='+expires+'&token='+token;}
+export async function checkDriveAccess(user,{authorize=access,request=google}={}){
+ permission(user,'content');
+ const id='drive-'+user.id,session=secret(id);
+ if(!session.refreshToken)fail('Kết nối Google Drive trong Cài đặt trước.');
+ let health;
+ const signal=AbortSignal.timeout(15000);
+ try{
+  const token=await authorize(user.id,signal),headers={Authorization:'Bearer '+token};
+  const about=await request('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,permissionId)',{headers,signal});
+  if(!about.user?.permissionId&&!about.user?.emailAddress)throw Error('Google Drive chưa trả hồ sơ.');
+  if(session.folderId){
+   const folder=await request('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(session.folderId)+'?fields=id,mimeType,trashed&supportsAllDrives=true',{headers,signal});
+   if(folder.id!==session.folderId||folder.trashed||folder.mimeType!=='application/vnd.google-apps.folder')throw Error('Thư mục kho hiện không thể đọc.');
+  }
+  health={status:'ok',message:session.folderId?'Đọc hồ sơ và thư mục kho thành công.':'Đọc hồ sơ Google Drive thành công.'};
+ }catch(error){
+  health={status:'error',message:error.oauthCode==='invalid_grant'?'Phiên Google Drive đã hết hiệu lực. Hãy kết nối lại.':error.status===404||error.status===403?'Không đọc được thư mục hoặc tài khoản Google Drive. Kiểm tra lại quyền truy cập.':'Không xác minh được quyền đọc Google Drive. Hãy thử lại.'};
+ }
+ health.checkedAt=now();
+ const current=secret(id);
+ if(current.refreshToken!==session.refreshToken||current.folderId!==session.folderId||current.googleClientId!==session.googleClientId||current.googleClientSecret!==session.googleClientSecret)fail('Kết nối hoặc thư mục Drive đã thay đổi. Hãy kiểm tra lại.',409);
+ saveSecret(id,{...current,health});
+ return health;
+}
 export function publicCopyMedia(id,expires,token){const asset=get('assets',id),key=secret('copy-signing').key;if(!asset?.copyJobId||!key||!/^\d+$/.test(expires||'')||Number(expires)<Date.now()||!/^[a-f0-9]{64}$/.test(token||''))fail('Link media hết hạn.',403);const expected=createHmac('sha256',key).update(id+':'+expires).digest('hex');if(!timingSafeEqual(Buffer.from(token),Buffer.from(expected)))fail('Link media không hợp lệ.',403);return join(dataDir,'uploads',asset.url.split('/').pop());}
 export async function copyRoute(path,method,input,user,url,deps={}){if(!path.startsWith('/api/copy/')&&!path.startsWith('/api/drive/'))return;permission(user,'content');
+ if(path==='/api/drive/health'&&method==='POST')return checkDriveAccess(user);
  if(path==='/api/drive/files'&&method==='GET')return listDriveFiles(user,url,{access,google});
  if(path==='/api/drive/config'&&method==='GET')return driveState(user);
  if(path==='/api/drive/config'&&method==='POST'){if(user.role!=='owner')fail('Chỉ chủ hệ thống cấu hình ứng dụng Google.',403);const old=secret('drive-oauth');const origin=new URL(input.publicOrigin);if(origin.protocol!=='https:'||origin.pathname!=='/'||origin.search||origin.hash)fail('Địa chỉ ứng dụng cần là HTTPS, không có đường dẫn.');saveSecret('drive-oauth',{clientId:String(input.clientId||old.clientId||'').trim(),clientSecret:input.clientSecret||old.clientSecret,pickerKey:String(input.pickerKey||old.pickerKey||'').trim(),publicOrigin:origin.origin,redirectUri:origin.origin+'/api/drive/callback'});return driveState(user);}
  if(path==='/api/drive/picker'&&method==='POST'){const app=secret('drive-oauth');const appId=app.clientId?.match(/^([0-9]+)-/)?.[1];if(!appId)fail('Google OAuth Client ID không hợp lệ để mở bộ chọn thư mục.');return {appId,developerKey:app.pickerKey||'',accessToken:await access(user.id)};}
- if(path==='/api/drive/folder'&&method==='POST'){input={...input,folderId:normalizeDriveFolder(input.folderId)};if(input.folderId&&!/^[\w-]+$/.test(input.folderId))fail('ID thư mục không hợp lệ.');if(input.folderId){const token=await access(user.id),folder=await google('https://www.googleapis.com/drive/v3/files/'+input.folderId+'?fields=id,mimeType,capabilities(canAddChildren)&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});if(folder.mimeType!=='application/vnd.google-apps.folder'||!folder.capabilities?.canAddChildren)fail('Ứng dụng chưa có quyền ghi vào thư mục này.');}const s=secret('drive-'+user.id);saveSecret('drive-'+user.id,{...s,folderId:input.folderId||''});return driveState(user);}
+ if(path==='/api/drive/folder'&&method==='POST'){input={...input,folderId:normalizeDriveFolder(input.folderId)};if(input.folderId&&!/^[\w-]+$/.test(input.folderId))fail('ID thư mục không hợp lệ.');if(input.folderId){const token=await access(user.id),folder=await google('https://www.googleapis.com/drive/v3/files/'+input.folderId+'?fields=id,mimeType,capabilities(canAddChildren)&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});if(folder.mimeType!=='application/vnd.google-apps.folder'||!folder.capabilities?.canAddChildren)fail('Ứng dụng chưa có quyền ghi vào thư mục này.');}const s=secret('drive-'+user.id);saveSecret('drive-'+user.id,{...s,folderId:input.folderId||'',health:null});return driveState(user);}
  if(path==='/api/drive/disconnect'&&method==='POST'){cancelDriveOAuth(user);saveSecret('drive-'+user.id,{});return {ok:true};}
  if(path==='/api/drive/connect'&&method==='POST')return beginDriveOAuth(user);
  if(path==='/api/drive/callback'&&method==='GET')return completeDriveOAuth(url);

@@ -129,7 +129,7 @@ export function setupListener(id,api,{autoSync=true}={}){
 export async function createQR(id){
  channel(id);
  if(instances.get(id)?.ready)throw Object.assign(new Error('Kênh Zalo đang nhận tin.'),{status:409});
- logins.get(id)?.abort?.();const ticket={};logins.set(id,ticket);state(id,{status:'pending',listenerState:'waiting_qr',listenerError:''});
+ logins.get(id)?.abort?.();const ticket={};logins.set(id,ticket);state(id,{status:'pending',listenerState:'waiting_qr',listenerError:'',authSessionAt:now(),connectionCheck:null,publishingCheck:null});
  return new Promise((resolve,reject)=>{
   let settled=false;const timer=setTimeout(()=>{ticket.abort?.();if(!settled){settled=true;reject(new Error('Hết thời gian lấy mã QR Zalo.'));}},120000);timer.unref?.();
   client().loginQR({},event=>{
@@ -143,6 +143,19 @@ export async function createQR(id){
 }
 async function resume(id){const sess=secret(`zalo_session_${id}`);if(!sess.cookie)throw new Error('Chưa có phiên Zalo. Hãy quét QR.');const api=await client().login(sess);return setupListener(id,api);}
 export async function recoverSessions(){for(const c of all('connections').filter(c=>c.provider==='zalo_personal'&&c.mode==='api'&&c.status!=='disconnected')){try{await resume(c.id);}catch{state(c.id,{status:'error',listenerState:'stopped',listenerError:'Không khôi phục được phiên. Hãy quét QR lại.'});}}}
+export async function probeZaloAccount(id){
+ const session=instances.get(id);
+ if(!session?.ready)throw Error('Chưa có phiên Zalo đang hoạt động. Hãy quét mã QR để kết nối.');
+ let timer;
+ try{
+  const result=await Promise.race([
+   session.api.fetchAccountInfo(),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Zalo chưa phản hồi kiểm tra hồ sơ.'),{retryable:true})),8000);})
+  ]);
+  if(instances.get(id)!==session||!result?.profile?.userId)throw Error('Không xác minh được hồ sơ phiên Zalo hiện tại.');
+  return {accountId:String(result.profile.userId),name:result.profile.displayName};
+ }finally{clearTimeout(timer);}
+}
 export async function forceSync(id,options={}){channel(id);const r=instances.get(id)||await resume(id);startGroupNames(id,r.api);repairProfileNames(id,r.api);startSync(id,r,options);return {success:true,message:'Đã bắt đầu đồng bộ danh bạ và lịch sử. Xem tiến độ trên thẻ kênh.',sync:channel(id).zaloSync};}
 export async function sendMessage(id,thread,text,type=ThreadType.User,options={}){const r=instances.get(id);if(!r?.ready)throw new Error('Zalo chưa sẵn sàng. Hãy kết nối lại.');const result=await r.api.sendMessage({msg:text,...options},thread,type);const externalMessages=[result?.message,...(result?.attachment||[])].filter(m=>m?.msgId).map(m=>({id:String(m.msgId),clientId:String(m.cliMsgId||'')}));if(!externalMessages.length)throw Object.assign(Error('Zalo chưa trả mã xác nhận gửi. Kiểm tra trên kênh trước khi gửi lại.'),{unknown:true});return {id:externalMessages[0].id,clientId:externalMessages[0].clientId,externalMessages};}
 export async function groupDetails(id,thread){

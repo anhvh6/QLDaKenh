@@ -85,3 +85,7 @@
   min-height: 36px;
   white-space: normal;
 }
+
+.social-health{margin-top:12px;font-size:12px;overflow-wrap:anywhere}
+.social-health>summary{cursor:pointer;min-height:28px}
+.social-health [role="alert"]{color:var(--danger)}

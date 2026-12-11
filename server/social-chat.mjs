@@ -9,7 +9,11 @@ export async function socialChatRequest(c,method,path,body,request=remote){
  const base=c.provider==='bluesky'?'https://bsky.social/xrpc/':'https://mastodon.social/api/v1/';
  if(c.provider==='bluesky')headers['atproto-proxy']='did:web:api.bsky.chat#bsky_chat';
  if(body)headers['Content-Type']='application/json';
- return request(base+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})});
+ try{return await request(base+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})});}
+ catch(error){
+  if(c.provider==='bluesky'&&/Bad token (?:method|scope)/i.test(error.message))throw Object.assign(Error('Bluesky chưa cấp quyền tin nhắn. Hãy tạo mật khẩu ứng dụng có quyền truy cập tin nhắn trực tiếp rồi kết nối lại.'),{providerStatus:403});
+  throw error;
+ }
 }
 export async function syncSocialChat(c,request=remote){
  if(running.has(c.id))return;

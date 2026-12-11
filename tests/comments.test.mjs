@@ -223,3 +223,39 @@ test('recent comments remain visible while an old post is backfilling',async()=>
  const state=await syncComments(channel,request);assert.equal(state.queue[0].id,'old-post');assert.equal(get('comment_post_sync',channel.id+':old-post').after,'old-next');assert.ok(all('messages').some(m=>m.externalId==='recent-head-comment'));assert.ok(state.latestCheckedAt);
  calls.length=0;await syncComments(channel,request);assert.equal(calls.some(u=>u.pathname.endsWith('/feed')),false);
 });
+
+test('sync keeps distinct replies with a shared parent and preserves completed status on edits',()=>{
+ const channel=put('connections',{id:'dedupe-fixture',provider:'facebook',accountId:'page-dedupe',name:'Page',mode:'api',status:'connected'});
+ const item={id:'customer-dedupe',message:'Hello',from:{id:'person-dedupe'}};
+ const root=upsertComment(channel,item,{id:'post-dedupe'},true);
+ const conv=get('conversations',root.conversationId);
+ put('conversations',{...conv,status:'resolved',unread:false});
+ upsertComment(channel,{...item,message:'Edited'}, {id:'post-dedupe'},true);
+ assert.equal(get('conversations',conv.id).status,'resolved');
+ assert.equal(get('conversations',conv.id).unread,false);
+ const pending=put('messages',{conversationId:conv.id,direction:'outgoing',status:'sending',text:'New answer',replyToExternalId:item.id});
+ const old={id:'different-reply',message:'Old answer',from:{id:channel.accountId},parent:{id:item.id}};
+ const previous=upsertComment(channel,old);
+ assert.notEqual(previous.id,pending.id);
+ assert.equal(upsertComment(channel,old).id,previous.id);
+ assert.equal(get('messages',pending.id).status,'sending');
+ assert.equal(upsertComment(channel,{...old,id:'sending-echo',message:'New answer'}).id,pending.id);
+});
+
+test('public AI draft uses only public content and checks channel scope before invoking AI',async()=>{
+ const {draftPublicComment}=await import('../server/comment-suggestion.mjs');
+ const channel=put('connections',{id:'public-ai-fixture',provider:'facebook',accountId:'page-ai',name:'Page',mode:'api',status:'connected'});
+ const msg=upsertComment(channel,{id:'ai-comment',message:'Public question',from:{id:'reader-ai'}},{id:'ai-post',message:'Public caption'});
+ const c=get('conversations',msg.conversationId);
+ put('messages',{conversationId:c.id,direction:'note',text:'PRIVATE_NOTE_FIXTURE'});
+ put('knowledge',{id:'ai-internal-fixture',title:'PRIVATE_KNOWLEDGE_FIXTURE',body:'Intranet'});
+ let prompt;
+ const ai=async value=>{prompt=value;return 'Bản nháp công khai';};
+ await assert.rejects(draftPublicComment({id:'unassigned',role:'support'},c.id,ai),/phân công/);
+ assert.equal(prompt,undefined);
+ const result=await draftPublicComment({id:'owner',role:'owner'},c.id,ai);
+ assert.equal(result.text,'Bản nháp công khai');
+ assert.match(prompt,/Public question/);
+ assert.match(prompt,/Public caption/);
+ assert.doesNotMatch(prompt,/PRIVATE_|reader-ai/);
+});

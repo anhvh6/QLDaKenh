@@ -13,6 +13,7 @@ const planReadCache=new ReadBurstCache();
 import {mediaSnapshot,mediaRevision} from './media-snapshot.mjs';
 import {storedMediaUsage} from './media-usage-store.mjs';
 import {commentsSnapshot,commentsRevision} from './comments-snapshot.mjs';
+import {draftPublicComment} from './comment-suggestion.mjs';
 import {inboxSnapshot,inboxRevision} from './inbox-snapshot.mjs';
 import {contentSnapshot} from './content-snapshot.mjs';
 import {mediaThumbnail} from './media-thumbnail.mjs';
@@ -87,8 +88,7 @@ import { supabaseRoute, integrationState } from './supabase.mjs';
 care.migrateLocal();
 backfillCopyHistory();
 for (const run of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...run, status: run.status === 'sending' ? 'unknown' : 'failed', error: run.status === 'sending' ? 'Máy chủ khởi động lại khi đang gửi. Kiểm tra trên kênh trước khi gửi lại.' : 'Chuỗi bị gián đoạn; có thể tiếp tục phần chưa gửi.' });
-import { providers, testConnection, aiDraft, ghn } from './connectors.mjs';
-import {connectionCheckMessage,recordConnectionCheck} from './connection-health.mjs';
+import { providers, aiDraft, ghn } from './connectors.mjs';
 import * as zalo from './zalo.mjs';
 import { startOAuth, finishOAuth, oauthConfiguration } from './oauth.mjs';
 import { publicMediaFile } from './public-media.mjs';
@@ -282,26 +282,16 @@ async function dispatch(req, res, url, user, input) {
   if (path === '/api/conversations/demo' && method === 'POST') return domain.ingestDemo(user, input);
   const tagUpdate=path.match(/^\/api\/conversations\/([^/]+)\/tags$/);if(tagUpdate&&method==='POST')return updateConversationTags(user,tagUpdate[1],input.changes);
   if (path.match(/^\/api\/conversations\/[^/]+$/) && method === 'PATCH') { domain.permission(user, 'inbox'); const c = get('conversations', path.split('/')[3]); if (!c || c.deletedAt) domain.fail('Không tìm thấy.', 404); if (input.status && !['open', 'pending', 'resolved'].includes(input.status)) domain.fail('Trạng thái không hợp lệ.'); const p = { ...c }; care.assertChannel(user, c.connectionId); for (const key of ['status', 'assignee', 'unread', 'tags']) if (input[key] !== undefined) p[key] = input[key]; return put('conversations', p, input.version); }
-  if((/^\/api\/connections\/[^/]+\/health$/.test(path)||/^\/api\/messages\/[^/]+\/share$/.test(path)||/^\/api\/publications\/[^/]+\/metrics$/.test(path))&&method==='POST')return socialHealthRoute(path,method,input,user);
-  if (/^\/api\/connections\/[^/]+\/test$/.test(path) && method === 'POST') {
-    if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403);
-    const c = get('connections', path.split('/')[3]);
-    if (!c || c.deletedAt) domain.fail('Không tìm thấy kênh.', 404);
-    if (c.mode !== 'api' || c.status === 'disconnected') domain.fail('Hãy kết nối kênh trước khi kiểm tra API.');
-    try {
-      const profile = await testConnection(c);
-      recordConnectionCheck(c, null, 'profile', profile);
-      return {ok:true, message:'Đã đọc thông tin tài khoản qua API.'};
-    } catch(error) {
-      recordConnectionCheck(c,error);
-      domain.fail(connectionCheckMessage(c,error),error.status||500);
-    }
-  }
+  if((/^\/api\/connections\/[^/]+\/(health|test|sync)$/.test(path)||/^\/api\/messages\/[^/]+\/share$/.test(path)||/^\/api\/publications\/[^/]+\/metrics$/.test(path))&&method==='POST')return socialHealthRoute(path,method,input,user);
   if (path.match(/^\/api\/connections\/[^/]+\/oauth\/start$/) && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403); const c = get('connections', path.split('/')[3]); if (!c) domain.fail('Không tìm thấy kênh.', 404); return startOAuth(user, c, req); }
   if (path.match(/^\/api\/connections\/[^/]+\/zalo-qr$/) && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403); return await zalo.createQR(path.split('/')[3]); }
   if (path.match(/^\/api\/connections\/[^/]+\/sync-zalo$/) && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền.', 403); return await zalo.forceSync(path.split('/')[3], { older: input.older === true }); }
   if (path.match(/^\/api\/connections\/[^/]+\/disconnect-zalo$/) && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền.', 403); return await zalo.disconnect(path.split('/')[3]); }
   if (path === '/api/integrations' && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403); if (!['ai', 'shipping'].includes(input.type)) domain.fail('Loại tích hợp không hợp lệ.'); const old = secret(input.type); saveSecret(input.type, { ...old, ...(input.token ? { token: input.token } : {}), ...(input.model ? { model: input.model } : {}), ...(input.shopId ? { shopId: input.shopId } : {}) }); audit(user.id, 'integration_configured', input.type); return { ok: true }; }
+  const commentSuggestion=path.match(/^\/api\/comments\/conversations\/([^/]+)\/suggest$/);
+  if (commentSuggestion && method === 'POST') {
+    return draftPublicComment(user,commentSuggestion[1],aiDraft,input.replyTarget);
+  }
   if (path === '/api/ai/draft' && method === 'POST') {
     domain.permission(user, input.kind === 'content' ? 'content' : 'inbox'); const usage = all('tasks').filter(x => x.type === 'ai_usage' && x.createdAt.slice(0, 10) === now().slice(0, 10)); if (usage.length >= 50) domain.fail('Đã đạt giới hạn 50 yêu cầu AI/ngày của bản localhost.');
     let context = ''; if (input.conversationId) { const c = get('conversations', input.conversationId); if (!c) domain.fail('Không tìm thấy hội thoại.'); const p = c.productId ? get('products', c.productId) : null; context = JSON.stringify({ messages: all('messages').filter(m => m.conversationId === c.id).slice(0, 12).map(m => ({ text: m.text, direction: m.direction })), product: p ? { name: p.name, price: p.price, available: p.stock - p.reserved, description: p.description } : null }); }

@@ -5406,3 +5406,221 @@ body.comments-route .comment-tag-filter>summary:hover,body.comments-route .comme
     pointer-events: none;
     transition: opacity .15s
 }
+
+/* Public comment triage */
+body.comments-route .comment-post-list .comment-toolbar .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+body.comments-route .comment-post-list .comment-toolbar .tab {
+    flex: 1 0 auto;
+    min-height: 40px;
+    padding: 6px 9px;
+    font-size: 12px;
+}
+body.comments-route .comment-list-controls {
+    align-items: center;
+    flex-wrap: wrap;
+}
+body.comments-route .comment-channel-picker {
+    flex: 0 0 auto;
+    width: auto;
+}
+body.comments-route .comment-channel-picker>summary,
+body.comments-route .comment-tag-filter>summary,
+body.comments-route .comment-sync-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    width: auto;
+    height: auto;
+    padding: 6px 9px;
+    font-size: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+body.comments-route .comment-tag-options label,
+body.comments-route .comment-channel-options label {
+    min-height: 40px;
+    align-items: center;
+}
+body.comments-route .comment-toolbar .search-field {
+    display: flex;
+    min-height: 40px;
+}
+body.comments-route .comment-toolbar .search-field input {
+    min-width: 0;
+    font-size: 14px;
+}
+.comment-clear-search {
+    display: grid;
+    place-items: center;
+    flex: 0 0 40px;
+    min-height: 40px;
+}
+.comment-channel-selection,
+.comment-total,
+.comment-list-footer,
+.comment-sync-warning {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #4b5b53;
+}
+.comment-channel-selection {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.comment-sync-warning:not([hidden]) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    color: #99382e;
+}
+.comment-list-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+}
+.comment-empty { padding: 0 12px 12px; text-align: center; }
+.comment-empty .empty { padding: 24px 10px 12px; }
+.comment-empty .empty p:empty { display: none; }
+body.comments-route .comment-person-card p,
+body.comments-route .comment-person-card small,
+body.comments-route .comment-person-name time,
+body.comments-route .comment-chat-head small,
+body.comments-route .comment-message-meta,
+body.comments-route .comment-message-meta .text-btn,
+body.comments-route .comment-card-tags .chat-list-tag {
+    font-size: 12px;
+}
+body.comments-route .comment-person-card small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body.comments-route .comment-person-card small,
+body.comments-route .comment-person-name time,
+body.comments-route .comment-chat-head small,
+body.comments-route .comment-message-meta { color: #4b5b53; }
+body.comments-route .comment-person-name { flex-wrap: wrap; gap: 2px 8px; }
+body.comments-route .comment-person-name strong { max-width: 100%; }
+body.comments-route .comment-chat-head,
+.comment-head-actions,
+.comment-compose-tools {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.comment-head-actions { display: flex; align-items: center; }
+body.comments-route .comment-chat-head .grow { min-width: 0; }
+body.comments-route .comment-name-line strong { overflow-wrap: anywhere; }
+body.comments-route .comment-name-line .chat-header-tags>summary {
+    width: auto;
+    min-height: 40px;
+    padding: 4px 6px;
+    gap: 4px;
+    font-size: 12px;
+}
+.comment-chat-head .btn,
+.comment-detail .btn,
+.comment-list-footer .btn,
+.comment-empty .btn,
+.comment-message-meta .text-btn,
+.comment-moderation .text-btn {
+    min-height: 40px;
+}
+body.comments-route .comment-message.incoming {
+    align-self: flex-start;
+    justify-content: flex-start;
+    text-align: left;
+}
+body.comments-route .comment-message.incoming .comment-message-bubble {
+    width: fit-content;
+    max-width: 100%;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+}
+.comment-message-bubble img,
+.comment-message-bubble video { max-width: min(320px, 100%); }
+body.comments-route .comment-message-meta {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+}
+.comment-moderation {
+    margin-top: 4px;
+    padding-top: 2px;
+    border-top: 1px solid var(--line);
+}
+.comment-moderation .text-btn { font-size: 12px; }
+.comment-compose-actions { gap: 6px; flex-wrap: wrap; }
+.comment-compose-actions>button[type=submit] { margin-left: auto; }
+body.comments-route #page .comments-workspace.has-selection>.comment-work-area {
+    grid-template-rows: auto minmax(0,1fr) auto auto;
+}
+.comment-context-disclosure {
+    min-width: 0;
+    background: #fff;
+    border-top: 1px solid var(--line);
+}
+.comment-context-disclosure>summary {
+    min-height: 40px;
+    padding: 9px 14px;
+    color: var(--ink);
+    cursor: pointer;
+    font-weight: 600;
+}
+#comment-context-slot {
+    max-height: min(26dvh, 230px);
+    overflow: auto;
+    padding: 0 12px;
+}
+body.comments-route .comment-original-post {
+    margin: 0;
+    padding: 0 0 8px;
+}
+body.comments-route .comment-original-heading {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 6px;
+}
+body.comments-route .comment-post-excerpt,
+body.comments-route .comment-post-text>summary { padding-right: 0; }
+.comment-post-media {
+    display: grid;
+    grid-template-columns: repeat(auto-fit,minmax(min(100%,140px),1fr));
+    margin: 8px 0;
+}
+.comment-post-media-item { min-width: 0; }
+body.comments-route .comment-post-media img,
+body.comments-route .comment-post-media video,
+body.comments-route .comment-post-media iframe,
+body.comments-route .comment-post-media .comment-video-launch {
+    min-height: 0;
+    max-height: min(20dvh, 150px);
+}
+.comment-post-media [hidden],
+.comment-post-media .unavailable { display: none !important; }
+.comment-post-media .without-poster .comment-video-launch { max-height: 48px; }
+.comment-media-fallback {
+    padding: 6px 8px;
+    background: #f3f5f1;
+    border-radius: 6px;
+    font-size: 12px;
+}
+@media(max-width:760px) {
+    body.comments-route .comment-message { width: min(100%, 520px); }
+    body.comments-route .comment-detail .chat-compose textarea { min-height: 44px; }
+    body.comments-route .comment-toolbar .search-field input { font-size: 16px; }
+}

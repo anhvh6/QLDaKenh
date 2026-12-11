@@ -30,9 +30,9 @@ export const providers = {
   ...extraProviders
 };
 export async function remote(url, options = {}) {
-  const readOnly=(!options.method||options.method==='GET');
+  const readOnly=(!options.method||options.method==='GET'||options.readOnly===true);
   let res,raw; try { res = await fetch(url, { ...options,headers:{Accept:'application/json','User-Agent':'QLDaKenh/2.1',...options.headers}, signal: options.signal || AbortSignal.timeout(45000) }); raw=await res.text(); } catch(error) { throw Object.assign(new Error(readOnly?'Tạm thời không đọc được trạng thái từ nền tảng. Hệ thống sẽ kiểm tra lại.':'Không xác định kết quả từ nhà cung cấp. Kiểm tra ở ứng dụng gốc trước khi thử lại.'), { unknown: !readOnly, retryable:readOnly, networkCode:error.cause?.code||error.code||error.name }); }
-  if(options.method==='DELETE'&&res.status===204&&!raw.trim())return {};
+  if(['DELETE','POST'].includes(options.method)&&res.status===204&&!raw.trim())return {};
   if(readOnly&&res.status===206&&new URL(url).origin==='https://mastodon.social'&&new URL(url).pathname.startsWith('/api/v1/media/'))return {};
   let data,responseFormat='json'; try { data = parseProviderJSON(raw); } catch { responseFormat=/^\s*</.test(raw)?'html':'text'; data = { message: /^\s*</.test(raw)?`API nền tảng trả về trang HTML (${res.status}) thay vì JSON.`:raw.slice(0,300) }; }
   const host = new URL(url).hostname;
@@ -44,7 +44,8 @@ export async function remote(url, options = {}) {
     const tumblrDetails=new URL(url).hostname==='api.tumblr.com'?(data.errors||[]).map(e=>[e.code,e.title||e.detail||e.message].filter(Boolean).join(': ')).join(' · '):'';
     const googleError = googleAPIError(url, invalidGoogleGrant ? {error:'invalid_grant'} : data);
     const rawMessage = googleError?.message || error.message || data.message || data.detail || tumblrDetails || data.meta?.msg || (typeof data.error==='string'?data.error:'') || `API trả về ${res.status}`;
-    const message = new URL(url).hostname==='open.tiktokapis.com'&&tiktokProviderMessage(error.code) || (/credits? depleted/i.test(String(rawMessage))
+    const credits = host==='api.x.com' && (res.status===402||/credits?[_ -]?depleted|insufficient[_ -]?credits/i.test([data.type,data.title,rawMessage].join(' ')));
+    const message = new URL(url).hostname==='open.tiktokapis.com'&&tiktokProviderMessage(error.code) || (credits
       ? 'Hạn mức API của ứng dụng X đã hết. Hãy mua hoặc nạp thêm credits trong X Developer Console rồi thử lại.'
       : new URL(url).hostname.endsWith('googleapis.com') && /insufficient authentication scopes/i.test(String(rawMessage))
         ? 'Kết nối YouTube chưa có quyền sửa/xóa. Hãy chọn Kết nối lại YouTube và cấp quyền mới, sau đó thử lại.'
@@ -52,7 +53,7 @@ export async function remote(url, options = {}) {
           ? 'Threads từ chối quyền API. Kiểm tra quyền của thao tác trong Meta App Dashboard và kết nối lại Threads (đọc bình luận: threads_read_replies; quản lý trả lời: threads_manage_replies; xóa bài: threads_delete).'
           : rawMessage);
     const details = googleError?.code === 'invalid_grant' ? [message] : [message, (googleError?.code ?? error.code) != null ? `code ${googleError?.code ?? error.code}` : '', error.error_subcode != null ? `subcode ${error.error_subcode}` : '', error.error_user_msg || '', error.fbtrace_id ? `trace ${error.fbtrace_id}` : ''].filter(Boolean);
-    throw Object.assign(new Error(details.join(' · ').slice(0, 700)), { status: 502, providerStatus: res.status, unknown:!invalidGoogleGrant&&!readOnly&&(res.status>=500||res.ok),responseFormat,providerHost:new URL(url).hostname,providerPath:new URL(url).pathname, providerCode: googleError?.code ?? error.code ?? (typeof data.error==='string'?data.error:undefined), reconnectRequired:googleError?.reconnectRequired||false, providerData:data, providerSubcode: error.error_subcode, retryable:!invalidGoogleGrant&&readOnly&&(res.ok||res.status===429||res.status>=500||responseFormat==='html'&&res.status===403||error.is_transient===true) });
+    throw Object.assign(new Error(details.join(' · ').slice(0, 700)), { status: 502, providerStatus: res.status, unknown:!invalidGoogleGrant&&!readOnly&&(res.status>=500||res.ok),responseFormat,providerHost:new URL(url).hostname,providerPath:new URL(url).pathname, providerCode: credits?'credits_depleted':googleError?.code ?? error.code ?? error.errors?.[0]?.reason ?? (typeof data.error==='string'?data.error:undefined), reconnectRequired:googleError?.reconnectRequired||false, providerData:data, providerSubcode: error.error_subcode, retryable:!invalidGoogleGrant&&readOnly&&(res.ok||res.status===429||res.status>=500||responseFormat==='html'&&res.status===403||error.is_transient===true) });
   }
   return data;
 }
@@ -61,16 +62,39 @@ function bloggerContent(p) { const media = p.type === 'text' ? '' : validMediaUR
 function devtoContent(p) { const media = p.type === 'text' ? '' : validMediaURL(p.mediaUrl), attachment = p.type === 'image' ? `\n\n![${p.title}](${media})` : media ? `\n\n[${p.type === 'video' ? 'Xem video' : 'Nghe âm thanh'}](${media})` : ''; return { media, bodyMarkdown: String(p.caption || '') + attachment }; }
 function publicationAsset(p, type = p.type) { const asset = (p.assets || []).map(assetId => get('assets', assetId)).find(item => item?.active !== false && item.type === type); if (!asset) throw new Error(`Không tìm thấy file ${type === 'video' ? 'video' : 'media'} đã đính kèm.`); return asset; }
 function assetFile(asset) { if (!/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(asset.url || '')) throw new Error('Đường dẫn media không hợp lệ.'); const path = join(dataDir, 'uploads', basename(asset.url)); return { path, size: statSync(path).size, mime: asset.mime || 'application/octet-stream' }; }
-export async function refreshedToken(c) {
-  const current = secret(c.id); if (!current.refreshToken || !current.expiresAt || Number(current.expiresAt) > Date.now() + 60000) return current.token;
+const tokenRefreshes = new Map();
+export async function refreshedToken(c, request = remote) {
+  const current = secret(c.id);
+  const snapshot = JSON.stringify(current);
+  const pending = tokenRefreshes.get(c.id);
+  if (pending?.snapshot === snapshot) return pending.job;
+  const job = refreshToken(c, current, snapshot, request);
+  tokenRefreshes.set(c.id, { snapshot, job });
+  try { return await job; } finally {
+    if (tokenRefreshes.get(c.id)?.job === job) tokenRefreshes.delete(c.id);
+  }
+}
+
+async function refreshToken(c, current, snapshot, request) {
+  try { return await renewToken(c, current, snapshot, request); }
+  catch (error) {
+    if (JSON.stringify(secret(c.id)) !== snapshot) return refreshedToken(c, request);
+    throw error;
+  }
+}
+
+async function renewToken(c, current, snapshot, request) {
+  if (!current.refreshToken || !current.expiresAt || Number(current.expiresAt) > Date.now() + 60000) return current.token;
   let data;
-  if (['youtube', 'blogger'].includes(c.provider)) { const client=googleRefreshClient(current); data = await remote('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, refresh_token: current.refreshToken, grant_type: 'refresh_token' }) }); }
+  if (['youtube', 'blogger'].includes(c.provider)) { const client=googleRefreshClient(current); data = await request('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, refresh_token: current.refreshToken, grant_type: 'refresh_token' }) }); }
   else if (c.provider === 'x') {
     if (!process.env.X_CLIENT_ID || !process.env.X_CLIENT_SECRET) throw new Error('Thiếu X_CLIENT_ID hoặc X_CLIENT_SECRET để làm mới phiên X.'); const basic = Buffer.from(`${process.env.X_CLIENT_ID}:${process.env.X_CLIENT_SECRET}`).toString('base64');
-    try { data = await remote('https://api.x.com/2/oauth2/token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ refresh_token: current.refreshToken, grant_type: 'refresh_token', client_id: process.env.X_CLIENT_ID }) }); } catch (error) { throw Object.assign(new Error(`Không thể làm mới phiên X: ${error.message}`, {cause:error}), {providerCode:error.providerCode, providerStatus:error.providerStatus, retryable:error.retryable, responseFormat:error.responseFormat, networkCode:error.networkCode}); }
+    try { data = await request('https://api.x.com/2/oauth2/token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ refresh_token: current.refreshToken, grant_type: 'refresh_token', client_id: process.env.X_CLIENT_ID }) }); } catch (error) { throw Object.assign(new Error(`Không thể làm mới phiên X: ${error.message}`, {cause:error}), {providerCode:error.providerCode, providerStatus:error.providerStatus, retryable:error.retryable, responseFormat:error.responseFormat, networkCode:error.networkCode}); }
   }
-  else if (c.provider === 'tiktok') data = await remote('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: process.env.TIKTOK_CLIENT_KEY || '', client_secret: process.env.TIKTOK_CLIENT_SECRET || '', refresh_token: current.refreshToken, grant_type: 'refresh_token' }) });
+  else if (c.provider === 'tiktok') data = await request('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_key: process.env.TIKTOK_CLIENT_KEY || '', client_secret: process.env.TIKTOK_CLIENT_SECRET || '', refresh_token: current.refreshToken, grant_type: 'refresh_token' }) });
   else return current.token;
+  if (JSON.stringify(secret(c.id)) !== snapshot) return refreshedToken(c, request);
+  if (!data.access_token) throw Error('Nền tảng chưa trả access token mới.');
   const next = { ...current, token: data.access_token, refreshToken: data.refresh_token || current.refreshToken, expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000 }; saveSecret(c.id, next); return next.token;
 }
 async function uploadStream(url, path, size, mime, headers = {}) {
@@ -105,18 +129,18 @@ async function assertPublicMediaURL(url, type) {
   return url;
 }
 function graphVersion(c) { const version = c.apiVersion || process.env.META_GRAPH_VERSION || 'v25.0'; if (!/^v\d+\.\d+$/.test(version)) throw new Error('Phiên bản Graph API không hợp lệ; kiểm tra META_GRAPH_VERSION hoặc cấu hình kênh.'); return version; }
-export async function testConnection(c) {
-  if(isExtra(c.provider))return extraProfile(c,remote);
+export async function testConnection(c, request = remote, {subscribe = true} = {}) {
+  if(isExtra(c.provider))return extraProfile(c,request);
   const s = secret(c.id); if (!s.token) throw new Error('Chưa có access token / API key.'); const id = encodeURIComponent(c.accountId || '');
-  if (c.provider === 'facebook') { const info = await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,name`, { headers: { Authorization: `Bearer ${s.token}` } }); if(c.status!=='connected')try { await remote(`https://graph.facebook.com/${graphVersion(c)}/${id}/subscribed_apps?subscribed_fields=feed,messages,message_echoes,message_reactions`, { method: 'POST', headers: { Authorization: `Bearer ${s.token}` } }); } catch { } return info; }
-  if (c.provider === 'instagram') return remote(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
-  if (c.provider === 'threads') return remote(`https://graph.threads.net/v1.0/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
-  if (c.provider === 'devto') return remote('https://dev.to/api/users/me', { headers: { 'api-key': s.token, Accept: 'application/vnd.forem.api-v1+json' } });
-  if (c.provider === 'blogger') return remote(`https://www.googleapis.com/blogger/v3/blogs/${id}`, { headers: { Authorization: `Bearer ${await refreshedToken(c)}` } });
-  if (c.provider === 'x') return remote('https://api.x.com/2/users/me', { headers: { Authorization: `Bearer ${await refreshedToken(c)}` } });
-  if (c.provider === 'youtube') return remote('https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true', { headers: { Authorization: `Bearer ${await refreshedToken(c)}` } });
-  if (c.provider === 'tiktok') return remote('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name', { headers: { Authorization: `Bearer ${await refreshedToken(c)}` } });
-  if (c.provider === 'zalo') return remote('https://openapi.zalo.me/v2.0/oa/getoa', { headers: { access_token: s.token } });
+  if (c.provider === 'facebook') { const info = await request(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,name`, { headers: { Authorization: `Bearer ${s.token}` } }); if(subscribe&&c.status!=='connected')try { await request(`https://graph.facebook.com/${graphVersion(c)}/${id}/subscribed_apps?subscribed_fields=feed,messages,message_echoes,message_reactions`, { method: 'POST', headers: { Authorization: `Bearer ${s.token}` } }); } catch { } return info; }
+  if (c.provider === 'instagram') return request(`https://graph.facebook.com/${graphVersion(c)}/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
+  if (c.provider === 'threads') return request(`https://graph.threads.net/v1.0/${id}?fields=id,username`, { headers: { Authorization: `Bearer ${s.token}` } });
+  if (c.provider === 'devto') return request('https://dev.to/api/users/me', { headers: { 'api-key': s.token, Accept: 'application/vnd.forem.api-v1+json' } });
+  if (c.provider === 'blogger') return request(`https://www.googleapis.com/blogger/v3/blogs/${id}`, { headers: { Authorization: `Bearer ${await refreshedToken(c,request)}` } });
+  if (c.provider === 'x') return request('https://api.x.com/2/users/me', { headers: { Authorization: `Bearer ${await refreshedToken(c,request)}` } });
+  if (c.provider === 'youtube') return request('https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true', { headers: { Authorization: `Bearer ${await refreshedToken(c,request)}` } });
+  if (c.provider === 'tiktok') return request('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name', { headers: { Authorization: `Bearer ${await refreshedToken(c,request)}` } });
+  if (c.provider === 'zalo') return request('https://openapi.zalo.me/v2.0/oa/getoa', { headers: { access_token: s.token } });
   throw new Error('Kênh này hiện dùng hỗ trợ đăng.');
 }
 export function validateThreadsText(value){const count=Array.from(String(value||'')).length;if(count>500)throw new Error(`Threads giới hạn nội dung ở 500 ký tự; bài này có ${count} ký tự. Rút gọn caption cho riêng kênh Threads rồi đăng lại.`);}
@@ -178,14 +202,15 @@ export async function continuePublish(c, p, beforeMastodonPost) {
   let url = ''; try { const meta = await remote(`${base}/${r.id}?fields=permalink`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }); url = meta.permalink || ''; } catch { }
   return { externalId: r.id, url };
 }
-export async function deletePublication(c, p) {
+export async function deletePublication(c, p, request = remote) {
   if (!providers[c.provider]?.delete) throw new Error('Kênh này chưa hỗ trợ xóa bài trực tiếp từ hệ thống.');
   if (c.status !== 'connected') throw new Error(`${c.name}: kênh chưa kết nối API.`);
   if (!p.externalId) throw new Error(`${c.name}: bài viết không có ID nền tảng để xóa.`);
-  const token = ['blogger', 'youtube', 'x'].includes(c.provider) ? await refreshedToken(c) : secret(c.id).token; if (!token) throw new Error(`${c.name}: chưa có access token.`);
+  if (isExtra(c.provider)) return (await import('./social-publication-actions.mjs')).deleteExtraPublication(c,p,request);
+  const token = ['blogger', 'youtube', 'x'].includes(c.provider) ? await refreshedToken(c,request) : secret(c.id).token; if (!token) throw new Error(`${c.name}: chưa có access token.`);
   const externalId = encodeURIComponent(p.externalId); let url;
   if (c.provider === 'devto') {
-    await remote(`https://dev.to/api/articles/${externalId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'api-key': token, Accept: 'application/vnd.forem.api-v1+json' }, body: JSON.stringify({ article: { published: false } }) });
+    await request(`https://dev.to/api/articles/${externalId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'api-key': token, Accept: 'application/vnd.forem.api-v1+json' }, body: JSON.stringify({ article: { published: false } }) });
     return { ok: true, unpublished: true };
   }
   if (c.provider === 'blogger') url = `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(c.accountId || '')}/posts/${externalId}`;
@@ -193,7 +218,7 @@ export async function deletePublication(c, p) {
   else if (c.provider === 'x') url = `https://api.x.com/2/tweets/${externalId}`;
   else if (c.provider === 'threads') url = `https://graph.threads.net/v1.0/${externalId}`;
   else url = `https://graph.facebook.com/${graphVersion(c)}/${externalId}`;
-  const result = await remote(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+  const result = await request(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
   if (c.provider === 'instagram' && result !== true && result?.success !== true) throw Object.assign(new Error('Instagram không xác nhận đã xóa bài viết.'), { unknown: true });
   return { ok: true };
 }

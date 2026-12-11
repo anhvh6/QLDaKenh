@@ -59,7 +59,10 @@ export function editRecord(user, kind, id, input) {
     if(data.mode==='demo')fail('Kết nối mô phỏng đã được tắt. Chọn API thực tế hoặc hỗ trợ đăng thủ công.');
     if (!providers[data.provider]) fail('Nền tảng không hợp lệ.'); required(data.name, 'Tên kênh', 200); if (!['demo', 'assisted', 'api'].includes(data.mode)) fail('Chế độ không hợp lệ.');
     if (data.mode === 'api' && !providers[data.provider].publish && !providers[data.provider].message && !providers[data.provider].oauth) fail('Kênh này hiện chỉ hỗ trợ đăng thủ công.');
-    data.status = data.mode === 'demo' ? 'demo' : data.mode === 'assisted' ? 'assisted' : 'configured'; data.verifiedAt = null;
+    data.status = data.mode === 'assisted' ? 'assisted' : 'configured'; data.verifiedAt = null;
+    data.authSessionAt=now();
+    data.connectionCheck=null;data.publishingCheck=null;data.oauthError='';
+    data.health=prev?.health||null;
   }
   if(kind==='campaigns'){
     data.name=required(data.name,'Tên chiến dịch',250);
@@ -72,15 +75,29 @@ export function editRecord(user, kind, id, input) {
     if (!['message_received', 'shipping_failed', 'order_confirmed'].includes(data.trigger)) fail('Sự kiện không hợp lệ.');
     if (!['tag', 'notify', 'task'].includes(data.action)) fail('Hành động không hợp lệ.'); data.enabled = data.enabled === true; data.runs = prev?.runs || 0;
   }
-  const result = transaction(() => { const r = put(kind, { ...data, ...(id ? { id } : {}) }, prev ? input.version : undefined); if (kind === 'products' && (!prev || prev.stock !== r.stock)) put('stock', { productId: r.id, delta: r.stock - (prev?.stock || 0), type: 'adjustment', reason: input.reason || 'Điều chỉnh tồn kho', actor: user.id }); audit(user.id, prev ? 'update' : 'create', r.id, { kind }); return r; });
-  if (kind === 'connections' && (input.token || input.appSecret)) { saveSecret(result.id, { ...secret(result.id), ...(input.token ? { token: input.token, ...(result.provider === 'bluesky' ? {refreshToken:null,expiresAt:null} : {}) } : {}), ...(input.appSecret ? { appSecret: input.appSecret } : {}), ...(input.verifyToken ? { verifyToken: input.verifyToken } : {}) }); }
+  const result = transaction(() => {
+    const r = put(kind, { ...data, ...(id ? { id } : {}) }, prev ? input.version : undefined);
+    if (kind==='connections'&&(input.token||input.appSecret||input.verifyToken||prev&&prev.provider!==r.provider)) {
+      const saved=prev?.provider===r.provider?secret(r.id):{};
+      if(input.token){
+        delete saved.refreshToken;delete saved.expiresAt;delete saved.googleClientId;delete saved.googleClientSecret;delete saved.scope;
+        saved.token=input.token;
+      }
+      if(input.appSecret)saved.appSecret=input.appSecret;
+      if(input.verifyToken)saved.verifyToken=input.verifyToken;
+      saveSecret(r.id,saved);
+    }
+    if (kind === 'products' && (!prev || prev.stock !== r.stock)) put('stock', { productId: r.id, delta: r.stock - (prev?.stock || 0), type: 'adjustment', reason: input.reason || 'Điều chỉnh tồn kho', actor: user.id });
+    audit(user.id, prev ? 'update' : 'create', r.id, { kind });
+    return r;
+  });
   return result;
 }
 export async function deleteRecord(user, kind, id, input = {}) {
   permission(user, area[kind] || 'admin'); if (area[kind] === 'admin' && user.role !== 'owner') fail('Chỉ chủ hệ thống được thực hiện.', 403); const r = get(kind, id); if (!r) fail('Không tìm thấy.', 404); let remoteDeleted = 0; const remoteDeletedByProvider = {};
   if (kind === 'connections') {
     if (input.remove === true) { if (r.status !== 'disconnected') fail('Hãy ngắt kết nối nền tảng trước khi xóa.'); put(kind, { ...r, deletedAt: now() }); }
-    else { if (r.provider === 'zalo_personal') try { const zalo = await import('./zalo.mjs'); await zalo.disconnect(id); } catch { } put(kind, { ...r, status: 'disconnected' }); db.prepare('DELETE FROM secrets WHERE id=?').run(id); for (const p of all('publications').filter(x => x.connectionId === id && ['scheduled', 'awaiting_manual', 'blocked', 'failed'].includes(x.status))) put('publications', { ...p, status: 'cancelled' }); }
+    else { if (r.provider === 'zalo_personal') try { const zalo = await import('./zalo.mjs'); await zalo.disconnect(id); } catch { } put(kind, { ...r, status: 'disconnected', authSessionAt:now() }); db.prepare('DELETE FROM secrets WHERE id=?').run(id); for (const p of all('publications').filter(x => x.connectionId === id && ['scheduled', 'awaiting_manual', 'blocked', 'failed'].includes(x.status))) put('publications', { ...p, status: 'cancelled' }); }
   }
   else if (kind === 'products') { put(kind, { ...r, active: false }); }
   else if (['contents', 'campaigns', 'templates', 'knowledge', 'workflows', 'tasks'].includes(kind)) {
