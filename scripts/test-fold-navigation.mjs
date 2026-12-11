@@ -30,6 +30,11 @@ try{
  const context=await browser.newContext({viewport:{width:840,height:700},isMobile:true,hasTouch:true});const page=await context.newPage();
  assert.equal((await context.request.post(base+'/api/setup',{data:{name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true}})).status(),200);await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));await page.goto(base);await page.waitForSelector('.sidebar');
  execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:'${base}/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});put('messages',{id:id+'-msg',conversationId:id,externalId:id+'-ext',direction,status:'demo',text,createdAt:'2026-12-06T08:00:00.000Z'});}put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});for(let n=1;n<=31;n++){const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});}`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
+ execFileSync(process.execPath,['--input-type=module','-e',`
+  const {put}=await import('./server/store.mjs');
+  put('products',{id:'fold-product',sku:'FOLD-SKU',name:'Sản phẩm Fold QA',price:125000,stock:8,reserved:0,active:true});
+  put('orders',{id:'fold-order',code:'FOLD-ORDER',customerId:'fold-customer',salesChannel:'online',status:'draft',paymentStatus:'unpaid',total:125000,paid:0,requiresShipping:true,phone:'0900000000',address:'Địa chỉ Fold QA',items:[{productId:'fold-product',name:'Sản phẩm Fold QA',sku:'FOLD-SKU',quantity:1,price:125000}]});
+ `],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
  const cases=[];
  for(const [name,width,height]of [['phone',390,844],['fold-open',840,700],['fold-landscape',1100,600]]){
   await page.setViewportSize({width,height});await page.waitForTimeout(300);
@@ -53,6 +58,7 @@ try{
     assert.equal(await page.locator('#global-search').isVisible(),true,'mobile search '+route);
     assert.equal(await page.locator('.topbar [data-action=notifications]').isVisible(),true,'mobile notifications '+route);
    }
+   if(route==='orders'||route==='products')await checkCommerceTable(page,route,name);
    if(route==='comments')await checkComments(page,{width,height,compact:true,name});
    if(route==='settings')await checkMuseSettings(page,name);
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
@@ -91,9 +97,16 @@ try{
  }
  const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900}}),desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
  await desktop.waitForSelector('.product-catalog-table');
- const productTable=await desktop.locator('.product-catalog-table').evaluate(table=>({table:table.getBoundingClientRect().right,wrapper:table.parentElement.getBoundingClientRect().right}));
- assert.ok(productTable.table<=productTable.wrapper+2,'Products at 1024px');
+ await checkCommerceTable(desktop,'products','desktop-1024');
  await desktop.screenshot({path:output+'/desktop-1024-products.png'});
+ await desktop.setViewportSize({width:1280,height:900});await desktop.goto(base+'/#orders');
+ await checkCommerceTable(desktop,'orders','desktop-1280');
+ await desktop.getByRole('button',{name:'Chọn đơn',exact:true}).click();
+ await desktop.getByRole('button',{name:'Quét mã / dán danh sách'}).click();
+ await desktop.locator('[name=codes]').fill('FOLD-ORDER');
+ await desktop.locator('[data-orders-form=scan] button[type=submit]').click();
+ assert.equal(await desktop.getByRole('checkbox',{name:'Chọn FOLD-ORDER',exact:true}).isChecked(),true);
+ await desktop.screenshot({path:output+'/desktop-1280-orders.png'});
  for(const width of [768,1440]){
   await desktop.setViewportSize({width,height:900});await desktop.goto(base+'/#comments');await desktop.reload();
   await checkComments(desktop,{width,height:900,compact:false,name:'desktop-'+width});
@@ -152,6 +165,24 @@ async function checkChatTime(page,name){
  }),'conversation time clipped '+name);
 }
 
+async function checkCommerceTable(page,route,name){
+ const orders=route==='orders';
+ const wrap=page.locator(orders?'.orders-table-scroll':'.commerce-scroll');
+ await wrap.getByText(orders?'FOLD-ORDER':'Sản phẩm Fold QA',{exact:true}).waitFor();
+ const sizes=await wrap.evaluate((wrapper,stickySelector)=>{
+  const sticky=wrapper.querySelector(stickySelector);
+  const edge=wrapper.getBoundingClientRect().left+wrapper.clientLeft+wrapper.clientWidth;
+  const before=sticky.getBoundingClientRect().right;
+  wrapper.scrollLeft=wrapper.scrollWidth;
+  const after=sticky.getBoundingClientRect().right;
+  const overflow=document.documentElement.scrollWidth>innerWidth+2;
+  wrapper.scrollLeft=0;
+  return {edge,before,after,overflow};
+ },orders?'tbody [data-column=status]':'tbody .commerce-sticky');
+ assert.equal(sizes.overflow,false,route+' page overflow '+name);
+ assert.ok(Math.abs(sizes.before-sizes.edge)<=3,route+' sticky status before scroll '+name);
+ assert.ok(Math.abs(sizes.after-sizes.edge)<=3,route+' sticky status after scroll '+name);
+}
 async function checkComments(page,{width,height,compact,name}){
  await page.route('**/qa-broken-comment-image',route=>route.fulfill({status:404,body:''}));
  const list=page.locator('.comment-post-list'),form=page.locator('#reply-form');

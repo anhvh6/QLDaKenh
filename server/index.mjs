@@ -41,6 +41,7 @@ import {backfillCopyHistory} from './copy-history.mjs';
 import {serveFrontendFile} from './frontend-files.mjs';
 import {dashboardMessages} from './dashboard-state.mjs';
 import {communicationRoute,communicationTick,recoverCommunication} from './communication-campaigns.mjs';
+import {commerceRoute} from './commerce-workspace.mjs';
 import {orderEditorRoute} from './order-editor.mjs';
 import {orderWorkspaceState,saveOrderWorkspace,orderPOSFields} from './order-workspace.mjs';
 import {orderRoutingState,saveOrderRouting} from './order-routing.mjs';
@@ -127,6 +128,7 @@ async function dispatch(req, res, url, user, input) {
   if(accessMutation&&['PATCH','DELETE'].includes(method))return mutateAccess(user,accessMutation[1]==='roles'?(method==='DELETE'?'role-delete':'roles'):method==='DELETE'?'delete':accessMutation[3]||'users',accessMutation[2],input);
   if(path.startsWith('/api/order-address/')){domain.permission(user,'orders');if(path==='/api/order-address/catalog'&&method==='POST')return addressCatalog(input);if(path==='/api/order-address/resolve'&&method==='POST')return resolveOrderAddress(input);if(path==='/api/order-address/validate'&&method==='POST')return validateOrderAddress(input);domain.fail('Không tìm thấy danh mục địa chỉ.',404);}
   const communication=await communicationRoute(path,method,input,user);if(communication!==undefined)return communication;
+  const commerce=commerceRoute(path,method,input,user);if(commerce!==undefined)return commerce;
   const editedOrder=orderEditorRoute(path,method,input,user);if(editedOrder!==undefined)return editedOrder;
   if(path==='/api/orders/workspace'&&method==='GET')return orderWorkspaceState(user);
   if(path==='/api/orders/workspace'&&method==='PUT')return saveOrderWorkspace(user,input);
