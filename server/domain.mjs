@@ -239,11 +239,11 @@ export function runWorkflows(trigger, entity) {
     if (w.action === 'notify') notification(w.name, w.value, 'inbox'); if (w.action === 'task') put('tasks', { name: w.value || w.name, status: 'open', entityId: entity.id }); put('workflows', { ...w, runs: (w.runs || 0) + 1, lastRun: now() }); audit('automation', w.name, entity.id);
   }
 }
-export async function reply(user, id, input) {
+export async function reply(user, id, input, {beforeSend} = {}) {
  const conv=get('conversations',id),provider=get('connections',conv?.connectionId)?.provider;
- if(!provider||input.note||conv?.kind==='comment')return replyUnlocked(user,id,input);
+ if(!provider||input.note||conv?.kind==='comment')return replyUnlocked(user,id,input,beforeSend);
  const send=async()=>{
-  const msg=await replyUnlocked(user,id,input);
+  const msg=await replyUnlocked(user,id,input,beforeSend);
   if(!user[communicationAutomatic]){
    const assetIds=(msg.attachments||[]).map(a=>a.assetId||a.url);
    if(user.botId)finishCommunicationSend(provider,Date.now(),msg.text,assetIds);
@@ -253,7 +253,7 @@ export async function reply(user, id, input) {
  };
  return user[communicationLock]?send():withPlatformSend(provider,send);
 }
-async function replyUnlocked(user, id, input) {
+async function replyUnlocked(user, id, input, beforeSend) {
   permission(user, 'inbox'); const conv = get('conversations', id); if (!conv || conv.deletedAt) fail('Không tìm thấy hội thoại.', 404); assertChannel(user, conv.connectionId); let text = String(input.text || '').trim(); if (text.length > 5000) fail('Nội dung quá dài.'); const ch = get('connections', conv.connectionId); if (!ch) fail('Kênh không tồn tại.'); if (conv.groupUnavailable && !input.note) fail('Tài khoản đã rời nhóm hoặc nhóm đã giải tán.');
   const ids = input.assetIds || []; if (!Array.isArray(ids) || ids.length > 10) fail('Chọn tối đa 10 media.'); const assets = ids.map(id => { const a = get('assets', id); if (!a || a.active === false || !(a.scopes || ['chat']).includes('chat') || !/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(a.url)) fail('Media không hợp lệ.'); if (a.connectionId) assertChannel(user, a.connectionId); return a; });
   if (!text && !assets.length) fail('Nhập nội dung hoặc chọn media.');
@@ -273,6 +273,7 @@ async function replyUnlocked(user, id, input) {
   const replyToExternalId=conv.kind==='comment'?await commentReplyTarget(user,conv,input.replyTarget):null;
   const options = { ...(mentions.length ? { mentions } : {}), ...(nativeQuote ? { quote: quoted.quoteSource } : {}), ...(assets.length ? { attachments: assets.map(a => join(dataDir, 'uploads', basename(a.url))), assetRefs: assets } : {}) };
   if (input.version !== get('conversations',id)?.version) fail('Hội thoại vừa thay đổi. Tải lại trước khi gửi.', 409);
+  beforeSend?.();
   if (conv.sending) fail('Có một tin nhắn đang gửi. Vui lòng chờ.', 409); put('conversations', { ...conv, sending: true, assignee: user.id });
   const retrySource = input.retryOf ? get('messages', input.retryOf) : null;
   if (input.retryOf && (!retrySource || retrySource.conversationId !== id || retrySource.status !== 'failed' || retrySource.retryMessageId)) { put('conversations', { ...get('conversations', id), sending: false }); fail('Tin nhắn không còn có thể gửi lại.', 409); }

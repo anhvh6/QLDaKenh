@@ -263,6 +263,18 @@ export async function deleteComment(c, externalCommentId) {
   const token = secret(c.id).token; if (!token) throw new Error('Chưa cấu hình token.');
   const result=await remote(`https://graph.facebook.com/${graphVersion(c)}/${encodeURIComponent(externalCommentId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });if(result!==true&&result.success!==true)throw Object.assign(Error(`${c.provider === 'instagram' ? 'Instagram' : 'Facebook'} chưa xác nhận xóa bình luận.`),{unknown:true});return result;
 }
+export async function hideMetaComment(channel, externalId, hidden, request = remote) {
+  if (!['facebook','instagram'].includes(channel.provider)) throw new Error('Kênh này chưa hỗ trợ ẩn bình luận.');
+  const instagram = channel.provider === 'instagram';
+  const credentials = secret(channel.id);
+  const token = instagram ? credentials.userToken : credentials.token;
+  if (!token) throw Object.assign(new Error('Cần kết nối lại kênh trước khi cập nhật bình luận.'), {status: 409});
+  const url = `https://graph.facebook.com/${graphVersion(channel)}/${encodeURIComponent(externalId)}`;
+  const result = instagram
+    ? await request(url + '?' + new URLSearchParams({hide: String(hidden)}), {method: 'POST', headers: {Authorization: 'Bearer ' + token}})
+    : await request(url, json({is_hidden: hidden}, token));
+  if (result?.success !== true) throw Object.assign(new Error('Meta chưa xác nhận cập nhật hiển thị.'), {unknown: true});
+}
 export async function sendMessage(c, conv, text, options = {}) {
   if(c.provider==='reddit'&&conv.kind==='comment'){if(options.assetRefs?.length)throw Error('Reddit: trả lời chỉ hỗ trợ văn bản.');return (await import('./reddit-interactions.mjs')).redditReply(c,conv.externalCommentId,text,remote);}
   if(conv.kind!=='comment'&&['mastodon','bluesky'].includes(c.provider))return (await import('./social-chat.mjs')).sendSocialChat(c,conv,text,options,remote);

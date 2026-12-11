@@ -54,6 +54,7 @@ try{
     assert.equal(await page.locator('.topbar [data-action=notifications]').isVisible(),true,'mobile notifications '+route);
    }
    if(route==='comments')await checkComments(page,{width,height,compact:true,name});
+   if(route==='settings')await checkMuseSettings(page,name);
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await checkChatTime(page,name);
@@ -101,8 +102,43 @@ try{
   await desktop.screenshot({path:output+'/desktop-'+width+'-inbox.png'});
   cases.push({name:'desktop-'+width,width,height:900,passed:true});
  }
+ await desktop.goto(base+'/#settings');
+ await checkMuseSettings(desktop,'desktop-1440',true);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();server.kill();}
+
+async function checkMuseSettings(page,name,exerciseKeys=false){
+ await page.getByRole('button',{name:'Kết nối AI/Muse',exact:true}).click();
+ const panel=page.locator('#muse-settings');
+ await panel.waitFor();
+ const create=panel.getByRole('button',{name:'Tạo khóa',exact:true});
+ await create.click();
+ const dialog=page.getByRole('dialog',{name:'Tạo khóa Muse'});
+ await dialog.waitFor();
+ const scopes=dialog.locator('input[name=scopes]');
+ assert.equal(await scopes.count(),15);
+ assert.ok(await scopes.evaluateAll(controls=>controls.every(control=>control.checked===control.value.endsWith(':read'))));
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'Muse document overflow '+name);
+ assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'Muse dialog overflow '+name);
+ await page.screenshot({path:output+'/'+name+'-muse-form.png'});
+ if(exerciseKeys){
+  await dialog.getByLabel('Tên khóa').fill('Muse QA');
+  await dialog.getByRole('button',{name:'Tạo khóa Muse',exact:true}).click();
+  const issued=page.getByRole('dialog',{name:'Sao chép khóa Muse'});
+  await issued.waitFor();
+  const value=await issued.getByLabel('Khóa API').inputValue();
+  assert.ok(/^muse_v1_[\w-]{43}$/.test(value),'one-time fixture token shape');
+  assert.equal((await page.request.get(base+'/api/operator/v1/health',{headers:{Authorization:'Bearer '+value}})).status(),200);
+  await issued.getByRole('button',{name:'Đóng',exact:true}).last().click();
+  await panel.getByRole('button',{name:'Xem nhật ký',exact:true}).click();
+  await panel.getByText('GET /health',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Thu hồi',exact:true}).click();
+  await page.getByRole('dialog',{name:'Thu hồi khóa Muse'}).getByRole('button',{name:'Thu hồi khóa Muse',exact:true}).click();
+  await panel.getByText('Đã thu hồi',{exact:true}).waitFor();
+  assert.equal((await page.request.get(base+'/api/operator/v1/health',{headers:{Authorization:'Bearer '+value}})).status(),401);
+ }else await dialog.getByRole('button',{name:'Hủy',exact:true}).click();
+ await page.screenshot({path:output+'/'+name+'-muse-settings.png'});
+}
 
 async function checkChatTime(page,name){
  const row=page.locator('.conversation-item[data-id=fold-conversation]');

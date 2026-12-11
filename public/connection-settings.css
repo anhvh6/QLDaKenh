@@ -89,3 +89,19 @@
 .social-health{margin-top:12px;font-size:12px;overflow-wrap:anywhere}
 .social-health>summary{cursor:pointer;min-height:28px}
 .social-health [role="alert"]{color:var(--danger)}
+
+/* Settings for Muse operator access. */
+#muse-settings { min-width: 0; }
+#muse-settings .muse-actions { flex-wrap: wrap; gap: 8px; }
+#muse-audit-key { width: auto; min-width: 0; max-width: 100%; }
+#muse-settings .muse-key, #muse-settings .muse-event { overflow-wrap: anywhere; }
+#muse-settings .muse-key > * + * { margin-top: 8px; }
+#muse-settings .muse-key details ul { margin-block: 8px; }
+#muse-settings .muse-event .help-text { margin-top: 4px; }
+.muse-scopes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.muse-scopes label { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; cursor: pointer; }
+.muse-scopes input { flex: none; width: 16px; height: 16px; margin: 0; }
+.muse-scopes small { display: block; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .muse-scopes { grid-template-columns: minmax(0, 1fr); }
+}

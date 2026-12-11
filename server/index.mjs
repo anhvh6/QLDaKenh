@@ -69,9 +69,11 @@ import { defaultNameSettings } from '../public/chat-names.js';
 import { chatRoute } from './chat.mjs';
 import http from 'node:http';
 import { sendJSON } from './http-json.mjs';
+import {expireOperatorData, operatorAdmin, operatorPrefix, operatorRequest} from './operator-api.mjs';
 import { StateCache } from './state-cache.mjs';
 import { readFileSync, createReadStream, createWriteStream, existsSync, statSync, unlinkSync, readdirSync, renameSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, resolve, extname, basename, sep } from 'node:path';
+import {fileURLToPath} from 'node:url';
 import { randomBytes, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -85,15 +87,10 @@ import { studentCareRoute, scopeCareChats, assertCareConversation, filterCareNot
 import { planRoute, syncPlanHandoff } from './plan-bridge.mjs';
 import * as care from './taophacdo.mjs';
 import { supabaseRoute, integrationState } from './supabase.mjs';
-care.migrateLocal();
-backfillCopyHistory();
-for (const run of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...run, status: run.status === 'sending' ? 'unknown' : 'failed', error: run.status === 'sending' ? 'Máy chủ khởi động lại khi đang gửi. Kiểm tra trên kênh trước khi gửi lại.' : 'Chuỗi bị gián đoạn; có thể tiếp tục phần chưa gửi.' });
 import { providers, aiDraft, ghn } from './connectors.mjs';
 import * as zalo from './zalo.mjs';
 import { startOAuth, finishOAuth, oauthConfiguration } from './oauth.mjs';
 import { publicMediaFile } from './public-media.mjs';
-
-zalo.recoverSessions();
 
 const port = Number(process.env.PORT || 4317); const host = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1'); const publicDir = resolve('public');
 const hashPassword = (p, salt = randomBytes(16).toString('hex')) => `${salt}:${scryptSync(p, salt, 64).toString('hex')}`;
@@ -339,12 +336,17 @@ async function webhook(req, res, url) {
   }); for (const c of channels.filter(c=>c.provider==='facebook')) void care.hydrateCommentAuthors(c, 10).catch(() => { }); json(res, { ok: true });
 }
 const systemMonitor=createSystemMonitor({onSlowSample:sample=>console.warn('[http-performance]',JSON.stringify(sample))});
-const server = http.createServer(async (req, res) => {
+export const server = http.createServer(async (req, res) => {
   req.appStartedAt = performance.now();
   systemMonitor.request(req,res);
   try {
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self' https://apis.google.com https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://docs.google.com; frame-src 'self' https://docs.google.com https://accounts.google.com https://www.youtube-nocookie.com https://www.facebook.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
-    const url = new URL(req.url, 'http://localhost'); const path = url.pathname; if (path.startsWith('/plan-ui/') || path.startsWith('/plan-editor/') || path.startsWith('/plan-preview/')) { res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"); } const user = userFor(req);
+    const url = new URL(req.url, 'http://localhost'); const path = url.pathname;
+    if (path === operatorPrefix || path.startsWith(operatorPrefix + '/')) {
+      const result = await operatorRequest(req, res, url, body);
+      return json(res, result.body, result.status);
+    }
+    if (path.startsWith('/plan-ui/') || path.startsWith('/plan-editor/') || path.startsWith('/plan-preview/')) { res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"); } const user = userFor(req);
     if (path === '/api/health') return json(res, { ok: true, service: 'Moc Hub', features:{publicationRecoveryV2:true,safeSocialVerification:true,autoPostComment:true,autoCommentCapabilities:3,thumbnailRefresh:true,completeLearnerDirectory:true,unifiedAccess:true,notificationPermissions:true,qualifiedCustomerDirectory:true,automationIndexedPublications:true,publishingProcessingDiagnostics:true,commentReadBatch:true,serverTiming:true,serverLoadRecovery:true,planLoadingCompact:true,threadsInteractions:true,metaChatNetworkDiagnostics:true,instagramMessageDetails:true,inboxChannelDiagnostics:true,instagramChatRecovery:true,publicationPermalinkRecovery:true,copyCandidateAdmission:true,draftWarningReview:true,pageSnapshots:true,chatMediaRecent:true,driveLibraryFiles:true,contentSourcePreviews:true,mediaCompact:true,publishMediaRecovery:true,composerAdvisoryReview:true,inboxCompact:true,chatRevisionCounters:true,commentsCompact:true,commentContextBackground:true,mediaUsageMetadata:true} });
     const publicMedia = publicMediaFile(path); if (publicMedia) return serveFile(req, res, publicMedia, false);
     if (path.match(/^\/api\/oauth\/[^/]+\/callback$/)) return await finishOAuth(req, res, url);
@@ -370,6 +372,12 @@ const server = http.createServer(async (req, res) => {
       const previewMedia = path.match(/^\/api\/copy\/media\/([\w-]+)\/(\d+)$/); if (previewMedia && req.method === 'GET') { const response = await copyPreviewMedia(user, previewMedia[1], previewMedia[2], url.searchParams.has('poster'), req.headers.range); for (const header of ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges']) if (response.headers.has(header)) res.setHeader(header, response.headers.get(header)); res.setHeader('Cache-Control', 'private, no-store'); res.writeHead(response.status); try { await pipeline(Readable.fromWeb(response.body), res); } catch (error) { if (!res.destroyed) throw error; } return; }
       const archive = path.match(/^\/api\/copy\/archive\/([\w-]+)$/); if (archive && req.method === 'GET') { res.setHeader('Content-Disposition', 'attachment; filename="bai-viet-' + archive[1] + '.zip"'); return serveFile(req, res, copyArchive(user, archive[1]), true); }
       if (req.method !== 'GET' && req.method !== 'HEAD') { checkOrigin(req); if (!path.startsWith('/api/proxy/supabase/') && req.headers['x-csrf-token'] !== user.csrf) domain.fail('Phiên làm việc không hợp lệ. Tải lại trang.', 403); }
+      if (path.startsWith('/api/settings/muse/')) {
+        if (user.role !== 'owner') domain.fail('Chỉ chủ hệ thống được quản lý khóa Muse.', 403);
+        const input = req.method === 'POST' ? (await body(req, 16000)).value : {};
+        // Key creation and rotation return a secret once. Keep them out of browser-write replay storage.
+        return json(res, operatorAdmin(path, req.method, url.searchParams, user, input));
+      }
       if (path === '/api/upload/chunk' && req.method === 'POST') {
         domain.permission(user, 'assets');const uploadId=String(url.searchParams.get('uploadId')||''),index=Number(url.searchParams.get('index')),total=Number(url.searchParams.get('total')),offset=Number(req.headers['x-upload-offset']);
         if(!/^[a-zA-Z0-9-]{16,80}$/.test(uploadId)||!Number.isInteger(index)||!Number.isInteger(total)||index<0||index>=total||total>200||!Number.isSafeInteger(offset)||offset<0)domain.fail('Phiên upload không hợp lệ.');
@@ -396,44 +404,53 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { if (!res.headersSent) json(res, { error: e.message || 'Lỗi hệ thống.' }, e.status || 500); else res.end(); }
 });
 function serveFile(req, res, file, privateFile,preview=false) { if (!existsSync(file) || !statSync(file).isFile()) return json(res, { error: 'Không tìm thấy file.' }, 404); const st = statSync(file); const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }[extname(file)] || 'application/octet-stream'; res.setHeader('Content-Type', mime); res.setHeader('Cache-Control', privateFile ? 'private, no-store' : 'no-cache'); res.setHeader('Accept-Ranges', 'bytes'); if(preview){const etag='"'+st.size.toString(16)+'-'+Math.trunc(st.mtimeMs).toString(16)+'"';res.setHeader('ETag',etag);res.setHeader('Cache-Control','private, max-age=0, must-revalidate');if(req.headers['if-none-match']===etag){res.writeHead(304);return res.end();}} if(serveFrontendFile(req,res,file,st,privateFile))return; const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/); if (range) { const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1; if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); } res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 }); return createReadStream(file, { start, end }).pipe(res); } res.setHeader('Content-Length', st.size); if (req.method === 'HEAD') return res.end(); createReadStream(file).pipe(res); }
-domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
-recoverBotJobs();
-recoverCopyJobs();
-recoverCustomerReminders();
-recoverAutomation();
-recoverPosJobs();
-recoverCommunication();
-recoverTrackingNotifications();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) start();
 
-const monitored = (name, interval, run, options) => ({
-  name, interval, run: () => systemMonitor.worker(name,run), ...options
-});
-const stopWorkers = workerScheduler([
-  monitored('care',15000,care.serviceTick),
-  // Publishing records due admissions on each pulse while uploads run.
-  monitored('publishing',5000,domain.tick,{allowOverlap:true}),
-  {name:'sessions',interval:3600000,run:()=>db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now())},
-  monitored('botTick',2000,botTick),
-  monitored('reminders',10000,()=>{reminderTick();consultationTick();}),
-  monitored('pushTick',5000,pushTick),
-  {name:'Customer purge',interval:30000,run:resumePurges},
-  monitored('copyTick',2000,copyTick),
-  monitored('facebookChatTick',5000,facebookChatTick,{startNow:true}),
-  monitored('socialChatTick',10000,socialChatTick,{startNow:true}),
-  monitored('customerReminderTick',5000,customerReminderTick),
-  monitored('commentsTick',15000,commentsTick,{startNow:true}),
-  monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
-  monitored('posTick',1000,posTick),
-  monitored('communicationTick',1000,communicationTick),
-  monitored('trackingNotificationTick',2000,trackingNotificationTick),
-  {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
-  {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},
-  {name:'Learner directory',interval:60000,startNow:true,run:()=>refreshDirectoryLearners()},
-  {name:'Learner status',interval:30000,startNow:true,run:refreshLearnerStatuses},
-  {name:'Publishing permalinks',interval:60000,run:recoverMissingPermalinks}
-]);
-server.listen(port, host, () => console.log(`Mộc Hub: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}\nDatabase: ${join(dataDir, 'hub.sqlite')}`));
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
-  stopWorkers();
-  server.close(() => { db.close(); process.exit(0); });
-});
+function start() {
+  care.migrateLocal();
+  backfillCopyHistory();
+  for (const run of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...run, status: run.status === 'sending' ? 'unknown' : 'failed', error: run.status === 'sending' ? 'Máy chủ khởi động lại khi đang gửi. Kiểm tra trên kênh trước khi gửi lại.' : 'Chuỗi bị gián đoạn; có thể tiếp tục phần chưa gửi.' });
+  zalo.recoverSessions();
+  domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
+  recoverBotJobs();
+  recoverCopyJobs();
+  recoverCustomerReminders();
+  recoverAutomation();
+  recoverPosJobs();
+  recoverCommunication();
+  recoverTrackingNotifications();
+
+  const monitored = (name, interval, run, options) => ({
+    name, interval, run: () => systemMonitor.worker(name,run), ...options
+  });
+  const stopWorkers = workerScheduler([
+    monitored('care',15000,care.serviceTick),
+    // Publishing records due admissions on each pulse while uploads run.
+    monitored('publishing',5000,domain.tick,{allowOverlap:true}),
+    {name:'sessions',interval:3600000,run:()=>db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now())},
+    {name:'Muse confirmations and receipts',interval:3600000,run:()=>expireOperatorData()},
+    monitored('botTick',2000,botTick),
+    monitored('reminders',10000,()=>{reminderTick();consultationTick();}),
+    monitored('pushTick',5000,pushTick),
+    {name:'Customer purge',interval:30000,run:resumePurges},
+    monitored('copyTick',2000,copyTick),
+    monitored('facebookChatTick',5000,facebookChatTick,{startNow:true}),
+    monitored('socialChatTick',10000,socialChatTick,{startNow:true}),
+    monitored('customerReminderTick',5000,customerReminderTick),
+    monitored('commentsTick',15000,commentsTick,{startNow:true}),
+    monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
+    monitored('posTick',1000,posTick),
+    monitored('communicationTick',1000,communicationTick),
+    monitored('trackingNotificationTick',2000,trackingNotificationTick),
+    {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
+    {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},
+    {name:'Learner directory',interval:60000,startNow:true,run:()=>refreshDirectoryLearners()},
+    {name:'Learner status',interval:30000,startNow:true,run:refreshLearnerStatuses},
+    {name:'Publishing permalinks',interval:60000,run:recoverMissingPermalinks}
+  ]);
+  server.listen(port, host, () => console.log(`Mộc Hub: http://${host === '0.0.0.0' ? 'localhost' : host}:${server.address().port}\nDatabase: ${join(dataDir, 'hub.sqlite')}`));
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+    stopWorkers();
+    server.close(() => { db.close(); process.exit(0); });
+  });
+}
