@@ -1,3 +1,4 @@
+import {orderAmounts} from '../public/order-totals.js';
 import {prepareLearnerLookups} from '../public/learner-lookups.js';
 import {progressFor,learnerStages} from '../public/learner-progress.js';
 const text=(...values)=>values.find(v=>typeof v==='string'&&v.trim())?.trim()||'';
@@ -6,7 +7,23 @@ export function buildCustomerDirectory(source){
  const customers=new Map(source.customers.filter(c=>!c.mergedInto&&!c.deletedAt&&!c.purgePending).map(c=>[c.id,c]));
  const orders=new Map(),plans=new Set((source.study_plans||[]).map(p=>p.customerId)),facts=new Set((source.learner_source_facts||[]).filter(f=>f.sourceUpdatedAt||f.hasEffectivePlan||f.status).map(f=>f.id));
  for(const h of source.plan_handoffs||[])if(h.customerId)plans.add(h.customerId);
- for(const o of source.orders||[]){const summary=orders.get(o.customerId)||{count:0,paid:0};summary.count++;summary.paid+=Number(o.paid)||0;orders.set(o.customerId,summary);}
+ const identities=new Map();
+ const register=(alias,id)=>{
+  if(!alias||!customers.has(id))return;
+  const key=String(alias);
+  if(!identities.has(key))identities.set(key,id);
+  else if(identities.get(key)!==id)identities.set(key,null);
+ };
+ for(const customer of customers.values())for(const alias of [customer.customer_id,customer.planCustomerId])register(alias,customer.id);
+ for(const plan of source.study_plans||[])register(plan.customer?.customer_id,plan.customerId);
+ for(const handoff of source.plan_handoffs||[])register(handoff.canonicalId,handoff.customerId);
+ for(const order of source.orders||[]){
+  if(order.deletedAt||order.status==='cancelled')continue;
+  const id=customers.has(order.customerId)?order.customerId:identities.get(String(order.customerId));
+  if(!id)continue;
+  const summary=orders.get(id)||{count:0,paid:0,total:0},amounts=orderAmounts(order);
+  summary.count++;summary.paid+=amounts.paid||0;summary.total+=amounts.total||0;orders.set(id,summary);
+ }
  const details=new Map((source.study_plans||[]).map(p=>[p.customerId,p.customer||{}]));
  const phone=c=>text(c.phone,c.sdt,c.learnerRegistration?.sdt,details.get(c.id)?.sdt),address=c=>text(c.address,c.dia_chi,c.learnerRegistration?.dia_chi,details.get(c.id)?.dia_chi);
  const hasPlan=c=>source.remoteLearnerIds?.has(c.id)||(!(c.learnerDeleted||c.status==='DELETED')&&(c.origin==='taophacdo'||plans.has(c.id)||facts.has(c.id)));
@@ -35,5 +52,5 @@ export function buildCustomerDirectory(source){
   if(!representative)continue;included.add(representative.id);const rows=groups.get(representative.id)||[];rows.push({id:group.id,name:group.title||group.group?.name||customers.get(group.customerId)?.name||'Nhóm'});groups.set(representative.id,rows);
  }
  const state=prepareLearnerLookups({...source,chatPlanSummaries:source.chatPlanSummaries||[]});
- return [...included].map(id=>{const c=customers.get(id),summary=orders.get(id),stage=progressFor(state,c).stage;return {id,name:c.name||'Khách hàng',phone:phone(c),address:address(c),email:text(c.email,c.learnerRegistration?.email,details.get(c.id)?.email),tags:Array.isArray(c.tags)?c.tags:[],stage,stageName:learnerStages[stage]?.name||'Khách hàng',orderCount:summary?.count||0,paidTotal:summary?.paid||0,groups:groups.get(id)||[]};}).sort((a,b)=>a.name.localeCompare(b.name,'vi'));
+ return [...included].map(id=>{const c=customers.get(id),summary=orders.get(id),stage=progressFor(state,c).stage;return {id,name:c.name||'Khách hàng',phone:phone(c),address:address(c),email:text(c.email,c.learnerRegistration?.email,details.get(c.id)?.email),tags:Array.isArray(c.tags)?c.tags:[],stage,stageName:learnerStages[stage]?.name||'Khách hàng',orderCount:summary?.count||0,paidTotal:summary?.paid||0,orderTotal:summary?.total||0,groups:groups.get(id)||[]};}).sort((a,b)=>a.name.localeCompare(b.name,'vi'));
 }

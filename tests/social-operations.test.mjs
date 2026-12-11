@@ -23,13 +23,16 @@ test('connection forms cannot create simulated channels through the server',()=>
 });
 
 test('connection badges expose failed authentication, partial API access, and stopped Zalo sessions',()=>{
- assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'profile',status:'error'}]}}),/Lỗi xác thực API/);
- assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'comments',status:'error'}]}}),/API cần xử lý/);
+ assert.match(connectionHealthBadge({status:'connected',connectionCheck:{status:'auth_required'},health:{checks:[{key:'profile',status:'error'}]}}),/Cần kết nối lại/);
+ assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'profile',status:'error'}]}}),/Một số chức năng bị lỗi/);
+ assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'comments',status:'error'}]}}),/Một số chức năng bị lỗi/);
  assert.match(connectionHealthBadge({status:'configured',mode:'api'}),/Chưa xác thực/);
  assert.match(connectionHealthBadge({provider:'zalo_personal',status:'error',listenerState:'stopped'}),/Phiên chưa hoạt động/);
  assert.match(connectionHealthBadge({provider:'zalo_personal',status:'connected',listenerState:'listening'}),/Đang nhận tin/);
  assert.match(connectionHealthBadge({provider:'zalo_personal',status:'disconnected',health:{checks:[{key:'chat',status:'error'}]}}),/Đã ngắt/);
- assert.match(connectionHealthBadge({status:'connected',health:{checks:[{key:'profile',status:'ok'},{key:'comments',status:'ok'}]}}),/Đã kết nối/);
+ const healthy={status:'connected',health:{checks:[{key:'profile',status:'ok'},{key:'comments',status:'ok'}]}};
+ assert.match(connectionHealthBadge(healthy),/Chưa kiểm tra gần đây/);
+ assert.match(connectionHealthBadge({...healthy,connectionCheck:{status:'ok',checkedAt:new Date().toISOString()}}),/API hoạt động/);
 });
 
 test('stopped Zalo sessions are diagnosed as chat errors, not as an unauthenticated waiting channel',async()=>{

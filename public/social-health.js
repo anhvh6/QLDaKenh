@@ -1,6 +1,10 @@
 import {socialOperations,socialOperationLabels} from './social-capabilities.js';
 import {connectionState} from './connection-health-model.js';
 const escape=value=>String(value||'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
+export function connectionNeedsReconnect(c){
+ const check=connectionState(c).check;
+ return c.mode==='api'&&c.status!=='disconnected'&&(check?.status==='auth_required'||/invalid_grant|đã hết hạn|expired|revoked/i.test([c.oauthError,check?.message].filter(Boolean).join(' ')));
+}
 export function connectionHealthBadge(c){
  if(c.status==='disconnected')return '<span class="badge disconnected">Đã ngắt</span>';
  if(c.mode==='demo')return '<span class="badge demo">Dữ liệu mẫu</span>';

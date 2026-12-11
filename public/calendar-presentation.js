@@ -8,6 +8,7 @@ export function calendarEventState(item,appointment=false,time=Date.now()){
 export const calendarStateLabels={upcoming:'Sắp diễn ra',past:'Đã đến giờ',completed:'Đã hoàn thành',failed:'Cần xử lý'};
 export const calendarEventClass=(item,appointment=false,time=Date.now())=>'schedule-item schedule-'+(appointment?'appointment':'publication')+' schedule-'+calendarEventState(item,appointment,time);
 export function calendarStateLabel(item,appointment=false,time=Date.now()){
+ if(!appointment&&(item.status||item.state)==='awaiting_manual')return 'Chờ đăng tay';
  const state=calendarEventState(item,appointment,time);
  if(appointment)return state==='upcoming'?'Chưa diễn ra':'Đã diễn ra';
  return state==='completed'&&!appointment?'Đã đăng':state==='past'?'Đã đến giờ · Chưa đăng':calendarStateLabels[state];

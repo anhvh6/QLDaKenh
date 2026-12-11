@@ -71,9 +71,13 @@ export const chatMessageRevision=id=>db.prepare('SELECT value FROM chat_message_
 export const uid = (prefix='id') => `${prefix}_${randomUUID()}`;
 export const now = () => new Date().toISOString();
 import {supabaseAuth} from './supabase-auth.mjs';
-export const SUPABASE_URL = process.env.SUPABASE_URL || 'https://aqtnzvqyljweppklblni.supabase.co';
-export const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_uHPer_Bt1RR9DutO4vcG3w_MUVligrK';
-export const getSupabaseHeaders=supabaseAuth({url:SUPABASE_URL,key:SUPABASE_KEY,email:process.env.SUPABASE_SYSTEM_EMAIL || 'anhvh@gmail.com',password:process.env.SUPABASE_SYSTEM_PASSWORD || 'Ttdt123a@'});
+export const SUPABASE_URL = process.env.SUPABASE_URL;
+export const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY;
+export const SUPABASE_SYSTEM_EMAIL = process.env.SUPABASE_SYSTEM_EMAIL;
+export const getSupabaseHeaders = supabaseAuth({
+  url: SUPABASE_URL, key: SUPABASE_KEY, email: SUPABASE_SYSTEM_EMAIL,
+  password: process.env.SUPABASE_SYSTEM_PASSWORD
+});
 
 db.exec(readFileSync(new URL('../docs/chat-crm-storage.sqlite.sql',import.meta.url),'utf8'));
 

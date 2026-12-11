@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+Object.assign(process.env,{SUPABASE_URL:'https://source.example.test',SUPABASE_ANON_KEY:'test-only',SUPABASE_SYSTEM_EMAIL:'fixture@example.test',SUPABASE_SYSTEM_PASSWORD:'test-only'});
 process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'complete-directory-'));process.env.PLAN_REMOTE_CATALOG='0';
 const {readAllDirectoryLearners,refreshDirectoryLearners,cachedDirectoryLearners,mergeDirectoryLearners,learnerDirectoryId,materializeDirectoryLearner}=await import('../server/learner-directory-source.mjs');
 const {buildCustomerDirectory}=await import('../server/customer-directory-model.mjs');const {all,put}=await import('../server/store.mjs');

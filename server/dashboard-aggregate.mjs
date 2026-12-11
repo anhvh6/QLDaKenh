@@ -16,8 +16,9 @@ export function dashboardScopeRevision(user){
  return createHash('sha256').update(JSON.stringify([user.id,user.role,db.prepare('SELECT id,role,active FROM users ORDER BY id').all(),rows])).digest('hex');
 }
 export function dashboardCountsFor(user){
- const state={user};for(const key of ['assets','connections','contents','publications','conversations','customers','orders','tasks','journeys','chat_reminders','payments'])state[key]=all(key);
+ const state={user};for(const key of ['assets','connections','contents','publications','conversations','customers','orders','shipments','tasks','journeys','chat_reminders','payments'])state[key]=all(key);
  state.staffHandoffs=all('staff_handoffs').filter(h=>['owner','manager'].includes(user.role)||h.assignedStaffId===user.id);
+ if(user.role==='owner')state.carrierOrders=all('carrier_orders');
  state.messages=dashboardMessages();state.notifications=[];Object.assign(state,copyStateSummary(user.id,all));
  filterDeletedChats(state);filterDisconnectedChats(state);state.orders=orderPOSFields(state.orders);
  const scoped=scopeCareChats(scopeState(state,user),user),data=dashboardData(scoped);
@@ -28,7 +29,7 @@ export async function refreshDashboardCounts(store){
  const revision=dashboardRevision();
  for(const user of db.prepare('SELECT id,role,active FROM users WHERE active=1').all()){
   const key='dashboard-counts:'+user.id+':'+user.role,prior=store.read(key);
-  if(prior&&prior.scopeRevision===dashboardScopeRevision(user)&&Date.now()-prior.updatedAt<60000)continue;
+  if(prior?.reports?.platforms&&prior.scopeRevision===dashboardScopeRevision(user)&&prior.sourceRevision===revision&&Date.now()-prior.updatedAt<60000)continue;
   await store.refresh(key,()=>dashboardCountsFor(user),{revision,minInterval:60000});
   await new Promise(resolve=>setImmediate(resolve));
  }

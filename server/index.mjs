@@ -1,3 +1,5 @@
+import {workerScheduler} from './worker-scheduler.mjs';
+import {planProxyRequest} from './plan-proxy.mjs';
 import {readLegacyAccessSource} from './access-source.mjs';
 import {withAccess,assertAccess,assertManageAccess,accessSnapshot,mutateAccess,importLegacyAccess,accessConfig} from './access-control.mjs';
 import {guardAccessRequest,guardPlanCustomerWrite,scopeAccessState} from './access-guard.mjs';
@@ -74,7 +76,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { Readable } from 'node:stream';
 import { backup } from 'node:sqlite';
-import { db, dataDir, all, get, put, remove, transaction, now, uid, audit, secret, saveSecret, notification, stateRevision, kindsRevision } from './store.mjs';
+import {SUPABASE_URL, db, dataDir, all, get, put, remove, transaction, now, uid, audit, secret, saveSecret, notification, stateRevision, kindsRevision } from './store.mjs';
 import { seed } from './seed.mjs';
 import * as domain from './domain.mjs';
 import { filterDisconnectedChats } from '../public/chat-connection-state.js';
@@ -107,10 +109,17 @@ function login(res, user) { const token = randomBytes(32).toString('hex'); const
 const throttles = new Map(); const busy = new Set();
 function checkOrigin(req) { if (req.headers['sec-fetch-site'] === 'cross-site') domain.fail('Yêu cầu khác nguồn bị chặn.', 403); if (req.headers.origin) { const origin = new URL(req.headers.origin); if (origin.host !== req.headers.host && origin.host !== req.headers['x-forwarded-host']) domain.fail('Nguồn yêu cầu không hợp lệ.', 403); } }
 const generic = /^\/api\/records\/([a-z]+)(?:\/([^/]+))?$/;
-function planProxyKey(){
-    const sKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFxdG56dnF5bGp3ZXBwa2xibG5pIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5MDg1MDc0NiwiZXhwIjoyMTA2NDI2NzQ2fQ.ccwHd3CyqQcFii9UKT0iKPGOUcw7AA467B4L2zhvee0';
-return sKey;}
-async function readLegacyAccess(){const key=planProxyKey();return readLegacyAccessSource({apikey:key,Authorization:'Bearer '+key});}
+function planProxyHeaders() {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!SUPABASE_URL || !key) domain.fail('Chưa cấu hình kết nối phác đồ Supabase.', 503);
+  const headers = {apikey: key};
+  if (!key.startsWith('sb_secret_')) headers.Authorization = 'Bearer ' + key;
+  return headers;
+}
+async function readLegacyAccess() {
+  if (process.env.PLAN_REMOTE_CATALOG === '0') return {};
+  return readLegacyAccessSource(planProxyHeaders());
+}
 async function dispatch(req, res, url, user, input) {
   const path = url.pathname; const method = req.method; guardAccessRequest(user,path,method,url,input);
   if(path==='/api/access/me'&&method==='GET')return {user:withAccess(user),catalog:[...accessConfig().catalog,...(accessConfig().deletedPermissions||[]).map(id=>({id,deleted:true}))]};
@@ -163,15 +172,15 @@ async function dispatch(req, res, url, user, input) {
 
   if (path === '/api/state' && method === 'GET') {
     const requestedView=url.searchParams.get('view')==='workspace'&&['phacdo','settings'].includes(url.searchParams.get('shell'))?url.searchParams.get('shell'):url.searchParams.get('view');
-    const snapshotView=['dashboard','inbox','comments','workspace','content','media','calendar','products','reports','phacdo','settings'].includes(requestedView)?requestedView:'full';
+    const snapshotView=['dashboard','inbox','comments','workspace','content','media','calendar','products','reports','phacdo','settings','automation'].includes(requestedView)?requestedView:requestedView===null?'full':'workspace';
     const users = db.prepare('SELECT id,name,email,role,active FROM users').all();
     const allowedPages=care.permittedChannels(user),scopeRevision=createHash('sha256').update(JSON.stringify([user.id,user.role,allowedPages?[...allowedPages].sort():null,kindsRevision(['settings','team_members','channel_teams','notification_reads'])])).digest('hex');
     const notificationConversation=snapshotView==='inbox'&&/^[^/?#]{1,300}$/.test(url.searchParams.get('conversation')||'')?url.searchParams.get('conversation'):'';
-    const revision = createHash('sha256').update(scopeRevision+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','reports','phacdo','settings'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','reports','phacdo','settings'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
+    const revision = createHash('sha256').update(scopeRevision+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','reports','phacdo','settings','automation'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
     if (url.searchParams.get('since') === revision) return { unchanged: true, snapshotRevision: revision };
     const cached = stateCache.get(cacheKey, revision); if (cached) return { ...cached, user,scopeRevision };
     const remember=state=>stateCache.set(cacheKey,revision,{...scopeAccessState(state,user),scopeRevision});
-    if(['calendar','products','reports','phacdo','settings'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req)}:{})}));
+    if(['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req)}:{})}));
     if(snapshotView==='media')return remember(mediaSnapshot(user,{revision,providers,users}));
     if(snapshotView==='comments')return remember(commentsSnapshot(user,{revision,providers,users}));
     if(snapshotView==='inbox')return remember(inboxSnapshot(user,{revision,providers,users,conversationId:notificationConversation}));
@@ -211,16 +220,44 @@ async function dispatch(req, res, url, user, input) {
     return planProducts(all('products'),{includeInactive:true}).sort((a,b)=>a.ten_sp.localeCompare(b.ten_sp,'vi'));
   }
   if (path.startsWith('/api/proxy/supabase/')) {
-    const targetUrl = 'https://aqtnzvqyljweppklblni.supabase.co' + req.url.substring('/api/proxy/supabase'.length);
-    const sKey = planProxyKey();
-    const opts = { method: req.method, headers: { 'apikey': sKey, 'Authorization': 'Bearer ' + sKey, 'Content-Type': req.headers['content-type'] || 'application/json', 'Prefer': req.headers['prefer'] || '' } };
-    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) { if (Object.keys(input).length) opts.body = JSON.stringify(input); }
-    if(path==='/api/proxy/supabase/rest/v1/customers')await guardPlanCustomerWrite(user,method,new URL(targetUrl),input,async lookup=>{const r=await fetch(lookup,{headers:opts.headers,signal:AbortSignal.timeout(10000)});if(!r.ok)domain.fail('Chưa kiểm tra được phiên bản học viên. Vui lòng thử lại.',503);return r.json();});
-    const writing=!['GET','HEAD'].includes(method);
-    if(writing)planReadCache.clear();
-    const load=async()=>{try{const r=await fetch(targetUrl,{...opts,signal:AbortSignal.timeout(30000)});return {status:r.status,contentType:r.headers.get('content-type')||'application/json',body:Buffer.from(await r.arrayBuffer())};}finally{if(writing)planReadCache.clear();}};
-    const cacheable=method==='GET'&&/^\/api\/proxy\/supabase\/rest\/v1\/(customers|customer_devices|role_permissions)(?:\?|$)/.test(req.url);
-    const result=await (cacheable?planReadCache.read(JSON.stringify([user.id,user.role,req.url,req.headers.prefer||'']),load):load());
+    const proxy = planProxyRequest(url, method, input, req.headers);
+    const writing = !['GET', 'HEAD'].includes(method);
+    if (writing && !req.headers.origin && req.headers['x-csrf-token'] !== user.csrf) domain.fail('Phiên làm việc không hợp lệ. Tải lại trang.', 403);
+    const credentials = planProxyHeaders();
+    const targetUrl = new URL('/rest/v1/' + proxy.table, SUPABASE_URL);
+    targetUrl.search = proxy.params.toString();
+    const headers = {...credentials, ...proxy.headers};
+    const opts = {method, headers, redirect:'error'};
+    if (['POST', 'PATCH'].includes(method)) opts.body = JSON.stringify(input);
+    if (proxy.table === 'customers' && writing) {
+      const prior = await guardPlanCustomerWrite(user, method, targetUrl, input, async lookup => {
+        const r = await fetch(lookup, {headers:planProxyHeaders(), redirect:'error', signal:AbortSignal.timeout(10000)});
+        if (!r.ok) domain.fail('Chưa kiểm tra được phiên bản học viên. Vui lòng thử lại.', 503);
+        return r.json();
+      });
+      if (prior) {
+        if (!prior.updated_at) domain.fail('Hồ sơ nguồn chưa có phiên bản cập nhật.', 409);
+        if (!targetUrl.searchParams.has('select')) targetUrl.searchParams.set('select','id');
+        opts.method = 'PATCH';
+        targetUrl.searchParams.set('customer_id', 'eq.' + prior.customer_id);
+        targetUrl.searchParams.set('updated_at', 'eq.' + prior.updated_at);
+        const patch = Object.fromEntries(Object.entries(input).filter(([name]) => !['id','customer_id','created_at'].includes(name)));
+        patch.updated_at = new Date(Math.max(Date.now(),Date.parse(prior.updated_at)+1||0)).toISOString();
+        opts.body = JSON.stringify(patch);
+        headers.Prefer = (headers.Prefer || '').replace('return=minimal', '').split(',').filter(Boolean).filter(p => p !== 'return=representation').concat('return=representation').join(',');
+      }
+    }
+    if (writing) planReadCache.clear();
+    const load = async () => {
+      try {
+        const r = await fetch(targetUrl, {...opts, signal:AbortSignal.timeout(30000)});
+        const responseBody = Buffer.from(await r.arrayBuffer());
+        if (writing && proxy.table === 'customers' && opts.method === 'PATCH' && r.ok && responseBody.toString() === '[]') domain.fail('Phác đồ vừa thay đổi. Mở lại để cập nhật.', 409);
+        return {status:r.status,contentType:r.headers.get('content-type')||'application/json',body:responseBody};
+      } finally { if (writing) planReadCache.clear(); }
+    };
+    const cacheable = method === 'GET' && ['customers','customer_devices'].includes(proxy.table);
+    const result = await (cacheable ? planReadCache.read(JSON.stringify([user.id,user.role,targetUrl.toString(),headers.Accept,headers.Prefer]),load) : load());
     res.writeHead(result.status,{'Content-Type':result.contentType,'Cache-Control':'no-store'});
     res.end(result.body);
     return;
@@ -356,41 +393,43 @@ const server = http.createServer(async (req, res) => {
 });
 function serveFile(req, res, file, privateFile,preview=false) { if (!existsSync(file) || !statSync(file).isFile()) return json(res, { error: 'Không tìm thấy file.' }, 404); const st = statSync(file); const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }[extname(file)] || 'application/octet-stream'; res.setHeader('Content-Type', mime); res.setHeader('Cache-Control', privateFile ? 'private, no-store' : 'no-cache'); res.setHeader('Accept-Ranges', 'bytes'); if(preview){const etag='"'+st.size.toString(16)+'-'+Math.trunc(st.mtimeMs).toString(16)+'"';res.setHeader('ETag',etag);res.setHeader('Cache-Control','private, max-age=0, must-revalidate');if(req.headers['if-none-match']===etag){res.writeHead(304);return res.end();}} if(serveFrontendFile(req,res,file,st,privateFile))return; const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/); if (range) { const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1; if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); } res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 }); return createReadStream(file, { start, end }).pipe(res); } res.setHeader('Content-Length', st.size); if (req.method === 'HEAD') return res.end(); createReadStream(file).pipe(res); }
 domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
-setInterval(() => { try { systemMonitor.worker('care',()=>care.serviceTick()); } catch (e) { console.error('Care worker:', e.message); } }, 15000).unref(); setInterval(() => systemMonitor.worker('publishing',()=>domain.tick()).catch(e => console.error('Scheduler:', e.message)), 5000).unref();
-setInterval(() => db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()), 3600000).unref();
-recoverBotJobs(); setInterval(() => systemMonitor.worker('botTick',()=>botTick()).catch(e => console.error('Chatbot:', e.message)), 2000).unref();
+recoverBotJobs();
+recoverCopyJobs();
+recoverCustomerReminders();
+recoverAutomation();
+recoverPosJobs();
+recoverCommunication();
+recoverTrackingNotifications();
+
+const monitored = (name, interval, run, options) => ({
+  name, interval, run: () => systemMonitor.worker(name,run), ...options
+});
+const stopWorkers = workerScheduler([
+  monitored('care',15000,care.serviceTick),
+  // Publishing records due admissions on each pulse while uploads run.
+  monitored('publishing',5000,domain.tick,{allowOverlap:true}),
+  {name:'sessions',interval:3600000,run:()=>db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now())},
+  monitored('botTick',2000,botTick),
+  monitored('reminders',10000,()=>{reminderTick();consultationTick();}),
+  monitored('pushTick',5000,pushTick),
+  {name:'Customer purge',interval:30000,run:resumePurges},
+  monitored('copyTick',2000,copyTick),
+  monitored('facebookChatTick',5000,facebookChatTick,{startNow:true}),
+  monitored('socialChatTick',10000,socialChatTick,{startNow:true}),
+  monitored('customerReminderTick',5000,customerReminderTick),
+  monitored('commentsTick',15000,commentsTick,{startNow:true}),
+  monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
+  monitored('posTick',1000,posTick),
+  monitored('communicationTick',1000,communicationTick),
+  monitored('trackingNotificationTick',2000,trackingNotificationTick),
+  {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
+  {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},
+  {name:'Learner directory',interval:60000,startNow:true,run:()=>refreshDirectoryLearners()},
+  {name:'Learner status',interval:30000,startNow:true,run:refreshLearnerStatuses},
+  {name:'Publishing permalinks',interval:60000,run:recoverMissingPermalinks}
+]);
 server.listen(port, host, () => console.log(`Mộc Hub: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}\nDatabase: ${join(dataDir, 'hub.sqlite')}`));
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => { db.close(); process.exit(0); }));
-
-setInterval(() => { try { systemMonitor.worker('reminders',()=>{reminderTick();consultationTick();}); } catch (error) { console.error('Reminder tick:', error.message); } }, 10000).unref();
-setInterval(() => systemMonitor.worker('pushTick',()=>pushTick()).catch(error => console.error('Push tick:', error.message)), 5000).unref();
-
-setInterval(() => resumePurges().catch(e => console.error('Customer purge:', e.message)), 30000).unref();
-recoverCopyJobs(); setInterval(()=>systemMonitor.worker('copyTick',copyTick), 2000).unref();
-
-void systemMonitor.worker('facebookChatTick',()=>facebookChatTick()); setInterval(() => void systemMonitor.worker('facebookChatTick',()=>facebookChatTick()), 5000).unref();
-void systemMonitor.worker('socialChatTick',()=>socialChatTick()); setInterval(() => void systemMonitor.worker('socialChatTick',()=>socialChatTick()), 10000).unref();
-
-recoverCustomerReminders();setInterval(() => void systemMonitor.worker('customerReminderTick',()=>customerReminderTick()).catch(e=>console.error('Customer reminders:',e.message)), 5000).unref();
-
-void systemMonitor.worker('commentsTick',()=>commentsTick()).catch(e=>console.error('Comments:',e.message));setInterval(()=>void systemMonitor.worker('commentsTick',()=>commentsTick()).catch(e=>console.error('Comments:',e.message)),15000).unref();
-
-// Plan work is minutes-scale (30 min preparation, 5 min handoff windows), so space runs by 3x their own duration instead of a fixed 5 s.
-recoverAutomation();(function scheduleAutomation(delay){setTimeout(()=>{const started=Date.now();Promise.resolve(systemMonitor.worker('automationTick',()=>automationTick())).catch(e=>console.error('Copy automation:',e.message)).finally(()=>scheduleAutomation(adaptiveDelay(Date.now()-started)));},delay).unref();})(5000);
-
-recoverPosJobs();setInterval(()=>void systemMonitor.worker('posTick',()=>posTick()).catch(e=>console.error('POS worker:',e.message)),1000).unref();
-
-recoverCommunication();setInterval(()=>void systemMonitor.worker('communicationTick',()=>communicationTick()).catch(e=>console.error('Communication worker:',e.message)),1000).unref();
-
-recoverTrackingNotifications();setInterval(()=>void systemMonitor.worker('trackingNotificationTick',()=>trackingNotificationTick()).catch(e=>console.error('Tracking notification:',e.message)),2000).unref();
-
-let overviewTickRunning=false;
-async function overviewTick(){if(overviewTickRunning)return;overviewTickRunning=true;try{await refreshDashboardCounts(overviewAggregates);}catch(error){console.error('Dashboard counts worker:',error.message);}finally{overviewTickRunning=false;}}
-void overviewTick();setInterval(()=>void overviewTick(),10000).unref();
-const learnerOverviewTick=()=>void refreshLearnerOverview(overviewAggregates).catch(error=>console.error('Learner overview worker:',error.message));
-learnerOverviewTick();setInterval(learnerOverviewTick,15000).unref();
-void refreshDirectoryLearners();setInterval(()=>void refreshDirectoryLearners(),60000).unref();
-const learnerStatusTick=()=>void refreshLearnerStatuses().catch(error=>console.error('Learner status worker:',error.message));
-learnerStatusTick();setInterval(learnerStatusTick,30000).unref();
-
-const permalinkTimer=setInterval(()=>void recoverMissingPermalinks().catch(()=>{}),60000);permalinkTimer.unref();
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+  stopWorkers();
+  server.close(() => { db.close(); process.exit(0); });
+});

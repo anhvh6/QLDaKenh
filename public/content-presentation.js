@@ -12,6 +12,7 @@ export function contentState(content,publications=[]){
  const latest=new Map();for(const p of [...publications].filter(p=>p.contentId===content.id).sort((a,b)=>(Date.parse(b.updatedAt||b.scheduleAt||0)||0)-(Date.parse(a.updatedAt||a.scheduleAt||0)||0)))if(!latest.has(p.connectionId))latest.set(p.connectionId,p);
  const jobs=[...latest.values()];
  if(jobs.some(p=>['failed','unknown','blocked'].includes(p.status)))return 'failed';
+ if(jobs.some(p=>p.status==='awaiting_manual')&&jobs.every(p=>['awaiting_manual','cancelled'].includes(p.status)))return 'awaiting_manual';
  if(jobs.some(p=>['scheduled','dispatching','processing','awaiting_manual'].includes(p.status)))return 'scheduled';
  if(jobs.length&&jobs.every(p=>p.status==='demo_published'))return 'demo_published';
  if(jobs.length&&jobs.every(p=>['published','manually_confirmed','cancelled'].includes(p.status)))return jobs.every(p=>p.status==='cancelled')?'draft':'published';

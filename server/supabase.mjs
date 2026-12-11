@@ -1,7 +1,7 @@
 import {planProducts} from './product-catalog.mjs';
 import {publishPlan} from './plan-publish.mjs';
 import {saveRegistration} from './learner-registration.mjs';
-import { all,get,put,transaction,audit,now,secret,saveSecret,getSupabaseHeaders,SUPABASE_URL,SUPABASE_KEY } from './store.mjs';
+import { all,get,put,transaction,audit,now,secret,saveSecret,getSupabaseHeaders,SUPABASE_URL,SUPABASE_KEY,SUPABASE_SYSTEM_EMAIL } from './store.mjs';
 import { fail,required } from './domain.mjs';
 
 // Explicit projections exclude learner tokens, device credentials and clinical notes.
@@ -45,7 +45,7 @@ export async function readLearnerStatuses(){const rows=[];for(let offset=0;offse
 
 export async function writeLearner(customerId,updatedAt,patch){if(!updatedAt)fail('Hồ sơ nguồn chưa có phiên bản cập nhật.',409);const allowed=['sdt','email','dia_chi','start_date','end_date','duration_days','require_google_auth','require_device_limit','san_pham','gia_tien','is_customized','video_date','ma_vd'];const body=Object.fromEntries(Object.entries(patch).filter(([k])=>allowed.includes(k)));body.updated_at=now();const rows=await remote(await config(),'/rest/v1/customers?select='+learnerColumns+'&customer_id=eq.'+encodeURIComponent(customerId)+'&updated_at=eq.'+encodeURIComponent(updatedAt),{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(body)});if(!rows?.length)fail('Phác đồ đã thay đổi. Mở lại hồ sơ để cập nhật.',409);return rows[0];}
 export async function readLearnerActivity(customerId,custom=false){if(process.env.PLAN_REMOTE_CATALOG==='0')return {attendance:[],tasks:[]};async function rows(table,columns){const out=[];for(let offset=0;offset<20000;offset+=500){const batch=await remote(await config(),'/rest/v1/'+table+'?select='+columns+'&customer_id=eq.'+encodeURIComponent(customerId)+'&order=id.asc&offset='+offset+'&limit=500');out.push(...batch);if(batch.length<500)return out;}fail('Lịch sử quá lớn.');}const [attendance,tasks]=await Promise.all([rows('attendance_logs','id,access_date,created_at'),custom?rows('customer_tasks','id,day,type,title,detail,link,nhom,sort_order,is_deleted'):[]]);return {attendance,tasks};}
-export function integrationState(user){return {configured:true,url:SUPABASE_URL,email:'anhvh@gmail.com',mode:'read_only_import',lastRun:all('sync_runs')[0]||null};}
+export function integrationState(user){return {configured:!!(SUPABASE_URL&&SUPABASE_KEY&&SUPABASE_SYSTEM_EMAIL&&process.env.SUPABASE_SYSTEM_PASSWORD),url:SUPABASE_URL||'',email:SUPABASE_SYSTEM_EMAIL||'',mode:'read_only_import',lastRun:all('sync_runs')[0]||null};}
 export async function supabaseRoute(path,method,input,user){if(!path.startsWith('/api/taophacdo'))return undefined;if(user.role!=='owner')fail('Tích hợp dữ liệu chỉ dành cho chủ hệ thống.',403);
  if(path==='/api/taophacdo/connect'&&method==='POST'){
   let url;try{url=new URL(input.url);}catch{fail('URL Supabase không hợp lệ.');}if(url.protocol!=='https:'||!/^[-a-z0-9]+\.supabase\.co$/.test(url.hostname)||url.username||url.password||url.port)fail('Dùng URL dự án https://<project>.supabase.co.');

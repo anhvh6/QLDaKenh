@@ -1,18 +1,34 @@
 import {createRequire} from 'node:module';
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-const require=createRequire(import.meta.url),{chromium}=require('C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_PATH || 'C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
 mkdirSync('test-data',{recursive:true});mkdirSync('test-results/fold-navigation',{recursive:true});
-const dir=mkdtempSync(join(resolve('test-data'),'fold-')),base='http://127.0.0.1:4481';
-const server=spawn(process.execPath,['server/index.mjs'],{env:{...process.env,HOST:'127.0.0.1',PORT:'4481',DATA_DIR:dir},stdio:'pipe',windowsHide:true});let browser;
+const dir=mkdtempSync(join(resolve('test-data'),'fold-')),port=process.env.FOLD_TEST_PORT||'4481',base='http://127.0.0.1:'+port;
+const server=spawn(process.execPath,['server/index.mjs'],{env:{...process.env,HOST:'127.0.0.1',PORT:port,DATA_DIR:dir,PLAN_REMOTE_CATALOG:'0'},stdio:'pipe',windowsHide:true});let browser,serverError='';server.stderr.on('data',chunk=>{serverError+=chunk;});
 try{
- for(let i=0;i<100;i++){try{await fetch(base+'/api/health');break;}catch{await new Promise(r=>setTimeout(r,100));}}
- browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+ let ready=false;
+ for(let i=0;i<250;i++){
+  if(server.exitCode!==null)break;
+  try{ready=(await fetch(base+'/api/health')).ok;if(ready)break;}catch{}
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ assert.ok(ready,'Fold fixture failed to start. '+serverError);
+ const assets=JSON.parse(readFileSync('public/app.bundle.meta.json','utf8'));
+ const html=await fetch(base+'/').then(response=>response.text());
+ assert.ok(html.includes('/app.bundle.js?v='+assets.version));
+ for(const [file,digest] of Object.entries(assets.files).filter(([file])=>file==='public/app.bundle.js'||file.startsWith('public/app-chunks/'))){
+  const response=await fetch(base+file.slice('public'.length));
+  assert.ok(response.ok,file);
+  const hash=createHash('sha256').update((await response.text()).replace(/\r\n/g,'\n')).digest('hex');
+  assert.equal(hash,digest,file);
+ }
+ browser=await chromium.launch({executablePath:process.env.BROWSER_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
  const context=await browser.newContext({viewport:{width:840,height:700},isMobile:true,hasTouch:true});const page=await context.newPage();
- assert.equal((await context.request.post(base+'/api/setup',{data:{name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true}})).status(),200);await page.goto(base);await page.waitForSelector('.sidebar');
- execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
+ assert.equal((await context.request.post(base+'/api/setup',{data:{name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true}})).status(),200);await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));await page.goto(base);await page.waitForSelector('.sidebar');
+ execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});for(let n=1;n<=31;n++){const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});}`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
  const cases=[];
  for(const [name,width,height]of [['phone',390,844],['fold-open',840,700],['fold-landscape',1100,600]]){
   await page.setViewportSize({width,height});await page.waitForTimeout(300);
@@ -28,9 +44,15 @@ try{
   await page.locator('.mobile-bottom [data-action=menu]').click();await page.locator('.sidebar [data-route=content]').click();await page.waitForTimeout(250);assert.equal(await page.locator('body').evaluate(el=>el.classList.contains('menu-open')),false);
   await page.screenshot({path:'test-results/fold-navigation/'+name+'.png'});
   for(const route of ['dashboard','content','calendar','media','handoffs','campaigns','comments','inbox','phacdo','products','orders','shipping','automation','reports','settings']){
-   await page.goto(base+'/#'+route);await page.waitForSelector('#page');await page.waitForTimeout(200);
+   await page.goto(base+'/#'+route);await page.waitForSelector('#page[data-page='+route+']');await page.locator('.route-skeleton').waitFor({state:'hidden'});await page.waitForTimeout(200);
+   assert.equal(await page.locator('.sidebar .nav-item[aria-current=page]').getAttribute('data-route'),route,'active navigation '+route+' '+name);
    await page.waitForFunction(()=>document.querySelector('#page')?.innerText.trim()||document.querySelector('#page iframe'));assert.ok((await page.locator('#page').innerText()).trim()||await page.locator('#page iframe').count(),'empty '+route+' '+name);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'body overflow '+route+' '+name);
+   if(route==='comments'||route==='calendar'){
+    assert.equal(await page.locator('#global-search').isVisible(),true,'mobile search '+route);
+    assert.equal(await page.locator('.topbar [data-action=notifications]').isVisible(),true,'mobile notifications '+route);
+   }
+   if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await page.locator('.chat-toolbar summary').click();
     await page.locator('[data-chat="channel-status"]').click();
@@ -42,11 +64,32 @@ try{
     const list=await page.locator('.conversation-list').boundingBox(),chat=await page.locator('.chat').boundingBox(),compose=await page.locator('.chat-compose').boundingBox(),bottom=await page.locator('.mobile-bottom').boundingBox();
     assert.equal(await page.locator('.conversation-list').isVisible(),false,'selected list hidden '+name);
     assert.ok(compose.y+compose.height<=bottom.y+2,'composer behind bottom navigation '+name);
+    if(name==='phone'){
+     await page.locator('#reply-form textarea').focus();
+     await page.setViewportSize({width,height:height-220});
+     await page.waitForFunction(()=>{
+      const box=document.querySelector('.chat-compose')?.getBoundingClientRect();
+      return box&&box.bottom<=(window.visualViewport?.height||innerHeight)+2;
+     },null,{timeout:5000});
+     await page.setViewportSize({width,height});
+     await page.locator('#reply-form textarea').blur();
+    }
    }
    await page.screenshot({path:'test-results/fold-navigation/'+name+'-'+route+'.png'});
   }
+  await page.locator('#global-search').fill('Enterogel');
+  await page.locator('#global-search').press('Enter');
+  await page.locator('.content-card[data-id=fold-search]').waitFor();
+  await page.locator('#global-search').fill('Missing Enterogel QA');
+  await page.locator('#global-search').press('Enter');
+  await page.getByText("Không tìm thấy nội dung chứa 'Missing Enterogel QA'",{exact:true}).waitFor();
   cases.push({name,width,height,passed:true});
  }
- const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900}}),desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));cases.push({name:'desktop-mouse',passed:true});
+ const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900}}),desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
+ await desktop.waitForSelector('.product-catalog-table');
+ const productTable=await desktop.locator('.product-catalog-table').evaluate(table=>({table:table.getBoundingClientRect().right,wrapper:table.parentElement.getBoundingClientRect().right}));
+ assert.ok(productTable.table<=productTable.wrapper+2,'Products at 1024px');
+ await desktop.screenshot({path:'test-results/fold-navigation/desktop-1024-products.png'});
+ cases.push({name:'desktop-mouse',passed:true});
  writeFileSync('test-results/fold-navigation/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();server.kill();}

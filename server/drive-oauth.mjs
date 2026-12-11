@@ -36,6 +36,6 @@ export async function completeDriveOAuth(url){
  const identity=await identityResponse.json();
  if(!identityResponse.ok||!identity.user?.emailAddress)fail(identity.error?.message||'Không xác minh được tài khoản Google Drive. Kết nối lại.',502);
  const previous=secret('drive-'+user.id),account=identity.user.emailAddress;
- saveSecret('drive-'+user.id,{...previous,...(previous.account&&previous.account.toLowerCase()!==account.toLowerCase()?{folderId:''}:{}),account,refreshToken:result.refresh_token,googleClientId:app.clientId,googleClientSecret:app.clientSecret});
+ saveSecret('drive-'+user.id,{...previous,...(previous.account&&previous.account.toLowerCase()!==account.toLowerCase()?{folderId:''}:{}),account,oauthError:null,refreshToken:result.refresh_token,googleClientId:app.clientId,googleClientSecret:app.clientSecret});
  return {ok:true,message:'Đã kết nối Google Drive.'};
 }

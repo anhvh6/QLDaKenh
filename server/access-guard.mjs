@@ -21,7 +21,7 @@ export function guardAccessRequest(user,path,method,url,input={}){
   return deny();
  }
  if(path==='/api/state'){
-  const view=url.searchParams.get('shell')||url.searchParams.get('view');if(['dashboard','content','comments','inbox','products','reports','phacdo','settings'].includes(view))require('menu.'+view);return;
+  const view=url.searchParams.get('shell')||url.searchParams.get('view');if(['dashboard','content','comments','inbox','products','reports','phacdo','settings','automation'].includes(view))require('menu.'+view);return;
  }
  const groups=[[/^\/api\/(contents|publications|copy)(\/|$)/,'content'],[/^\/api\/campaigns(\/|$)/,'campaigns'],[/^\/api\/comments(\/|$)/,'comments'],[/^\/api\/(chat|conversations|messages)(\/|$)/,'inbox'],[/^\/api\/products(\/|$)/,'products'],[/^\/api\/(orders|order-address)(\/|$)/,'orders'],[/^\/api\/(reports|overview|system\/metrics)(\/|$)/,'reports'],[/^\/api\/plans(\/|$)/,'phacdo']];
  for(const [pattern,menu]of groups)if(pattern.test(path)){if(menu==='inbox'&&(conversation||hasAccess(user,'menu.comments')))break;require('menu.'+menu);break;}
@@ -31,26 +31,40 @@ export function guardAccessRequest(user,path,method,url,input={}){
  if(setting){require('menu.settings');require('settings.'+setting[1]);}
 }
 export async function guardPlanCustomerWrite(user,method,url,input,read){
- if(user.role==='owner'||['GET','HEAD','DELETE'].includes(method))return;
- const check=key=>assertAccess(user,'plan.'+key),requireOne=keys=>{if(!keys.some(k=>hasAccess(user,'plan.'+k)))deny();};
- const rows=Array.isArray(input)?input:[input];if(rows.length>100)deny();
- for(const patch of rows){
-  const lookup=new URL(url);lookup.searchParams.set('select','id,customer_id,email,pending_email,status,video_date,is_customized');lookup.searchParams.set('limit','1001');
-  if(method==='POST'){const key=patch.customer_id?'customer_id':patch.id?'id':null;if(!key)deny();lookup.search='?select=id,customer_id,email,pending_email,status,video_date,is_customized&'+key+'=eq.'+encodeURIComponent(patch[key])+'&limit=2';}
-  const previous=await read(lookup);if(!Array.isArray(previous)||previous.length>1000)deny();
-  if(!previous.length){if(method==='POST')check('add_student');continue;}
-  for(const old of previous){
-   const other=Object.keys(patch).filter(k=>!['id','customer_id','email','pending_email','status','updated_at'].includes(k));
-   if(other.length)check('edit_student');
-   if(patch.email!==undefined&&patch.email!==old.email){if(patch.email===old.pending_email&&patch.pending_email==='')requireOne(['approve_email','edit_email']);else check('edit_email');}
-   if(patch.pending_email!==undefined&&patch.pending_email!==old.pending_email)requireOne(['approve_email','edit_email']);
-   if(patch.status==='DELETED'&&old.status!=='DELETED')check('delete_student');
-   if(patch.status!==undefined&&patch.status!=='DELETED'&&old.status==='DELETED')check('restore_student');
-   if(['video_date','is_customized'].some(k=>patch[k]!==undefined&&patch[k]!==old[k]))check('edit_plan');
-   // A status-only normal edit still needs the ordinary learner edit capability.
-   if(patch.status!==undefined&&old.status!=='DELETED'&&patch.status!=='DELETED'&&patch.status!==old.status)check('edit_student');
-  }
+ const check=key=>assertAccess(user,'plan.'+key);
+ const requireOne=keys=>{if(!keys.some(k=>hasAccess(user,'plan.'+k)))deny();};
+ const patch=input;
+ const lookup=new URL(url);
+ const checked=['id','customer_id','email','pending_email','status','video_date','is_customized','updated_at'];
+ lookup.searchParams.set('select',checked.join(','));
+ lookup.searchParams.set('limit','2');
+ if(method==='POST'){
+  if(!patch.customer_id)deny();
+  lookup.searchParams.set('customer_id','eq.'+patch.customer_id);
  }
+ const previous=await read(lookup);
+ if(!Array.isArray(previous)||previous.length>1)deny();
+ const old=previous[0];
+ if((old?.customer_id||patch.customer_id)==='GLOBAL_AD_CAMPAIGNS')check('system_settings');
+ if(!old){
+  if(method!=='POST')throw Object.assign(Error('Hồ sơ đã thay đổi. Mở lại trước khi lưu.'),{status:409});
+  check('add_student');
+  if(patch.status==='DELETED')check('delete_student');
+  if(patch.is_customized||patch.video_date)check('edit_plan');
+  return null;
+ }
+ if(patch.id!==undefined&&old.id!==undefined&&patch.id!==old.id)deny();
+ if(Object.keys(patch).some(k=>!checked.includes(k)&&k!=='created_at'))check('edit_student');
+ if(patch.email!==undefined&&patch.email!==old.email){
+  if(patch.email===old.pending_email&&patch.pending_email==='')requireOne(['approve_email','edit_email']);
+  else check('edit_email');
+ }
+ if(patch.pending_email!==undefined&&patch.pending_email!==old.pending_email)requireOne(['approve_email','edit_email']);
+ if(patch.status==='DELETED'&&old.status!=='DELETED')check('delete_student');
+ if(patch.status!==undefined&&patch.status!=='DELETED'&&old.status==='DELETED')check('restore_student');
+ if(['video_date','is_customized'].some(k=>patch[k]!==undefined&&patch[k]!==old[k]))check('edit_plan');
+ if(patch.status!==undefined&&old.status!=='DELETED'&&patch.status!=='DELETED'&&patch.status!==old.status)check('edit_student');
+ return old;
 }
 export function scopeAccessState(state,user){
  if(user.role==='owner')return state;const copy={...state};const clear=(key,fields)=>{if(!hasAccess(user,key))for(const field of fields)if(Array.isArray(copy[field]))copy[field]=[];};

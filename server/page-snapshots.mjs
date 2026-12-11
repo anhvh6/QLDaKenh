@@ -10,9 +10,10 @@ import {contentSnapshot} from './content-snapshot.mjs';
 import {copyStateSummary} from './copy-state-summary.mjs';
 const permissions=['teams','team_members','channel_teams','settings','learner_source_facts','journeys','staff_handoffs','chat_reminders','study_plans','plan_handoffs'];
 export const contentRevision=()=>kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','customers','conversations','orders','copy_posts','copy_videos','copy_plans','copy_sources',...permissions]);
-export const pageRevision=view=>view==='settings'?kindsRevision(['connections','settings','teams','team_members','channel_teams']):view==='phacdo'?kindsRevision(['customers','conversations','connections',...permissions]):view==='products'?kindsRevision(['products','settings']):view==='reports'?kindsRevision(['publications','connections','customers','conversations','orders','payments','returns',...permissions]):kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','copy_posts','copy_videos','copy_plans','copy_sources','copy_plan_items','customers','conversations','orders','payments','returns',...permissions]);
+export const pageRevision=view=>view==='automation'?kindsRevision(['workflows','tasks','settings']):view==='settings'?kindsRevision(['connections','settings','teams','team_members','channel_teams']):view==='phacdo'?kindsRevision(['customers','conversations','connections',...permissions]):view==='products'?kindsRevision(['products','settings']):view==='reports'?kindsRevision(['publications','connections','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]):kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','copy_posts','copy_videos','copy_plans','copy_sources','copy_plan_items','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]);
 function base(user,{revision,providers,users},view){const state={user,providers,snapshotView:view,snapshotRevision:revision,pageCompact:true,settings:get('settings','general')||{name:'Mộc Workspace',timezone:'Asia/Ho_Chi_Minh'},users,mediaFavorites:[],mediaCategories:[],copyPlanCalendar:[],copyPlanSummaries:[],savedPlanSummaries:[],chatPlanSummaries:[],staffHandoffs:[],chatMentions:[],chatbotRuns:[],chatbotConversations:[],aiConnections:[],chatbots:[],chatbotRoutes:[],notificationConversationIds:[],conversationCare:[]};for(const key of [...kinds,...extraKinds])if(key!=='settings')state[key]=[];return state;}
 export function pageSnapshot(view,user,options){
+ if(view==='automation'){const state=base(user,options,view);state.workflows=all('workflows');state.tasks=all('tasks');return state;}
  if(view==='settings'){let state=base(user,options,view);state.connections=all('connections');state=scopeState(state,user);if(user.role!=='owner')state.connections=state.connections.map(({accountId,apiVersion,...c})=>c);state.oauthConfiguration=options.oauthConfiguration||{};return state;}
  if(view==='phacdo'){
   let state=base(user,options,view);state.plan_handoffs=all('plan_handoffs');
@@ -31,12 +32,12 @@ export function pageSnapshot(view,user,options){
  }
  if(view==='products'){const state=base(user,options,view);state.products=all('products');return state;}
  let state=view==='calendar'?{...contentSnapshot(user,options),snapshotView:view,pageCompact:true}:base(user,options,view);
- for(const key of ['conversations','customers','orders','payments','returns','connections','journeys','chat_reminders'])state[key]=all(key);
+ for(const key of ['conversations','customers','orders','shipments','payments','returns','connections','journeys','chat_reminders'])state[key]=all(key);
  if(view==='reports')state.publications=all('publications');
  filterDeletedChats(state);filterDisconnectedChats(state);state=scopeCareChats(scopeState(state,user),user,{includeExceptions:false});
  if(view==='calendar'){Object.assign(state,copyStateSummary(user.id,all));state.orders=[];state.payments=[];state.returns=[];return state;}
- state.orders=orderPOSFields(state.orders);state.operationalReportTotals=operationalReportTotals(state);
+ state.orders=orderPOSFields(state.orders);if(user.role==='owner')state.carrierOrders=all('carrier_orders');state.operationalReportTotals=operationalReportTotals(state);
  state.orders=state.orders.map(({id,source,status,total,paid})=>({id,source,status,total,paid}));
- for(const key of ['customers','conversations','connections','publications','payments','returns','journeys','chat_reminders','conversationCare','notificationConversationIds'])state[key]=[];
+ for(const key of ['customers','conversations','connections','publications','shipments','carrierOrders','payments','returns','journeys','chat_reminders','conversationCare','notificationConversationIds'])state[key]=[];
  return state;
 }

@@ -61,7 +61,11 @@ export function editRecord(user, kind, id, input) {
     if (data.mode === 'api' && !providers[data.provider].publish && !providers[data.provider].message && !providers[data.provider].oauth) fail('Kênh này hiện chỉ hỗ trợ đăng thủ công.');
     data.status = data.mode === 'demo' ? 'demo' : data.mode === 'assisted' ? 'assisted' : 'configured'; data.verifiedAt = null;
   }
-  if (['campaigns', 'templates', 'workflows', 'tasks'].includes(kind)) required(data.name || data.title, 'Tên', 250);
+  if(kind==='campaigns'){
+    data.name=required(data.name,'Tên chiến dịch',250);
+    if(!prev&&all('campaigns').some(c=>c.name?.trim().toLocaleLowerCase('vi')===data.name.toLocaleLowerCase('vi')))fail('Tên chiến dịch đã được dùng.',409);
+  }
+  if (['templates', 'workflows', 'tasks'].includes(kind)) required(data.name || data.title, 'Tên', 250);
   if (kind === 'templates') { data.usageInstructions = String(data.usageInstructions || '').slice(0, 5000); data.enabled = data.enabled !== false; required(data.text, 'Nội dung mẫu'); if (!Array.isArray(data.assetIds || []) || (data.assetIds || []).length > 10) fail('Tối đa 10 media cho mẫu.'); for (const id of data.assetIds || []) { const a = get('assets', id); if (!a || a.active === false || !(a.scopes || ['template']).includes('template')) fail('Media không còn dùng cho mẫu trả lời.'); if (a.connectionId) assertChannel(user, a.connectionId); } }
   if (kind === 'knowledge') { required(data.title, 'Tiêu đề', 250); required(data.body, 'Nội dung', 30000); }
   if (kind === 'workflows') {
@@ -220,8 +224,17 @@ export function runWorkflows(trigger, entity) {
 }
 export async function reply(user, id, input) {
  const conv=get('conversations',id),provider=get('connections',conv?.connectionId)?.provider;
- const send=async()=>{const msg=await replyUnlocked(user,id,input);if(!input.note&&conv?.kind!=='comment'&&!user[communicationAutomatic]){if(user.botId)finishCommunicationSend(provider,Date.now(),msg.text,(msg.attachments||[]).map(a=>a.assetId||a.url));else recordStaffSend(provider,msg.text,(msg.attachments||[]).map(a=>a.assetId||a.url),Date.now(),msg.id);}return msg;};
- return !provider||input.note||conv?.kind==='comment'||user[communicationLock]?send():withPlatformSend(provider,send);
+ if(!provider||input.note||conv?.kind==='comment')return replyUnlocked(user,id,input);
+ const send=async()=>{
+  const msg=await replyUnlocked(user,id,input);
+  if(!user[communicationAutomatic]){
+   const assetIds=(msg.attachments||[]).map(a=>a.assetId||a.url);
+   if(user.botId)finishCommunicationSend(provider,Date.now(),msg.text,assetIds);
+   else recordStaffSend(provider,msg.text,assetIds,Date.now(),msg.id);
+  }
+  return msg;
+ };
+ return user[communicationLock]?send():withPlatformSend(provider,send);
 }
 async function replyUnlocked(user, id, input) {
   permission(user, 'inbox'); const conv = get('conversations', id); if (!conv || conv.deletedAt) fail('Không tìm thấy hội thoại.', 404); assertChannel(user, conv.connectionId); let text = String(input.text || '').trim(); if (text.length > 5000) fail('Nội dung quá dài.'); const ch = get('connections', conv.connectionId); if (!ch) fail('Kênh không tồn tại.'); if (conv.groupUnavailable && !input.note) fail('Tài khoản đã rời nhóm hoặc nhóm đã giải tán.');

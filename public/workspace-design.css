@@ -2522,3 +2522,33 @@ body.thread-compact #reply-form .chat-compose-row{margin-top:4px}
 .drive-library-grid .drive-file{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:130px;width:100%;color:var(--primary);text-decoration:none;white-space:normal;text-align:center}
 .media-pagination{gap:8px;justify-content:flex-end;margin:8px 0;flex-wrap:wrap}
 .media-pagination button:disabled{opacity:.35;cursor:default}
+
+.boot-spinner{width:22px;height:22px;border:2px solid var(--line);border-top-color:var(--primary);border-radius:50%;animation:workspace-spin .8s linear infinite}
+@keyframes workspace-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.boot-spinner{animation:none}}
+.route-skeleton{display:grid;gap:16px;padding:16px 0}
+.route-skeleton>div{height:64px;border-radius:12px;background:var(--surface-sunken)}
+.route-skeleton>div:nth-of-type(1){width:min(240px,70%);height:28px}
+.route-skeleton>div:nth-of-type(3){height:160px}
+.publication-platforms{display:grid;gap:12px}
+.product-catalog-table{width:100%;min-width:0!important;table-layout:fixed}
+.product-catalog-table :is(th,td){white-space:normal;overflow-wrap:anywhere}
+.product-catalog-table :is(th,td):first-child{width:25%}
+.product-catalog-table :is(th,td):last-child{width:54px}
+@media(max-width:900px){
+ .topbar .top-search{display:flex;width:min(38vw,180px);min-width:0}
+ .topbar .top-search input{min-width:0;width:100%}
+ .topbar .top-search .keycap{display:none}
+}
+@media(max-width:760px){
+ .responsive-table table,.responsive-table tbody{display:block;min-width:0!important;width:100%}
+ .responsive-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .responsive-table tr{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;margin:8px 0}
+ .responsive-table td{display:block;padding:0!important;border:0;overflow-wrap:anywhere;white-space:normal!important}
+ .responsive-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:12px}
+ .product-catalog-table{table-layout:auto}
+}
+
+.plan-frame-slot{position:relative;min-height:320px}
+.plan-frame-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--surface-sunken);pointer-events:none}
+.plan-frame-slot.loaded .plan-frame-loading{display:none}
