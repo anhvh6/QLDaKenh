@@ -46,10 +46,12 @@ export function matchesCommentGroup(group,filter,query,tags,channels){
  if(channels!==null&&!channels.includes(group.latest.connectionId))return false;
  if(!group.conversations.some(c=>commentMatchesTags(c,tags))||!group.search.includes(query))return false;
  if(filter==='own')return group.own;
+ if(filter==='all')return true;
  if(group.own)return false;
  if(filter==='pending')return group.awaiting;
  if(filter==='unread')return group.unread&&!group.resolved;
  if(filter==='resolved')return group.resolved;
+ if(filter==='open')return !group.resolved&&!group.awaiting;
  return true;
 }
 

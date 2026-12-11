@@ -2506,6 +2506,12 @@ table .btn {
 .media-lightbox{background:#111}
 
 /* Focused touch conversations, including unfolded phones. */
+body.comments-route .main { isolation: isolate; }
+@media (761px <= width <= 900px) and (hover:hover) and (pointer:fine) {
+  body.comments-route .layout { grid-template-columns: 236px minmax(0,1fr); }
+  body.comments-route .main { grid-column: 2; }
+  body.comments-route #page .comments-workspace { grid-template-columns: minmax(0,45%) minmax(0,1fr); }
+}
 .content.inbox-page #reply-form textarea{min-height:40px;line-height:22px;padding:8px 10px;resize:none;box-sizing:border-box}
 body.thread-compact #page.content.inbox-page,body.thread-compact .main:has(>.inbox-topbar)>#page.content.inbox-page{height:var(--thread-height);padding:0;min-height:0}
 body.thread-compact .inbox-layout,body.thread-compact .comments-workspace{display:block!important;height:100%;min-height:0;margin:0;grid-template-columns:minmax(0,1fr)!important}

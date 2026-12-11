@@ -9,6 +9,10 @@ export function commentPostMedia(post={}){
  const attachments=post.attachments?.data||post.children?.data;
  if(attachments?.length)attachments.forEach(walk);else if(post.media_url||post.source||post.thumbnail_url)walk(post);
  if(!items.length&&post.full_picture)add('image',post.full_picture);
+ if(items.length===1&&items[0].type==='image'){
+  const cover=safe(post.full_picture);
+  if(cover&&cover!==items[0].url)items[0].fallbackURL=cover;
+ }
  if(!items.length){const url=safe(post.permalink||post.permalink_url||post.url);if(url){const u=new URL(url),id=u.hostname==='youtu.be'?u.pathname.slice(1):['www.youtube.com','youtube.com'].includes(u.hostname)?u.searchParams.get('v'):'';if(/^[\w-]{11}$/.test(id||''))add('embed','https://www.youtube-nocookie.com/embed/'+id);}}
  return items;
 }

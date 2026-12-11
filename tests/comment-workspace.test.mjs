@@ -42,7 +42,9 @@ test('comment triage groups duplicate IDs, keeps separate channels and searches 
  assert.equal(groups.length,5);
  assert.equal(view('pending','huyen muop').length,2);
  assert.equal(view('pending','dung quen',['fb']).length,1);
- assert.equal(view('all').length,4);
+ assert.equal(view('all').length,5);
+ assert.equal(view('all').length,['pending','own','resolved','open'].reduce((sum,tab)=>sum+view(tab).length,0));
+ assert.deepEqual(view('open').map(g=>g.latest.id),['fallback']);
  assert.equal(view('unread').length,2);
  assert.equal(view('own')[0].name,'Page');
  assert.equal(view('resolved').length,1);
@@ -66,18 +68,22 @@ test('public reply drafts allow an attachment-only send and block blank or in-pr
 });
 
 test('post media prefers an actual photo, and a broken thumbnail shows the original link',()=>{
- const post={url:'https://www.facebook.com/post',attachments:{data:[{type:'photo',source:'https://www.facebook.com/media',media:{image:{src:'https://cdn.test/photo.jpg'}}}]}};
+ const post={url:'https://www.facebook.com/post',full_picture:'https://cdn.test/cover.jpg',attachments:{data:[{type:'photo',source:'https://www.facebook.com/media',media:{image:{src:'https://cdn.test/photo.jpg'}}}]}};
  assert.equal(commentPostMedia(post)[0].url,'https://cdn.test/photo.jpg');
  const html=commentPostMediaHTML(post);
  assert.match(html,/comment-media-fallback" hidden/);
  assert.match(html,/href="https:\/\/www.facebook.com\/post"/);
+ assert.match(html,/data-comment-image-fallback="https:\/\/cdn.test\/cover.jpg"/);
  const listeners=new Map();
  const previous=globalThis.document;
  globalThis.document={addEventListener:(type,listener)=>listeners.set(type,listener)};
  try{
   initCommentVideo();
   const fallback={hidden:true};
-  const image={tagName:'IMG',hidden:false,closest:selector=>selector==='.comment-post-media-item'?{dataset:{},querySelector:()=>fallback}:null};
+  const image={tagName:'IMG',hidden:false,dataset:{commentImageFallback:post.full_picture},closest:selector=>selector==='.comment-post-media-item'?{dataset:{},querySelector:()=>fallback}:null};
+  listeners.get('error')({target:image});
+  assert.equal(image.src,post.full_picture);
+  assert.equal(fallback.hidden,true);
   listeners.get('error')({target:image});
   assert.equal(image.hidden,true);
   assert.equal(fallback.hidden,false);

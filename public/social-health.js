@@ -41,6 +41,7 @@ function tiktokPostingNotice(c){
 }
 
 export function channelSyncHTML(c){
+ if(c.provider==='tiktok')return '<p class="help-text">Lần đồng bộ gần nhất · Chưa có. Kết nối TikTok hiện đọc hồ sơ khi kiểm tra kết nối. Hệ thống chưa có chức năng đồng bộ video hoặc bình luận TikTok.</p>';
  if(c.mode!=='api'||c.status!=='connected')return '';
  const sync=c.syncStatus||c.zaloSync;
  if(!sync)return socialOperations[c.provider]?.comments?'<p class="help-text">Chưa có lần đồng bộ bình luận.</p>':'';

@@ -47,7 +47,7 @@ try{
  channel('x','x','QA X',{status:'configured',expectedAccount:'@qa_x'});
  channel('zalo','zalo_personal','QA Zalo',{listenerState:'stopped'});
  channel('disconnected','youtube','QA disconnected',{status:'disconnected'});
- channel('tiktok','tiktok','TikTok',{remoteName:'QA TikTok',handle:'@qa-tiktok',accountId:'opaque-fixture-id',connectionCheck:check('ok')});
+ channel('tiktok','tiktok','TikTok',{remoteName:'QA TikTok',profileUrl:'https://www.tiktok.com/@qa.tiktok',accountId:'opaque-fixture-id'});
  `],{env,stdio:'pipe'});
  const errors=[];
  let lastPage;
@@ -77,7 +77,10 @@ try{
   assert.equal(await pending('reddit').getByRole('button',{name:'Xem cấu hình OAuth'}).count(),1);
   assert.equal(await card('zalo').getByRole('button',{name:'Quét lại mã QR'}).count(),1);
   assert.equal(await card('disconnected').getByRole('button',{name:'Xóa kết nối'}).count(),1);
-  assert.match(await card('tiktok').innerText(),/QA TikTok.*@qa-tiktok.*TikTok Sandbox/s);
+  assert.match(await card('tiktok').innerText(),/QA TikTok.*@qa\.tiktok.*TikTok Sandbox/s);
+  assert.match(await card('tiktok').innerText(),/Lần đồng bộ gần nhất · Chưa có.*chưa có chức năng đồng bộ/s);
+  assert.equal(await card('tiktok').locator('[data-action=sync-channel]').count(),0);
+  assert.match(await card('network').getByRole('button',{name:'Đồng bộ ngay'}).getAttribute('title'),/Chỉ đọc dữ liệu/);
   assert.doesNotMatch(await card('tiktok').innerText(),/opaque-fixture-id/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
   await page.screenshot({path:join(output,name+'.png')});

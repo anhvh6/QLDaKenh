@@ -369,7 +369,13 @@ function commentPostGroups() {
   return [...groups.values()].map(g => ({ ...g, conversations: g.conversations.sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0)) })).sort((a, b) => Date.parse(b.lastAt || 0) - Date.parse(a.lastAt || 0));
 }
 const commentDefaultFilter='pending';
-const commentTabs=[['pending','Chưa trả lời'],['unread','Chưa đọc'],['all','Tất cả'],['resolved','Đã xử lý'],['own','Của kênh']];
+const commentTabs=[['pending','Chưa trả lời'],['unread','Chưa đọc'],['all','Tất cả'],['resolved','Đã xử lý'],['own','Của kênh'],['open','Còn mở']];
+function commentChannelLabel(channel){
+ const platform=S.providers?.[channel?.provider]?.label||channel?.provider;
+ const name=connectionName(channel);
+ return [platform,name!==platform?name:''].filter(Boolean).join(' · ');
+}
+const commentSendIcons=()=>`<span class="comment-send-ready">${icon('send',15)}</span><span class="comment-send-locked">${icon('lock',15)}</span>`;
 let commentListLimit=150,commentListPosition=0;
 const commentActionPending=new Set();
 let commentSyncPending=false;
@@ -408,20 +414,21 @@ function commentMessageHTML(message,conversation,channel,customer){
 function commentsPage(){
  const groups=commentGroups(S.conversations,S.customers,S.connections);
  const keyword=normalizeCommentSearch(query);
- const people=groups.filter(group=>matchesCommentGroup(group,filter,keyword,commentTags,commentChannels));
+ const matching=groups.filter(group=>matchesCommentGroup(group,'all',keyword,commentTags,commentChannels));
+ const byTab=new Map(commentTabs.map(([tab])=>[tab,matching.filter(group=>matchesCommentGroup(group,tab,'',[],null))]));
+ const people=byTab.get(filter)||matching;
  const selected=groups.find(group=>group.conversations.some(c=>c.id===selectedConversation));
  const conv=selected?.conversations.find(c=>c.id===selectedConversation);
  if(!conv)selectedConversation=null;
  const ch=selected?.channel,customer=selected?.person,author=selected?.name;
  const visiblePeople=people.slice(0,commentListLimit);
  const cards=visiblePeople.map((group,index)=>{
-  const latest=group.latest,platform=S.providers?.[group.channel.provider]?.label||group.channel.provider;
-  const channelName=connectionName(group.channel);
+  const latest=group.latest,channelLabel=commentChannelLabel(group.channel);
   return `<button class="comment-person-card ${selected?.key===group.key?'active':''}" data-action="open-conversation" data-id="${e(latest.id)}" data-comment-group="${e(group.key)}">
    ${commentAvatar({...group.person,name:group.name},['sage','peach','lilac'][index%3])}
    <div class="grow"><div class="comment-person-name"><strong>${e(group.name)}</strong><time>${e(commentCardTime(group.lastAt))}</time></div>
    <p>${e(latest.lastMessage||'Bình luận có tệp đính kèm')}</p>
-   <small title="${e([platform,channelName].filter(Boolean).join(' · '))}">${e([platform,channelName&&channelName!==platform?channelName:''].filter(Boolean).join(' · '))}</small>
+   <small title="${e(channelLabel)}">${e(channelLabel)}</small>
    <div class="comment-card-tags">${(latest.tags||[]).map(name=>`<span class="chat-list-tag" style="${chatTagStyle(S.tags.find(t=>t.name===name)?.color)}">${e(name)}</span>`).join('')}</div></div>
    ${group.unread?'<b aria-label="Chưa đọc">1</b>':''}
   </button>`;
@@ -445,14 +452,14 @@ function commentsPage(){
     <button type="button" class="btn small" data-action="reply-templates" data-id="${e(conv.id)}">${icon('note',16)}Mẫu</button>
     ${!selected.own?`<button type="button" class="btn small soft" data-action="ai-reply" data-id="${e(conv.id)}" ${commentBusy('ai-reply',conv.id)?'disabled':''}>${icon('spark',15)}${commentBusy('ai-reply',conv.id)?'Đang gợi ý…':'Gợi ý AI'}</button>`:''}
    </div>
-   <button class="btn primary" type="submit" ${commentDraftReady(commentDrafts.get(conv.id),commentDraftMedia.get(conv.id)||[],sending)?'':'disabled'}>${sending?'Đang gửi…':'Gửi'} ${icon('send',15)}</button></div>
+   <button class="btn primary" type="submit" aria-busy="${!!sending}" ${commentDraftReady(commentDrafts.get(conv.id),commentDraftMedia.get(conv.id)||[],sending)?'':'disabled'}>${sending?'Đang gửi…':'Gửi'} ${commentSendIcons()}</button></div>
   </form>`:'';
  const profileURL=commentProfileURL(conv,ch),privateChat=commentPrivateChat(conv,ch,S.conversations);
  const chatHead=conv?`<div class="comment-chat-head">
   <button class="btn small mobile-only" data-action="back-comments" aria-label="Quay lại danh sách bình luận">${icon('left',16)}Quay lại</button>
   ${commentAvatar({...customer,name:author},'sage')}
   <div class="grow"><div class="comment-name-line">${profileURL?`<a class="comment-author-link" href="${e(profileURL)}" target="_blank" rel="noopener noreferrer" title="Mở trang cá nhân"><strong>${e(author)}</strong></a>`:`<strong>${e(author)}</strong>`}</div>
-  <small>${e(connectionName(ch))}</small></div>
+  <small>${e(commentChannelLabel(ch))}</small></div>
   <div class="comment-head-actions">
    ${!selected.own&&(privateChat||['facebook','instagram'].includes(ch?.provider))?`<button class="btn small" data-action="comment-private-chat" data-id="${e(conv.id)}">${icon('chat',16)}Nhắn riêng</button>`:''}
    ${!selected.own?`<button class="btn small" data-action="resolve-comment" data-id="${e(conv.id)}" ${commentBusy('resolve-comment',conv.id)?'disabled':''}>${conv.status==='resolved'?'Mở lại':'Hoàn tất'}</button>`:''}
@@ -460,16 +467,15 @@ function commentsPage(){
  </div>`:'';
 
  const available=availableCommentChannels(S.connections);
- const total=groups.length,unread=groups.filter(g=>g.unread&&!g.resolved).length,awaiting=groups.filter(g=>g.awaiting).length;
  const hasFilter=keyword||commentTags.length||commentChannels!==null||filter!=='all';
- const emptyTitles={pending:'Không có bình luận chưa trả lời',unread:'Không có bình luận chưa đọc',resolved:'Chưa có bình luận đã xử lý',own:'Chưa có bình luận của kênh'};
+ const emptyTitles={pending:'Không có bình luận chưa trả lời',unread:'Không có bình luận chưa đọc',resolved:'Chưa có bình luận đã xử lý',own:'Chưa có bình luận của kênh',open:'Không có bình luận còn mở'};
  const emptyList=keyword?empty('Không tìm thấy bình luận',`Không có tên hoặc bình luận mới nhất khớp với “${e(query.trim())}”.`)
   :empty(commentTags.length||commentChannels!==null?'Không có bình luận khớp bộ lọc':emptyTitles[filter]||'Chưa có bình luận',
    hasFilter?'':'Bình luận sẽ xuất hiện sau khi đồng bộ.');
  return title('Bình luận','Theo dõi và trả lời bình luận công khai.')+`<div class="comments-workspace ${conv?'has-post has-selection':''}">
   <aside class="comment-post-list">
    <div class="toolbar comment-toolbar">
-    <div class="comment-filter-row">${tabs(commentTabs)}</div>
+    <div class="comment-filter-row">${tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${byTab.get(tab).length}</span>`]))}</div>
     <div class="comment-list-controls">
      ${commentChannelPicker(available,commentChannels,$('#comment-channel-picker')?.open||false,commentSyncRows)}
      ${commentTagFilterHTML()}
@@ -478,10 +484,10 @@ function commentsPage(){
     <div class="comment-channel-selection" title="${e(commentChannelSelectionLabel(available,commentChannels))}">${e(commentChannelSelectionLabel(available,commentChannels))}</div>
     <p class="comment-sync-warning" hidden></p>
     ${search('Tìm tên hoặc bình luận mới nhất…',query?`<button type="button" class="text-btn comment-clear-search" data-action="clear-comment-search" aria-label="Xóa tìm kiếm">${icon('close',16)}</button>`:'')}
-    <div class="comment-total">${total} bình luận · ${unread} chưa đọc · ${awaiting} chưa trả lời</div>
+    <div class="comment-total">Còn mở gồm mục đã trả lời hoặc chưa rõ trạng thái trả lời. Chưa đọc có thể trùng các tab khác.</div>
    </div>
    ${cards||`<div class="comment-empty">${emptyList}${hasFilter?'<button class="btn small" data-action="clear-comment-filters">Xóa bộ lọc</button>':''}</div>`}
-   <div class="comment-list-footer"><span>Đang hiển thị ${visiblePeople.length}/${total}</span>
+   <div class="comment-list-footer"><span>Hiển thị ${visiblePeople.length}/${people.length} bình luận trong tab</span>
    ${people.length>commentListLimit?'<button class="btn small" data-action="more-comments">Xem thêm bình luận</button>':''}</div>
   </aside>
   <section class="comment-work-area">
@@ -539,7 +545,7 @@ function settingsPage() {
       const capabilityCheck=connectionCheckButton(c,'check-social-health');
       const canDiagnose=c.mode==='api'&&!connectionInProgress(c)&&(connected||c.provider==='zalo_personal'&&c.status==='error');
       const sync=connected&&c.mode==='api'&&socialCan(c.provider,'comments')?connectionCheckButton(c,'sync-channel'):'';
-      const syncButton=activeZalo?btn('Đồng bộ ngay','sync-zalo','refresh','small',c.id):sync;
+      const syncButton=activeZalo?zaloReadSyncButton(c.id):sync;
       const oAuthError=connectionErrorMessage(c.provider,c.oauthError);
       return `<article class="connection-card channel-card" tabindex="0" data-action="channel-details" data-id="${e(c.id)}" aria-label="Quản lý kênh ${e(label)}">
         <header class="channel-card-header">
@@ -578,7 +584,7 @@ function settingsPage() {
                 ${c.mode==='api'&&c.status!=='disconnected'&&(c.provider!=='zalo_personal'||connected)?check:''}
                 ${canDiagnose?capabilityCheck:''}
                 ${sync}
-                ${c.provider==='zalo_personal'&&['connected','error'].includes(c.status)&&!connectionInProgress(c)?btn('Đồng bộ ngay','sync-zalo','refresh','small',c.id)+btn('Tải thêm lịch sử','sync-zalo-older','','small',c.id):''}
+                ${c.provider==='zalo_personal'&&['connected','error'].includes(c.status)&&!connectionInProgress(c)?zaloReadSyncButton(c.id)+btn('Tải thêm lịch sử','sync-zalo-older','','small',c.id):''}
                 ${btn('Sửa','edit-connection','edit','small text',c.id)}
                 ${c.status==='disconnected'?cleanup:btn('Ngắt kết nối','disconnect-connection','close','small danger',c.id)}
               </div>`:''}
@@ -632,12 +638,14 @@ function modal(name, body, footer = '', wide = false) { $('#modal-root').innerHT
 const connectionChecks=new Map(),connectionAttemptErrors=new Map();
 const connectionPlatform=c=>S.providers[c.provider]?.label||c.provider;
 const connectionCheckLabels={'test-connection':'Kiểm tra kết nối','check-social-health':'Kiểm tra API từng chức năng','sync-channel':'Đồng bộ ngay'};
+const readOnlySyncDescription='Chỉ đọc dữ liệu từ kênh về hệ thống.';
+const zaloReadSyncButton=id=>`<button type="button" class="btn small" data-action="sync-zalo" data-id="${e(id)}" title="${readOnlySyncDescription}">${icon('refresh',16)} Đồng bộ ngay</button>`;
 const connectionActionEndpoint={'test-connection':'test','check-social-health':'health','sync-channel':'sync'};
 const channelCard=id=>document.querySelector(`.channel-card[data-id="${CSS.escape(id)}"]`);
 
 function connectionCheckButton(c,action){
   const current=connectionChecks.get(c.id),running=current===action;
-  return `<button type="button" class="btn small" data-action="${action}" data-id="${e(c.id)}" ${current?'disabled':''} aria-busy="${running}">${running?(action==='sync-channel'?'Đang đồng bộ…':'Đang kiểm tra…'):connectionCheckLabels[action]}</button>`;
+  return `<button type="button" class="btn small" data-action="${action}" data-id="${e(c.id)}" ${action==='sync-channel'?`title="${readOnlySyncDescription}"`:''} ${current?'disabled':''} aria-busy="${running}">${running?(action==='sync-channel'?'Đang đồng bộ…':'Đang kiểm tra…'):connectionCheckLabels[action]}</button>`;
 }
 
 function paintConnectionCheckButtons(id){
@@ -1354,7 +1362,12 @@ async function runCommentAction(action,id,run){
 function updateCommentSend(form=$('#reply-form')){
  if(route!=='comments'||!form)return;
  const button=form.querySelector('[type=submit]');
- if(button)button.disabled=!commentDraftReady(form.elements.text.value,commentDraftMedia.get(form.dataset.id)||[],commentSending.has(form.dataset.id));
+ if(button){
+  const sending=commentSending.has(form.dataset.id);
+  button.disabled=!commentDraftReady(form.elements.text.value,commentDraftMedia.get(form.dataset.id)||[],sending);
+  button.setAttribute('aria-busy',sending);
+  button.title=button.disabled&&!sending?'Nhập nội dung hoặc đính kèm media để gửi':'';
+ }
 }
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.comment-tag-filter'))commentTagsOpen=event.target.open;},true);
 document.addEventListener('click',event=>{const d=$('.comment-tag-filter[open]');if(d&&!d.contains(event.target)){d.open=false;commentTagsOpen=false;}});
@@ -1364,7 +1377,7 @@ function paintCommentSend(){
  const template=document.createElement('template');template.innerHTML=commentsPage();
  const feed=$('.comment-feed-scroll'),next=template.content.querySelector('.comment-feed-scroll');
  if(feed&&next){const bottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<60;paintCommentApp(feed,next.innerHTML,true);if(bottom)feed.scrollTop=feed.scrollHeight;}
- const button=form.querySelector('[type=submit]'),sending=commentSending.has(form.dataset.id);updateCommentSend(form);button.innerHTML=(sending?'Đang gửi…':'Gửi')+' '+icon('send',15);enhanceThreadLayout();
+ const button=form.querySelector('[type=submit]'),sending=commentSending.has(form.dataset.id);updateCommentSend(form);button.innerHTML=(sending?'Đang gửi…':'Gửi')+' '+commentSendIcons();enhanceThreadLayout();
 }
 async function sendCommentDraft(form,data){
  const c=find('conversations',form.dataset.id);if(!c||commentSending.has(c.id))return;
