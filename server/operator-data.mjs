@@ -152,8 +152,10 @@ export async function readResource(resource, query, id, user, scopes) {
     const metrics = {};
     if (channelScope) metrics.channels = {total: channels.length, connected: channels.filter(row => row.status === 'connected').length};
     if (scopes.has('inbox:read')) metrics.unreadChats = conversations.filter(row => row.kind !== 'comment' && row.unread).length;
-    if (scopes.has('comments:read')) metrics.pendingComments = commentThreads()
-      .filter(row => row.kind === 'comment' && !row.remoteDeleted && !row.ownComment && row.status !== 'resolved' && row.lastCommentDirection === 'incoming').length;
+    if (scopes.has('comments:read')) {
+      const groups = commentGroups(commentThreads(), rows('customers'), rows('connections').filter(active));
+      metrics.pendingComments = groups.filter(group => matchesCommentGroup(group, 'pending', '', [], null)).length;
+    }
     if (scopes.has('orders:read')) metrics.draftOrders = rows('orders').filter(row => active(row) && row.status === 'draft').length;
     if (scopes.has('content:read')) metrics.scheduledPosts = rows('publications').filter(row => row.status === 'scheduled').length;
     return {workspace: pick(settings, 'name timezone'), metrics, version: 'v1', time: new Date().toISOString()};

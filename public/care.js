@@ -1,4 +1,4 @@
-import {studentOverview} from './student-overview.js';
+import {prepareStudentOverview,studentOverview} from './student-overview.js';
 import {learnerStages} from './learner-progress.js';
 import {sortedTags} from './conversation-tags.js';
 import {initLearnerProfile,showLearnerProfile} from './learner-profile-ui.js';
@@ -15,10 +15,49 @@ const journey=id=>H.state.journeys.find(j=>j.customerId===id);
 const days=j=>j?.endDate?Math.ceil((Date.parse(j.endDate+'T23:59:59+07:00')-Date.now())/86400000):null;
 const heading=(t,d,a='')=>`<div class="page-head"><div><h1>${t}</h1><p>${d}</p></div><div class="row wrap">${a}</div></div>`;
 function profile(c){const j=journey(c.id),r=studentOverview(H.state,c);return `<div class="care-profile"><div class="care-avatar">${esc(c.name?.slice(0,1))}</div><h3>${esc(c.name)}</h3><p>${esc(c.phone||'Chưa có SĐT')}</p><span class="badge">${esc(r.stageName)}</span><dl><dt>Mã taophacdo</dt><dd>${esc(c.customer_id||'Chưa liên kết')}</dd><dt>Email</dt><dd>${esc(c.email||'—')}</dd><dt>Người phụ trách</dt><dd>${esc(H.state.users.find(u=>u.id===j?.assignee)?.name||'Chưa phân công')}</dd><dt>Thời hạn học</dt><dd>${esc(r.startDate||'—')} → ${esc(r.endDate||'—')}${r.days!==null?'<br>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn'):''}</dd></dl><div class="row wrap">${button('Hành trình','journey',c.id)}<button type="button" class="btn" data-plan="customer" data-id="${esc(c.id)}">Tạo phác đồ</button>${button('Phác đồ đã nhập','plan',c.id)}${button('Hồ sơ 360°','profile',c.id)}</div></div>`;}
+let studentPage=0,studentStage='all',studentSearch='',studentCache,overviewPending;
+const studentPageSize=50;
+function studentRows(){
+ const state=H.state;
+ const time=Date.now();
+ if(studentCache?.state!==state||time-studentCache.updatedAt>=60000){
+  const index=prepareStudentOverview(state);
+  const rows=state.customers.filter(c=>!c.mergedInto&&!c.deletedAt&&!c.purgePending).map(c=>({customer:c,...studentOverview(state,c,time,index)}));
+  studentCache={state,rows,updatedAt:time};
+ }
+ return studentCache.rows;
+}
+function studentResults(rows){
+ const query=studentSearch.trim().toLocaleLowerCase('vi');
+ const filtered=rows.filter(({customer:c,stage})=>(studentStage==='all'||stage===studentStage)&&[c.name,c.phone,c.customer_id].join(' ').toLocaleLowerCase('vi').includes(query));
+ studentPage=Math.max(0,Math.min(studentPage,Math.ceil(filtered.length/studentPageSize)-1));
+ const start=studentPage*studentPageSize;
+ const entries=filtered.slice(start,start+studentPageSize);
+ return `<div class="panel table-wrap"><table><thead><tr><th>KHÁCH HÀNG / HỌC VIÊN</th><th>TIẾN TRÌNH</th><th>KHÓA HỌC / PHÁC ĐỒ</th><th>THỜI HẠN</th><th>LỊCH SỬ CHAT</th><th></th></tr></thead><tbody>${entries.map(r=>{const c=r.customer;return `<tr><td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.phone||'')} · ${esc(c.customer_id||'Local')}</div></td><td><span class="badge">${esc(r.stageName)}</span></td><td>${r.courseNames.map(esc).join('<br>')||(r.hasPlan?'Có phác đồ học tập':'—')}</td><td>${r.endDate?esc(r.endDate)+(r.days!==null?'<br><small>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn')+'</small>':''):'Chưa có thời hạn học'}</td><td>${r.hasHistory?'Có tin nhắn được lưu':'Chưa có tin nhắn được lưu'}</td><td>${button('Hồ sơ 360°','profile',c.id,'small')}</td></tr>`; }).join('')||'<tr><td colspan="6">Không tìm thấy hồ sơ phù hợp.</td></tr>'}</tbody></table></div>
+ <nav class="row wrap" aria-label="Phân trang học viên">${studentPage>0?button('Trang trước','student-page','-1'):''}
+ <span>${entries.length?start+1+'–'+(start+entries.length):'0'} / ${filtered.length} hồ sơ</span>
+ ${start+entries.length<filtered.length?button('Trang sau','student-page','1'):''}</nav>`;
+}
+function paintStudentResults(){
+ const target=document.getElementById('journey-student-results');
+ if(target)target.innerHTML=studentResults(studentRows());
+ document.querySelectorAll('[data-care=stage-filter]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.id===studentStage)));
+}
+async function journeyLearnerSource(){
+ const target=document.getElementById('journey-learner-source');
+ if(!target||!['owner','manager'].includes(H.state.user.role))return;
+ overviewPending??=H.api('/overview/learners',{signal:AbortSignal.timeout(12000)}).finally(()=>overviewPending=null);
+ try{const summary=await overviewPending;target.textContent=`Nguồn QL Phác đồ · ${summary.learnerCount??summary.sourceRows} học viên · Cập nhật ${new Date(summary.updatedAt).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}${summary.refreshFailed||summary.stale?' · Bản cập nhật thành công gần nhất':''}`;}
+ catch(error){target.innerHTML=`<p class="notice">${esc(error.message)}</p>${button('Thử lại','retry-learner-source')}`;}
+}
 export function carePage(route){if(!H?.state)return '';const S=H.state;
  if(route==='students'){
- const rows=S.customers.filter(c=>!c.mergedInto).map(c=>({customer:c,...studentOverview(S,c)}));
- return heading('Khách hàng & học viên','Người mới, Hẹn tư vấn, Đã tư vấn thuộc luồng có lịch sử chat. Từ Đã đặt cọc trở đi, học viên có thể được tạo trực tiếp mà không cần chat.',`<button class="btn primary" data-action="new-customer">+ Thêm khách hàng</button>`)+`<div class="journey-overview">${Object.entries(learnerStages).map(([k,v])=>`<button class="journey-step" data-care="stage-filter" data-id="${k}"><strong>${rows.filter(r=>r.stage===k).length}</strong><span>${esc(v.name)}</span></button>`).join('')}</div><div class="care-toolbar"><input id="care-student-search" class="input" placeholder="Tìm tên, SĐT, mã khách hàng…" aria-label="Tìm học viên">${button('Tất cả','stage-filter','all')}</div><div class="panel table-wrap"><table><thead><tr><th>KHÁCH HÀNG / HỌC VIÊN</th><th>TIẾN TRÌNH</th><th>KHÓA HỌC / PHÁC ĐỒ</th><th>THỜI HẠN</th><th>LỊCH SỬ CHAT</th><th></th></tr></thead><tbody>${rows.map(r=>{const c=r.customer;return `<tr data-student="${esc((c.name+' '+c.phone+' '+c.customer_id).toLowerCase())}" data-stage="${r.stage}"><td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.phone||'')} · ${esc(c.customer_id||'Local')}</div></td><td><span class="badge">${esc(r.stageName)}</span></td><td>${r.courseNames.map(esc).join('<br>')||(r.hasPlan?'Có phác đồ học tập':'—')}</td><td>${r.endDate?esc(r.endDate)+(r.days!==null?'<br><small>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn')+'</small>':''):'Chưa có thời hạn học'}</td><td>${r.hasHistory?'Có tin nhắn được lưu':'Chưa có tin nhắn được lưu'}</td><td>${button('Hồ sơ 360°','profile',c.id,'small')}</td></tr>`;}).join('')}</tbody></table></div>`;
+ const rows=studentRows();
+ return heading('Hành trình học viên','Tiến trình và lịch sử chat theo hồ sơ đang được phép xem.',`<button class="btn primary" data-action="new-customer">+ Thêm khách hàng</button>`)+
+  '<div id="journey-learner-source" aria-live="polite"></div>'+
+  `<div class="journey-overview">${Object.entries(learnerStages).map(([k,v])=>`<button class="journey-step" data-care="stage-filter" data-id="${k}" aria-pressed="${studentStage===k}"><strong>${rows.filter(r=>r.stage===k).length}</strong><span>${esc(v.name)}</span></button>`).join('')}</div>
+  <div class="care-toolbar"><input id="care-student-search" class="input" value="${esc(studentSearch)}" placeholder="Tìm tên, SĐT, mã khách hàng…" aria-label="Tìm học viên">${button('Tất cả','stage-filter','all')}</div>
+  <div id="journey-student-results">${studentResults(rows)}</div>`;
  }
 
  if(route==='integration')return integrationPage(S);
@@ -29,7 +68,7 @@ function integrationPage(S){if(S.user.role!=='owner')return heading('Tích hợp
 function orderPanel(conv,c){if(cartConv!==conv.id){cartConv=conv.id;cart=[];}return `<form data-care-form="inline-order" data-id="${esc(conv.id)}"><div class="form-error"></div><h3>Tạo đơn tại hội thoại</h3><p class="help-text">${esc(c.name)} · ${esc(c.phone||'Chưa có SĐT')}</p><input id="care-product-search" class="input" placeholder="Tìm tên hoặc mã sản phẩm…" aria-label="Tìm sản phẩm"><select id="care-product" class="input"><option value="">Chọn sản phẩm / khóa học</option>${H.state.products.filter(p=>p.active!==false).map(p=>`<option value="${esc(p.id)}">${esc(p.name)} · ${money(p.price)}${p.productType==='physical'||!p.productType?' · còn '+(p.stock-p.reserved):' · '+(p.productType==='course'?'Khóa học':'Dịch vụ')}</option>`).join('')}</select><div id="care-cart">${cartHTML()}</div>${field('SĐT người nhận','phone',c.phone,'tel','required')}${field('Địa chỉ (hàng vật lý)','address',c.address)}${field('Giảm giá (₫)','discount',0,'number','min="0"')}${field('Phí ship (₫)','shippingFee',0,'number','min="0"')}<label class="check-label"><input name="sendSummary" type="checkbox">Gửi tóm tắt đơn cho khách sau khi lưu</label><p class="help-text">Lưu đơn nháp → kiểm tra → xác nhận để giữ hàng. Tiền chỉ ghi nhận khi được quản lý đối soát.</p><button class="btn primary full" type="submit">Tạo đơn nháp</button></form>`;}
 function cartHTML(){return cart.map(i=>{const p=H.state.products.find(p=>p.id===i.productId);return `<div class="care-cart-row"><span>${esc(p.name)}<small>${money(p.price*i.quantity)}</small></span><input type="number" min="1" max="10000" data-cart="${esc(p.id)}" value="${i.quantity}" aria-label="Số lượng ${esc(p.name)}">${button('×','remove-cart',p.id,'small')}</div>`;}).join('')+`<p class="row between"><strong>Tiền hàng</strong><strong>${money(cart.reduce((n,i)=>n+(H.state.products.find(p=>p.id===i.productId)?.price||0)*i.quantity,0))}</strong></p>`;}
 export const realtimeConnected=()=>stream?.readyState===EventSource.OPEN;
-export function enhanceCare(){if(!H?.state)return;const S=H.state;const reply=document.querySelector('#reply-form');if(reply){const conv=S.conversations.find(c=>c.id===reply.dataset.id),c=conv&&customer(conv.customerId);if(c){const side=document.querySelector('.chat-side');if(side){side.innerHTML=`<div class="care-side-tabs">${button('←','toggle-panel','','care-panel-toggle')}${button('Thông tin khách','side-profile','',sideTab==='profile'?'active':'')}${button('Tạo đơn','side-order','',sideTab==='order'?'active':'')}</div><div class="side-section">${sideTab==='order'?orderPanel(conv,c):profile(c)+`<hr class="divider"><h4>Đơn hàng</h4>${S.orders.filter(o=>o.customerId===c.id).map(o=>`<p><button class="text-btn" data-action="order-detail" data-id="${esc(o.id)}">${esc(o.code)} · ${money(o.total)}</button></p>`).join('')||''}`}</div>`;
+export function enhanceCare(){void journeyLearnerSource();if(!H?.state)return;const S=H.state;const reply=document.querySelector('#reply-form');if(reply){const conv=S.conversations.find(c=>c.id===reply.dataset.id),c=conv&&customer(conv.customerId);if(c){const side=document.querySelector('.chat-side');if(side){side.innerHTML=`<div class="care-side-tabs">${button('←','toggle-panel','','care-panel-toggle')}${button('Thông tin khách','side-profile','',sideTab==='profile'?'active':'')}${button('Tạo đơn','side-order','',sideTab==='order'?'active':'')}</div><div class="side-section">${sideTab==='order'?orderPanel(conv,c):profile(c)+`<hr class="divider"><h4>Đơn hàng</h4>${S.orders.filter(o=>o.customerId===c.id).map(o=>`<p><button class="text-btn" data-action="order-detail" data-id="${esc(o.id)}">${esc(o.code)} · ${money(o.total)}</button></p>`).join('')||''}`}</div>`;
  const runs=S.template_runs.filter(r=>r.conversationId===conv.id&&r.status!=='done');if(runs.length)side.insertAdjacentHTML('beforeend','<div class="side-section"><h4>Chuỗi trả lời</h4>'+runs.map(r=>'<p class="small">Đã gửi '+r.nextIndex+'/'+r.blocks.length+' khối · '+esc(r.status)+'<br>'+esc(r.error||'')+'</p>'+(r.status==='failed'?button('Tiếp tục từ khối lỗi','retry-sequence',r.id,'small'):'<p class="help-text">Cần đối soát trên nền tảng trước khi gửi thêm.</p>')).join('')+'</div>');}
  const head=document.querySelector('.chat-head');head?.insertAdjacentHTML('beforeend',button('Hồ sơ / Đơn','profile',c.id,'small care-profile-open'));
  const quickTags=sortedTags(S.tags).filter(t=>t.active!==false);if(quickTags.length&&conv.kind!=='comment')reply.insertAdjacentHTML('beforeend',`<div class="quick-tag-bar"><div>${quickTags.map(t=>`<button type="button" data-care="toggle-tag" data-id="${esc(t.name)}" aria-pressed="${(conv.tags||[]).includes(t.name)}" class="quick-tag ${(conv.tags||[]).includes(t.name)?'selected':''}" style="--tag-color:${/^#[0-9a-f]{6}$/i.test(t.color)?t.color:'#dcebdc'}">${esc(t.name)}</button>`).join('')}</div></div>`);
@@ -48,7 +87,9 @@ export function initCare(host){H=host;initLearnerProfile(host);setInterval(updat
  if(action==='profile'){showProfile(customer(id));return;}
  if(action==='journey'){H.modal('Hành trình học viên',journeyForm(customer(id)));return;}
  if(action==='plan'){const p=await H.api('/care/customers/'+id+'/plan');H.modal('Phác đồ & điểm danh',`<p class="notice">Mã ${esc(p.customer_id)} · ${p.mode==='custom'?'Phác đồ tùy chỉnh':'Phác đồ dùng mẫu'} · ${p.attendance.length} ngày điểm danh</p><p class="help-text">Bản xem đọc từ dữ liệu nhập. Video có bảo vệ tiếp tục sử dụng cơ chế đăng nhập và Edge Function của taophacdo.</p>${p.tasks.map(t=>`<article class="plan-task"><span class="tag">Ngày ${esc(t.day)}</span><h3>${esc(t.title)}</h3><p>${esc(t.detail)}</p><small>${esc(t.type)} · ${esc(t.nhom)}</small></article>`).join('')||'<div class="empty"><h3>Chưa có bài tập phù hợp</h3><p>Nhập master_video_tasks / customer_tasks và kiểm tra video_date, ma_vd.</p></div>'}`,'',true);return;}
- if(action==='stage-filter'){document.querySelectorAll('[data-student]').forEach(el=>el.hidden=id!=='all'&&el.dataset.stage!==id);return;}
+ if(action==='stage-filter'){studentStage=id;studentPage=0;paintStudentResults();return;}
+ if(action==='student-page'){studentPage+=Number(id);paintStudentResults();return;}
+ if(action==='retry-learner-source'){await journeyLearnerSource();return;}
  if(action==='side-profile'||action==='side-order'){sideTab=action==='side-order'?'order':'profile';const form=document.querySelector('#reply-form'),draft=form?.text.value,opened=document.querySelector('.chat-side')?.classList.contains('care-side-open');H.render();if(opened)document.querySelector('.chat-side')?.classList.add('care-side-open');if(draft&&document.querySelector('#reply-form'))document.querySelector('#reply-form').text.value=draft;return;}
  if(action==='toggle-panel'){document.querySelector('.chat-side').classList.toggle('care-side-open');return;}
  if(action==='toggle-tag'){const conv=H.state.conversations.find(c=>c.id===document.querySelector('#reply-form').dataset.id);let tags=conv.tags||[];tags=tags.includes(id)?tags.filter(t=>t!==id):[...tags,id];const r=await H.api('/conversations/'+conv.id,{method:'PATCH',body:{tags,version:conv.version}});Object.assign(conv,r);el.classList.toggle('selected',tags.includes(id));el.setAttribute('aria-pressed',String(tags.includes(id)));return;}
@@ -71,7 +112,7 @@ export function initCare(host){H=host;initLearnerProfile(host);setInterval(updat
  }catch(e){error.textContent=e.message;}finally{submit.disabled=false;}},true);
  document.addEventListener('change',async event=>{const el=event.target;if(el.id==='care-product'&&el.value){const existing=cart.find(i=>i.productId===el.value);if(existing)existing.quantity++;else cart.push({productId:el.value,quantity:1});el.value='';document.querySelector('#care-cart').innerHTML=cartHTML();}if(el.dataset.cart){const i=cart.find(i=>i.productId===el.dataset.cart);i.quantity=Math.max(1,Math.min(10000,Number(el.value)||1));document.querySelector('#care-cart').innerHTML=cartHTML();}if(el.id==='care-import-file'&&el.files[0]){try{if(el.files[0].size>2e6)throw new Error('Chia file thành lô nhỏ dưới 2 MB.');const payload=JSON.parse(await el.files[0].text());const r=await H.api('/taophacdo/import-json',{method:'POST',body:{...payload,preview:true}});importPayload=payload;previewResult(r);}catch(e){H.toast(e.message,true);}}});
  document.addEventListener('input',event=>{const el=event.target;
- if(el.id==='care-student-search')document.querySelectorAll('[data-student]').forEach(r=>r.hidden=!r.dataset.student.includes(el.value.toLowerCase()));if(el.id==='care-product-search')document.querySelectorAll('#care-product option').forEach(o=>o.hidden=!!o.value&&!o.textContent.toLowerCase().includes(el.value.toLowerCase()));});
+ if(el.id==='care-student-search'){studentSearch=el.value;studentPage=0;paintStudentResults();}if(el.id==='care-product-search')document.querySelectorAll('#care-product option').forEach(o=>o.hidden=!!o.value&&!o.textContent.toLowerCase().includes(el.value.toLowerCase()));});
 }
 function previewResult(r){document.querySelector('#care-preview').innerHTML=`<div class="notice">${esc(r.table)} · ${r.count} dòng hợp lệ. Nhập bản sao vào localhost; không ghi lên taophacdo.</div>${button('Nhập dữ liệu đã xem trước','confirm-import','','primary')}`;}
 

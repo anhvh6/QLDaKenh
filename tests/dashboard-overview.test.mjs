@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';
 import {learnerCycleSummary} from '../public/learner-cycle-model.js';import {cpuPercent,metricLevel,metricLimits,createSystemMonitor} from '../server/system-metrics.mjs';
-import {readOverviewSource,metricChart} from '../public/dashboard-overview.js';
+import {readOverviewSource,metricChart,learnerOverviewHTML,enhanceDashboard,initDashboardOverview} from '../public/dashboard-overview.js';
 test('overview reads the existing management API with projections and complete pagination, without credentials or personal fields',async()=>{
  const calls=[];const out=await readOverviewSource(async path=>{if(path==='/overview/learners')throw Object.assign(new Error('old server'),{status:404});calls.push(path);const u=new URL('http://test'+path);assert.ok(u.pathname.startsWith('/proxy/supabase/rest/v1/'));assert.ok(!/api_key|token|sdt|customer_name|email/.test(u.searchParams.get('select')));if(u.pathname.endsWith('/products'))return [];const count=Number(u.searchParams.get('offset'))===0?500:1;return Array.from({length:count},(_,i)=>({customer_id:String(i),status:'ACTIVE',created_at:'2020-01-01'}));});assert.equal(out.stats.total,501);assert.equal(calls.filter(p=>p.includes('/customers?')).length,2);
  await assert.rejects(readOverviewSource(async()=>({error:'unavailable'})),/hợp lệ/);
@@ -42,3 +42,18 @@ test('HTTP chart keeps threshold labels separate even after a very large outlier
 });
 
 test('overview reads one materialized result, with no source pagination on a current server',async()=>{const calls=[];const data=await readOverviewSource(async path=>{calls.push(path);return {stats:{total:9000},from:'2026-10-15',to:'2026-11-14',updatedAt:123,stale:true};});assert.deepEqual(calls,['/overview/learners']);assert.equal(data.stats.total,9000);assert.equal(data.stale,true);await assert.rejects(readOverviewSource(async()=>{throw Object.assign(new Error('warming'),{status:503});}),/warming/);});
+
+test('dashboard renders loading and a retryable error before receiving the first learner aggregate',async t=>{
+ const doc={addEventListener(){},getElementById(){return null;}};
+ Object.defineProperty(globalThis,'document',{value:doc,configurable:true});
+ t.after(()=>delete globalThis.document);
+ t.mock.method(globalThis,'setInterval',()=>{});
+ initDashboardOverview({state:{user:{role:'owner'}},route:()=>'dashboard',api:async path=>{
+  if(path==='/overview/learners')throw Error('Chưa cấu hình nguồn học viên Supabase.');
+  return {};
+ }});
+ assert.match(learnerOverviewHTML(),/Đang tải số liệu/);
+ await enhanceDashboard();
+ assert.match(learnerOverviewHTML(),/Chưa cấu hình nguồn học viên Supabase/);
+ assert.match(learnerOverviewHTML(),/data-learner-overview-retry/);
+});

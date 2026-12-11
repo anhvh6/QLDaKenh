@@ -6,3 +6,13 @@
  #root .items-end:has(input[placeholder="Tên, SĐT, Mã VD..."])>.grid>div{min-width:0;width:100%}
  #root .items-end:has(input[placeholder="Tên, SĐT, Mã VD..."])>.grid input{min-width:0;width:100%;box-sizing:border-box}
 }
+
+.plan-source-status {
+ padding: 8px 16px;
+ border-bottom: 1px solid #e2e8f0;
+ background: #f8fafc;
+ color: #334155;
+ font-size: 13px;
+}
+.plan-source-status button { margin-inline-start: 8px; }
+#root[hidden] { display: none; }

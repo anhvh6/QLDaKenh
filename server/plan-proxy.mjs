@@ -14,6 +14,10 @@ const tables = {
     read: taskColumns + ',video_date',
     methods: ['GET', 'HEAD', 'POST', 'DELETE'], targets: ['video_date', 'id']
   },
+  attendance_logs: {
+    read: 'id,customer_id,access_date,created_at',
+    methods: ['GET', 'HEAD'], targets: ['customer_id']
+  },
   customer_devices: {
     read: 'id,customer_id,device_name,is_approved,approved_at,last_used_at,created_at',
     write: ['is_approved', 'approved_at'],

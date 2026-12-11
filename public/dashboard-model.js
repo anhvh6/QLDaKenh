@@ -1,5 +1,6 @@
 import {calendarEvents,calendarDayKey,calendarDayItems} from './calendar-model.js';
 import {activeAppointmentTask} from './reminder-model.js';
+import {calendarMatches,defaultCalendarSelection} from './calendar-filter.js';
 const day=86400000;
 export const dashboardLabels={prepared:'Nội dung đã chuẩn bị',pending:'Chờ đăng',failed:'Đăng lỗi 48h',messages:'Tin nhắn mới',comments:'Bình luận mới',tasks:'Nhiệm vụ',orders:'Đơn mới'};
 export function dashboardData(S,time=Date.now()){
@@ -15,5 +16,5 @@ export function dashboardData(S,time=Date.now()){
 }
 export function dashboardDays(S,time=Date.now(),startOffset=0){
  const midnight=Date.parse(calendarDayKey(new Date(time).toISOString())+'T00:00:00+07:00'),events=calendarEvents(S);
- return [startOffset,startOffset+1].map(offset=>{const at=midnight+offset*day;return {at,offset,items:calendarDayItems(events,calendarDayKey(new Date(at).toISOString()))};});
+ return [startOffset,startOffset+1].map(offset=>{const at=midnight+offset*day;return {at,offset,items:calendarDayItems(offset<0?events:events.filter(event=>calendarMatches(event,defaultCalendarSelection)),calendarDayKey(new Date(at).toISOString()))};});
 }

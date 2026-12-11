@@ -24,6 +24,7 @@ import { publishMedia } from './social-copy.mjs';
 import { assertCareConversation } from './student-care.mjs';
 import { finishMentionTasks } from './staff-tasks.mjs';
 import { saveSendReceipt } from './chat-send-receipt.mjs';
+import {readReceiptAmount} from './order-receipt-ocr.mjs';
 import { join, basename } from 'node:path';
 import { dataDir } from './store.mjs';
 import { all, get, put, remove, transaction, audit, notification, now, uid, secret, saveSecret, db } from './store.mjs';
@@ -172,6 +173,41 @@ export function createOrder(user, input, { allowCustomPrice = false, allowDraftA
   permission(user, 'orders'); const fulfillmentTarget=validateOrderTarget(input.fulfillmentTarget); const customer = get('customers', input.customerId); if (!customer) fail('Chọn khách hàng.'); if (!Array.isArray(input.items) || !input.items.length) fail('Thêm ít nhất một sản phẩm.'); if (input.conversationId) { const conv = get('conversations', input.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); }
   const {items,subtotal,discount,physical,shippingFee}=orderItemTotals(user,input,allowCustomPrice); const addressLocation=verifiedAddress(input,fulfillmentTarget,input.address||customer.address); return transaction(() => { const pending=input.conversationId?all('orders').find(o=>o.conversationId===input.conversationId&&o.autoDraft&&o.status==='draft'&&!o.items?.length):null; const order = put('orders', { ...pending,addressLocation,awaitingProducts:false,createdBy:pending?.createdBy||(pending?'system':user.id),lastEditedBy:user.id,...(input.fulfillmentTarget!==undefined?{fulfillmentTarget}:{}), code: pending?.code||'MOC-' + Date.now().toString(36).toUpperCase() + '-' + uid('order').slice(-6).toUpperCase(), customerId: customer.id, receiverName: required(input.recipientName || input.receiverName || customer.name, 'Tên người nhận', 200), items, subtotal, discount, shippingFee, total: subtotal - discount + shippingFee, paid: 0, status: 'draft', paymentStatus: 'unpaid', freeShipping: input.freeShipping === true, bankTransfer: input.bankTransfer === true, transferAmount: input.bankTransfer === true ? number(input.transferAmount ?? subtotal - discount + shippingFee, 'Tiền chuyển khoản', 0, 1e12) : 0, email: String(input.email || customer.email || '').slice(0, 200), requiresShipping: physical, address: physical||fulfillmentTarget?.startsWith('pos:') ? (allowDraftAddress ? String(input.address || customer.address || '').trim().slice(0, 500) : required(input.address || customer.address, 'Địa chỉ', 500)) : '', phone: required(input.phone || customer.phone, 'Số điện thoại', 30), note: String(input.note || '').slice(0, 2000), ...chatOrderSource(input.conversationId,input.sourceMessageId), source: input.source || (input.conversationId?'Hội thoại':'Trực tiếp'), conversationId: input.conversationId || null, connectionId: input.conversationId ? get('conversations', input.conversationId)?.connectionId : null, contentId: input.conversationId ? get('conversations', input.conversationId)?.contentId : null, sourcePostId: input.conversationId ? get('conversations', input.conversationId)?.postId : null }); syncPaymentOrder(order); if (order.conversationId) { const conv = get('conversations', order.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); put('messages', { conversationId: conv.id, direction: 'note', text: 'Đã tạo đơn ' + order.code + ' · ' + order.total.toLocaleString('vi-VN') + ' ₫ (nháp)', status: 'internal', orderId: order.id, actor: user.id }); } audit(user.id, 'order_created', order.id); return order; });
 }
+function receiptImages(message,chatId){
+  if(message?.conversationId!==chatId||message.direction!=='incoming'||message.deletedAt||message.recalledAt)return [];
+  return (message.attachments||[]).filter(file=>file.type==='image'||file.mime?.startsWith('image/'));
+}
+function receiptChat(user,id){
+  permission(user,'orders');
+  permission(user,'inbox');
+  if(!['owner','manager'].includes(user.role))fail('Cần quyền quản lý để đối soát biên lai.',403);
+  const order=get('orders',id);
+  const chat=order?.conversationId&&get('conversations',order.conversationId);
+  if(!order||order.deletedAt||!chat||chat.deletedAt||chat.kind==='comment'||Number(chat.threadType)===1||chat.customerId!==order.customerId)return null;
+  assertChannel(user,chat.connectionId);
+  return chat;
+}
+export function orderReceiptMessages(user,id){
+  const chat=receiptChat(user,id);
+  if(!chat)return [];
+  const used=new Set(all('payments',{readonly:true}).filter(p=>p.receiptMessageId).map(p=>p.receiptMessageId));
+  return db.prepare(`SELECT data FROM records WHERE kind='messages' AND json_extract(data,'$.conversationId')=?
+    AND json_extract(data,'$.direction')='incoming' AND json_array_length(json_extract(data,'$.attachments'))>0
+    ORDER BY json_extract(data,'$.createdAt') DESC LIMIT 100`).all(chat.id).map(row=>JSON.parse(row.data))
+    .filter(row=>!used.has(row.id)&&receiptImages(row,chat.id).length).slice(0,30)
+    .map(({id,createdAt,text})=>({id,createdAt,text:String(text||'').slice(0,120)}));
+}
+export async function readOrderReceipt(user,id,messageId){
+  const chat=receiptChat(user,id);
+  const receipt=typeof messageId==='string'&&get('messages',messageId);
+  const [image,...others]=chat?receiptImages(receipt,chat.id):[];
+  if(!image||!image.url||others.length)fail('Chọn tin nhắn có một ảnh biên lai.',409);
+  const result=await readReceiptAmount(image.url);
+  if(result.amount===null)return result;
+  if(get('messages',messageId)?.version!==receipt.version||receiptChat(user,id)?.id!==chat.id)fail('Biên lai hoặc hội thoại đã thay đổi.',409);
+  put('receipt_ocr',{id:messageId,messageVersion:receipt.version,amount:result.amount});
+  return result;
+}
 export function orderAction(user, id, input) {
   permission(user, 'orders'); return transaction(() => {
     const o = get('orders', id); if (!o) fail('Không tìm thấy đơn.', 404);
@@ -187,7 +223,24 @@ export function orderAction(user, id, input) {
       if(!['owner','manager'].includes(user.role)||o.status!=='draft'||o.paid)fail('Chỉ quản lý được dùng khoản cũ cho đơn Mới chưa thu tiền.',409);const source=get('orders',String(input.sourceOrderId||''));if(!source?.deletedAt||source.paymentAllocatedTo||source.customerId!==o.customerId||source.conversationId!==o.conversationId||source.paid<=0||source.paid>o.total)fail('Khoản đã thanh toán không còn phù hợp hoặc đã được sử dụng.',409);o.paid=source.paid;o.bankTransfer=source.bankTransfer===true;o.transferAmount=source.bankTransfer?source.paid:0;o.paymentSourceOrderId=source.id;put('orders',{...source,paymentAllocatedTo:o.id});put('payments',{orderId:o.id,sourceOrderId:source.id,amount:0,transferredAmount:source.paid,type:'reallocation',reference:'Dùng khoản đã thu từ đơn '+source.code,actor:user.id});
     } else if(input.action==='restore'){if(o.paymentAllocatedTo)fail('Khoản đã thu đã dùng cho đơn thay thế; cần đối soát trước khi khôi phục.',409);if(!['owner','manager'].includes(user.role)||!o.deletedAt)fail('Không thể khôi phục đơn.',409);delete o.deletedAt;delete o.deletedBy;
     } else if (input.action === 'pay') {
-      if (!['owner', 'manager'].includes(user.role)) fail('Chỉ quản lý được xác nhận đã nhận tiền.', 403); if (o.status === 'cancelled') fail('Đơn đã hủy.'); const amount = number(input.amount, 'Số tiền', 1, o.total - o.paid); o.paid += amount; put('payments', { orderId: id, amount, type: 'payment', method: input.method || 'bank', reference: required(input.reference, 'Tham chiếu / ghi chú', 300), actor: user.id });
+      if (!['owner', 'manager'].includes(user.role)) fail('Chỉ quản lý được xác nhận đã nhận tiền.', 403); if (o.status === 'cancelled' || o.deletedAt) fail('Đơn đã hủy hoặc đã xóa.');
+      const amount = number(input.amount, 'Số tiền', 1, o.total - o.paid);
+      const reference = required(input.reference, 'Tham chiếu / ghi chú', 300);
+      const receiptId = typeof input.receiptMessageId==='string'?input.receiptMessageId.trim():'';
+      if (receiptId) {
+        const receipt=get('messages',receiptId);
+        const chat=o.conversationId&&get('conversations',o.conversationId);
+        if (!chat||chat.deletedAt||chat.customerId!==o.customerId||chat.kind==='comment'||Number(chat.threadType)===1||
+            !receiptImages(receipt,chat.id).length)fail('Chọn tin nhắn ảnh biên lai trong hội thoại của đơn.',409);
+        assertChannel(user,chat.connectionId);
+        const scanned=get('receipt_ocr',receiptId);
+        const readAmount=scanned?.messageVersion===receipt.version?scanned.amount:Number(input.receiptAmount);
+        if (readAmount!==amount)fail('Số tiền đọc từ biên lai lệch số tiền ghi sổ. Kiểm tra giao dịch trước khi xác nhận.',409);
+        if (all('payments',{readonly:true}).some(row=>row.receiptMessageId===receiptId||row.confirmationSource==='receipt'&&row.reference?.toLowerCase()===reference.toLowerCase()))fail('Biên lai hoặc mã giao dịch đã được ghi nhận.',409);
+      }
+      o.paid += amount;
+      put('payments', { orderId: id, amount, type: 'payment', method: input.method || 'bank', reference, actor: user.id,
+        ...(receiptId?{receiptMessageId:receiptId,confirmationSource:'receipt'}:{}) });
     } else if (input.action === 'refund') {
       if (!['owner', 'manager'].includes(user.role)) fail('Cần quyền quản lý.', 403); const amount = number(input.amount, 'Tiền hoàn', 1, o.paid); o.paid -= amount; put('payments', { orderId: id, amount: -amount, type: 'refund', reference: required(input.reference, 'Lý do hoàn tiền', 500), actor: user.id });
     } else if (input.action === 'return') {

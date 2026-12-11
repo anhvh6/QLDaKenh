@@ -174,7 +174,7 @@ function placeInboxToolbar(){
  else{if(portal){const tools=portal.querySelector('.toolbar'),search=portal.querySelector('.conversation-search'),manage=portal.querySelector('.chat-toolbar');const bulk=portal.querySelector('.chat-bulk');if(bulk)list.prepend(bulk);if(manage)list.prepend(manage);if(search)list.prepend(search);if(tools)list.prepend(tools);portal.remove();}topbar.classList.remove('inbox-topbar');}
 }
 window.addEventListener('resize',placeInboxToolbar);
-const threadTime=new Intl.DateTimeFormat('vi-VN',{hour:'2-digit',minute:'2-digit'});
+const threadTime=new Intl.DateTimeFormat('vi-VN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Ho_Chi_Minh'});
 function remindersByConversation(reminders=[]){
  const byConversation=new Map();
  for(const reminder of reminders){

@@ -1,4 +1,9 @@
+import {planServiceHeaders as planProxyHeaders,planServiceRequest} from './plan-service-request.mjs';
+import {planVideoRoute} from './plan-video.mjs';
+import {customerMergeRoute} from './customer-merge.mjs';
+import {learnerAutomationRoute} from './learner-automation.mjs';
 import {workerScheduler} from './worker-scheduler.mjs';
+import {issueLearnerApproval,redeemLearnerApproval,logLearnerVideo} from './plan-learner-actions.mjs';
 import {planProxyRequest} from './plan-proxy.mjs';
 import {readLegacyAccessSource} from './access-source.mjs';
 import {withAccess,assertAccess,assertManageAccess,accessSnapshot,mutateAccess,importLegacyAccess,accessConfig} from './access-control.mjs';
@@ -84,6 +89,7 @@ import { seed } from './seed.mjs';
 import * as domain from './domain.mjs';
 import { filterDisconnectedChats } from '../public/chat-connection-state.js';
 import { studentCareRoute, scopeCareChats, assertCareConversation, filterCareNotifications, clientNotifications, compactNotifications } from './student-care.mjs';
+import {fulfillPaidPlans} from './plan-fulfillment.mjs';
 import { planRoute, syncPlanHandoff } from './plan-bridge.mjs';
 import * as care from './taophacdo.mjs';
 import { supabaseRoute, integrationState } from './supabase.mjs';
@@ -106,13 +112,6 @@ function login(res, user) { const token = randomBytes(32).toString('hex'); const
 const throttles = new Map(); const busy = new Set();
 function checkOrigin(req) { if (req.headers['sec-fetch-site'] === 'cross-site') domain.fail('Yêu cầu khác nguồn bị chặn.', 403); if (req.headers.origin) { const origin = new URL(req.headers.origin); if (origin.host !== req.headers.host && origin.host !== req.headers['x-forwarded-host']) domain.fail('Nguồn yêu cầu không hợp lệ.', 403); } }
 const generic = /^\/api\/records\/([a-z]+)(?:\/([^/]+))?$/;
-function planProxyHeaders() {
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!SUPABASE_URL || !key) domain.fail('Chưa cấu hình kết nối phác đồ Supabase.', 503);
-  const headers = {apikey: key};
-  if (!key.startsWith('sb_secret_')) headers.Authorization = 'Bearer ' + key;
-  return headers;
-}
 async function readLegacyAccess() {
   if (process.env.PLAN_REMOTE_CATALOG === '0') return {};
   return readLegacyAccessSource(planProxyHeaders());
@@ -156,6 +155,7 @@ async function dispatch(req, res, url, user, input) {
   const integrated = await supabaseRoute(path, method, input, user); if (integrated !== undefined) return integrated;
   const chatResult = await chatRoute(path, method, input, user, url); if (chatResult !== undefined) return chatResult;
   const contextResult = contextRoute(path, method, input, user); if (contextResult !== undefined) return contextResult;
+  const learnerAutomation = await learnerAutomationRoute(path, method, input, user); if (learnerAutomation !== undefined) return learnerAutomation;
   const learnerResult = await learnerRoute(path, method, input, user); if (learnerResult !== undefined) return learnerResult;
   const careResult = await care.careRoute(path, method, input, user); if (careResult !== undefined) return careResult;
   // Enforce team/customer scope on object routes, including writes by guessed IDs.
@@ -177,7 +177,7 @@ async function dispatch(req, res, url, user, input) {
     if (url.searchParams.get('since') === revision) return { unchanged: true, snapshotRevision: revision };
     const cached = stateCache.get(cacheKey, revision); if (cached) return { ...cached, user,scopeRevision };
     const remember=state=>stateCache.set(cacheKey,revision,{...scopeAccessState(state,user),scopeRevision});
-    if(['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req)}:{})}));
+    if(['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req),chatbot:true}:{})}));
     if(snapshotView==='media')return remember(mediaSnapshot(user,{revision,providers,users}));
     if(snapshotView==='comments')return remember(commentsSnapshot(user,{revision,providers,users}));
     if(snapshotView==='inbox')return remember(inboxSnapshot(user,{revision,providers,users,conversationId:notificationConversation}));
@@ -204,11 +204,12 @@ async function dispatch(req, res, url, user, input) {
     state.users = users; state.careSettings = get('settings', 'care') || { slaMinutes: 3 }; state.taophacdo = user.role === 'owner' ? integrationState(user) : null; const scoped=scopeCareChats(care.scopeState(state,user),user);if(snapshotView==='workspace'){const ids=new Set(scoped.conversations.map(c=>c.id));scoped.messageSummaries=dashboardMessages().filter(m=>ids.has(m.conversationId));}const totals=overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role);if(totals?.sourceRevision===dashboardRevision()&&!totals.stale){scoped.dashboardCounts=totals.counts;scoped.operationalReportTotals=totals.reports;}return remember(scoped);
   }
   if(path==='/api/order-routing'&&method==='POST')return saveOrderRouting(user,input);
-  if(path==='/api/overview/learners'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem số liệu học viên.',403);const result=overviewAggregates.read('learners:v1');if(!result)domain.fail('Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);return result;}
+  if(path==='/api/overview/learners'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem số liệu học viên.',403);const result=overviewAggregates.read('learners:v1');if(!result){const failure=overviewAggregates.failure('learners:v1');domain.fail(!SUPABASE_URL||!process.env.SUPABASE_ANON_KEY||!process.env.SUPABASE_SYSTEM_EMAIL||!process.env.SUPABASE_SYSTEM_PASSWORD?'Chưa cấu hình nguồn học viên Supabase.':failure?.last_error?'Không kết nối được nguồn học viên Supabase. Vui lòng thử lại.':'Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);}return result;}
   if(path==='/api/customers/directory/sync'&&method==='POST'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được đồng bộ nguồn học viên.',403);const source=await refreshDirectoryLearners({force:true});return {ready:!!source,learnerCount:source?.learnerCount||0};}
   if(path==='/api/customers/directory'&&method==='GET')return customerDirectory(user,url.searchParams);
   if(path==='/api/system/metrics'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem chỉ số hệ thống.',403);return systemMonitor.snapshot();}
   if (path === '/api/logout' && method === 'POST') { db.prepare('DELETE FROM sessions WHERE user_id=? AND csrf=?').run(user.id, user.csrf); res.setHeader('Set-Cookie', 'hub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'); return { ok: true }; }
+  if(path==='/api/plan-video'&&method==='GET'){res.setHeader('Cache-Control','no-store');return planVideoRoute(user,url);}
   if(path==='/api/product-catalog'&&method==='GET'){domain.permission(user,'read');res.setHeader('Cache-Control','no-store');return planProducts(all('products'),{includeInactive:true});}
   if(path==='/api/proxy/supabase/rest/v1/products'){
     domain.permission(user,'read');
@@ -269,6 +270,8 @@ async function dispatch(req, res, url, user, input) {
   if(/^\/api\/publications\/[^/]+\/permalink$/.test(path)&&method==='POST'){domain.permission(user,'content');const p=get('publications',path.split('/')[3]);if(!p)domain.fail('Không tìm thấy bài.',404);care.assertChannel(user,p.connectionId);return recoverPublicationPermalink(p.id);}
   if (path.match(/^\/api\/publications\/[^/]+\/action$/) && method === 'POST') return domain.publicationAction(user, path.split('/')[3], input);
   if (path === '/api/orders' && method === 'POST') return domain.createOrder(user, input);
+  if (/^\/api\/orders\/[^/]+\/receipt-messages$/.test(path) && method === 'GET') return domain.orderReceiptMessages(user,decodeURIComponent(path.split('/')[3]));
+  if (/^\/api\/orders\/[^/]+\/receipt-ocr$/.test(path) && method === 'POST') return domain.readOrderReceipt(user,decodeURIComponent(path.split('/')[3]),input.messageId);
   if (path.match(/^\/api\/orders\/[^/]+\/action$/) && method === 'POST') return domain.orderAction(user, decodeURIComponent(path.split('/')[3]), input);
   if (path.match(/^\/api\/orders\/[^/]+\/shipments$/) && method === 'POST') return domain.createShipment(user, path.split('/')[3], input);
   if (path.match(/^\/api\/shipments\/[^/]+\/action$/) && method === 'POST') return domain.shipmentAction(user, path.split('/')[3], input);
@@ -294,15 +297,22 @@ async function dispatch(req, res, url, user, input) {
     let context = ''; if (input.conversationId) { const c = get('conversations', input.conversationId); if (!c) domain.fail('Không tìm thấy hội thoại.'); const p = c.productId ? get('products', c.productId) : null; context = JSON.stringify({ messages: all('messages').filter(m => m.conversationId === c.id).slice(0, 12).map(m => ({ text: m.text, direction: m.direction })), product: p ? { name: p.name, price: p.price, available: p.stock - p.reserved, description: p.description } : null }); }
     const prompt = `Nhiệm vụ: ${domain.required(input.prompt, 'Yêu cầu', 5000)}\nNgữ cảnh: ${context}\nNguồn tri thức nội bộ: ${all('knowledge').map(k => k.title + '\n' + k.body).join('\n').slice(0, 18000)}`; put('tasks', { type: 'ai_usage', name: 'Yêu cầu AI', status: 'done', actor: user.id }); return { text: await aiDraft(prompt) };
   }
-  if (path === '/api/customers/merge' && method === 'POST') { domain.permission(user, 'customers'); if (input.source === input.target) domain.fail('Chọn hai khách khác nhau.'); return transaction(() => { const s = get('customers', input.source), t = get('customers', input.target); if (!s || !t) domain.fail('Không tìm thấy khách.'); if (s.origin === 'taophacdo' || t.origin === 'taophacdo') domain.fail('Hồ sơ taophacdo phải gộp tại hệ thống gốc để giữ liên kết phác đồ và thiết bị.'); if (s.mergedInto || t.mergedInto) domain.fail('Khách đã được gộp.'); for (const k of ['conversations', 'orders', 'identities', 'enrollments', 'journey_events']) for (const r of all(k).filter(x => x.customerId === s.id)) put(k, { ...r, customerId: t.id }); put('customers', { ...s, mergedInto: t.id }); audit(user.id, 'customer_merged', t.id, { source: s, target: t }); return put('customers', { ...t, tags: [...new Set([...(t.tags || []), ...(s.tags || [])])] }); }); }
+  if (path === '/api/customers/merge' && ['GET','POST'].includes(method)) return customerMergeRoute(method,input,url,user);
   if (path === '/api/workflows/test' && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403); const w = get('workflows', input.id); if (!w) domain.fail('Không tìm thấy quy tắc.'); return { matched: !w.keyword || String(input.text || '').toLowerCase().includes(w.keyword.toLowerCase()), action: w.action, value: w.value, executed: false }; }
   if (path === '/api/notifications' && method === 'GET') {
     const compact=url.searchParams.get('view')==='chat';
     const key = user.id + ':' + user.role + ':' + compact, sourceRevision = stateRevision();
     let snapshot = notificationCache.get(key, sourceRevision);
-    if (!snapshot) { const rows = (compact?compactNotifications:clientNotifications)(all('notifications',{readonly:true}), user); snapshot = notificationCache.set(key, sourceRevision, { rows, revision: createHash('sha256').update(key + JSON.stringify(rows)).digest('hex') }); }
+    if(!url.searchParams.has('since'))return (compact?compactNotifications:clientNotifications)(all('notifications',{readonly:true}),user);
+    if (!snapshot) {
+      const visible=filterCareNotifications(all('notifications',{readonly:true}),user);
+      const rows=visible.slice(0,compact?50:300);
+      const unreadCount=visible.reduce((count,row)=>count+Number(!row.read),0);
+      const revision=createHash('sha256').update(key+JSON.stringify([rows,unreadCount])).digest('hex');
+      snapshot=notificationCache.set(key,sourceRevision,{rows,unreadCount,revision,updatedAt:now()});
+    }
     if (url.searchParams.get('since') === snapshot.revision) return { unchanged: true, revision: snapshot.revision };
-    return url.searchParams.has('since') ? snapshot : snapshot.rows;
+    return snapshot;
   }
   if (path === '/api/notifications/read' && method === 'POST') { transaction(() => { for (const n of filterCareNotifications(all('notifications',{readonly:true}), user).filter(n => !n.read)) put('notification_reads',{id:user.id+':'+n.id,userId:user.id,notificationId:n.id,readAt:now()}); }); return { ok: true }; }
   if (path === '/api/audit' && method === 'GET') { if (!['owner', 'manager'].includes(user.role)) domain.fail('Cần quyền quản lý.', 403); return db.prepare('SELECT * FROM audit ORDER BY created_at DESC LIMIT 300').all(); }
@@ -366,12 +376,26 @@ export const server = http.createServer(async (req, res) => {
       checkOrigin(req); const ip = req.socket.remoteAddress; const record = throttles.get(ip) || { count: 0, until: Date.now() + 60000 }; if (Date.now() > record.until) { record.count = 0; record.until = Date.now() + 60000; } record.count++; throttles.set(ip, record); if (record.count > 12) domain.fail('Quá nhiều lần thử. Vui lòng chờ một phút.', 429);
       const { value: b } = await body(req); const u = db.prepare('SELECT * FROM users WHERE email=? AND active=1').get(String(b.email || '').toLowerCase()); if (!u || !verify(String(b.password || ''), u.password)) domain.fail('Email hoặc mật khẩu không đúng.', 401); return json(res, login(res, u));
     }
+    if (['/api/self_approval','/api/log_video'].includes(path)) {
+      if (req.method!=='POST') domain.fail('Chỉ chấp nhận POST.',405);
+      checkOrigin(req);
+      res.setHeader('Cache-Control','no-store');
+      try {
+        const {value}=await body(req,8192), remote=planServiceRequest();
+        return json(res,path==='/api/self_approval'?await redeemLearnerApproval(value,remote):await logLearnerVideo(value,remote));
+      } catch(error) { return json(res,{success:false,message:error.status?error.message:'Không thể xác minh hồ sơ học viên.'},error.status||503); }
+    }
     if (path.startsWith('/api/') || path.startsWith('/uploads/')) {
       if (!user) domain.fail('Vui lòng đăng nhập.', 401);
       const thumbnail=path.match(/^\/api\/media\/thumbnail\/([\w-]+)$/);if(thumbnail&&req.method==='GET'){const result=await mediaThumbnail(user,thumbnail[1]);if(result.path)return serveFile(req,res,result.path,true,true);res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'private, no-store','X-Media-Thumbnail-Status':result.status||'pending'});return res.end(result.fallback);}
       const previewMedia = path.match(/^\/api\/copy\/media\/([\w-]+)\/(\d+)$/); if (previewMedia && req.method === 'GET') { const response = await copyPreviewMedia(user, previewMedia[1], previewMedia[2], url.searchParams.has('poster'), req.headers.range); for (const header of ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges']) if (response.headers.has(header)) res.setHeader(header, response.headers.get(header)); res.setHeader('Cache-Control', 'private, no-store'); res.writeHead(response.status); try { await pipeline(Readable.fromWeb(response.body), res); } catch (error) { if (!res.destroyed) throw error; } return; }
       const archive = path.match(/^\/api\/copy\/archive\/([\w-]+)$/); if (archive && req.method === 'GET') { res.setHeader('Content-Disposition', 'attachment; filename="bai-viet-' + archive[1] + '.zip"'); return serveFile(req, res, copyArchive(user, archive[1]), true); }
       if (req.method !== 'GET' && req.method !== 'HEAD') { checkOrigin(req); if (!path.startsWith('/api/proxy/supabase/') && req.headers['x-csrf-token'] !== user.csrf) domain.fail('Phiên làm việc không hợp lệ. Tải lại trang.', 403); }
+      const approvalIssue=path.match(/^\/api\/care\/customers\/([\w-]+)\/approval-code$/);
+      if(approvalIssue&&req.method==='POST'){
+        res.setHeader('Cache-Control','no-store');
+        return json(res,issueLearnerApproval(user,approvalIssue[1],(await body(req,8192)).value));
+      }
       if (path.startsWith('/api/settings/muse/')) {
         if (user.role !== 'owner') domain.fail('Chỉ chủ hệ thống được quản lý khóa Muse.', 403);
         const input = req.method === 'POST' ? (await body(req, 16000)).value : {};
@@ -411,7 +435,7 @@ function start() {
   backfillCopyHistory();
   for (const run of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...run, status: run.status === 'sending' ? 'unknown' : 'failed', error: run.status === 'sending' ? 'Máy chủ khởi động lại khi đang gửi. Kiểm tra trên kênh trước khi gửi lại.' : 'Chuỗi bị gián đoạn; có thể tiếp tục phần chưa gửi.' });
   zalo.recoverSessions();
-  domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
+  domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o,{scheduleFulfillment:false}); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
   recoverBotJobs();
   recoverCopyJobs();
   recoverCustomerReminders();
@@ -443,6 +467,7 @@ function start() {
     monitored('communicationTick',1000,communicationTick),
     monitored('trackingNotificationTick',2000,trackingNotificationTick),
     {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
+    {name:'Paid plan fulfillment',interval:15000,run:fulfillPaidPlans},
     {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},
     {name:'Learner directory',interval:60000,startNow:true,run:()=>refreshDirectoryLearners()},
     {name:'Learner status',interval:30000,startNow:true,run:refreshLearnerStatuses},

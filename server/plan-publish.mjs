@@ -3,6 +3,7 @@ const fields=['customer_name','sdt','email','dia_chi','san_pham','gia_tien','tra
 export async function publishPlan(request,customer,tasks=[],options={}){
  const id=customer.customer_id,filter='customer_id=eq.'+encodeURIComponent(id),path='/rest/v1/customers?'+filter;
  const existing=(await request(path+'&select=*'))[0];
+ if(existing?.end_date==='1970-01-01')throw Object.assign(Error('Học viên đang bảo lưu. Mở lại thời hạn học trước khi lưu phác đồ.'),{status:409});
  if(existing&&options.expectedUpdatedAt!==existing.updated_at)throw Object.assign(new Error('Phác đồ đã được cập nhật trong QL Phác đồ. Mở lại hồ sơ trước khi lưu.'),{status:409});
  const token=existing?.token||randomBytes(24).toString('hex'),at=new Date(Math.max(Date.now(),Date.parse(existing?.updated_at||0)+1||0)).toISOString();
  const body=Object.fromEntries(fields.filter(k=>customer[k]!==undefined).map(k=>[k,customer[k]]));

@@ -1,3 +1,4 @@
+import {planVideoTransform} from './plan-video-transform.mjs';
 import path from 'node:path';
 import {defineConfig} from 'vite';
 import react from '@vitejs/plugin-react';
@@ -10,6 +11,7 @@ export default defineConfig({root,base:'/plan-ui/',envDir:false,plugins:[{name:'
  if(source.endsWith('/services/productService'))return path.join(adapter,'productService.ts');
 },transform(code,id){
  code=code.replace(/\r\n/g,'\n');
+ if(id.replaceAll('\\','/').endsWith('/pages/ClientView.tsx'))return planVideoTransform(code);
  if(id.replaceAll('\\','/').endsWith('/pages/PlanEditor.tsx'))return code.replace("const defaultProd = availableProducts.find((p: any) => p.id_sp === 'SP1768731546380');","const defaultProd = availableProducts.find((p: any) => p.id_sp === 'SP1768731546380') || availableProducts.find((p: any) => p.productType === 'course');");
  if(id.replaceAll('\\','/').endsWith('/pages/Dashboard.tsx')){
   const create=`          <button className="btn primary" onClick={() => onNavigate('plan-editor')}>

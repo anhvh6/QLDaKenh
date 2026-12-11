@@ -2558,3 +2558,27 @@ body.thread-compact #reply-form .chat-compose-row{margin-top:4px}
 .plan-frame-slot{position:relative;min-height:320px}
 .plan-frame-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--surface-sunken);pointer-events:none}
 .plan-frame-slot.loaded .plan-frame-loading{display:none}
+
+#page:is([data-page="orders"],[data-page="products"]) {
+  min-width: 0;
+  max-width: 100%;
+}
+#page[data-page="products"] .table-wrap,
+#page[data-page="orders"] .orders-table-scroll {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+@media (min-width: 769px) {
+  #page[data-page="orders"] .orders-table-scroll { overflow-x: auto; }
+}
+.campaign-card,
+.communication-card,
+.communication-meta > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.media-browser .media-card img,
+.media-picker-item .chat-library-tile img,
+.chat-attachment img[loading="lazy"] {
+  background: linear-gradient(112deg,var(--surface-sunken),var(--surface),var(--surface-sunken));
+}

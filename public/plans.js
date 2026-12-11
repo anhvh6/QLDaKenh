@@ -9,16 +9,52 @@ export function planPage(){
  if(selected&&!h&&(S.savedPlanSummaries||[]).some(p=>p.handoffId===selected))return `<button class="btn" data-plan="list">← Bảng điều khiển</button><iframe class="plan-editor-frame" src="/plan-editor/index.html?handoff=${encodeURIComponent(selected)}" title="Trình tạo phác đồ taophacdo"></iframe>`;
  if(h)return `<div class="page-head"><div><h1>Phác đồ học viên</h1><p>${esc(S.customers.find(c=>c.id===h.customerId)?.name)} · ${esc(h.orderCode||'Hồ sơ học viên')} · ${esc(h.canonicalId)}</p></div><div class="row wrap"><button class="btn" data-plan="list">← Bảng điều khiển</button>${h.status==='saved_local'?`<button class="btn" data-plan="export" data-id="${esc(h.id)}">Xuất hồ sơ bàn giao</button>`:''}</div></div><div class="plan-steps"><span>✓ ${h.conversationId?'Chat & tư vấn':'Hồ sơ học viên'}</span>${h.source==='chat_without_payment'?'':'<span>✓ Xác nhận nhận tiền</span>'}<span class="current">${h.status==='saved_local'?'✓ Phác đồ đã lưu':'3. Tạo phác đồ'}</span><span>4. Chăm sóc học viên</span></div>${h.status==='payment_review'?'<div class="notice">Khoản thanh toán đã thay đổi. Kiểm tra đơn trước khi mở lại phác đồ.</div>':`<iframe class="plan-editor-frame" src="/plan-editor/index.html?handoff=${encodeURIComponent(h.id)}" style="width:100%; height:calc(100vh - 180px); border:none; display:block; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05);" title="Trình tạo phác đồ taophacdo" allow="clipboard-write"></iframe>`}`;
  
- return `<div class="plan-frame-slot"><div class="plan-frame-loading" role="status"><span class="boot-spinner" aria-hidden="true"></span> Đang tải QL Phác đồ…</div><iframe class="plan-editor-frame" style="width:100%; height:calc(100vh - 65px); border:none; display:block;" src="/plan-ui/index.html${overviewEntry?'?overview='+encodeURIComponent(overviewEntry):''}#/${overviewEntry==='profit'?'analytics':'dashboard'}" title="Trang chủ taophacdo" allow="clipboard-write"></iframe></div>`;
+ const work=rows.filter(r=>r.status==='payment_review'||r.fulfillmentIssue||r.lessonStartsAt&&r.deliveryStatus!=='sent');
+ const date=value=>value?new Date(value).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}):'';
+ const review=r=>{
+  if(!r.fulfillmentIssue||!['owner','manager'].includes(S.user?.role))return '';
+  const button=(resolution,label)=>` <button class="btn small" data-plan="resolve-fulfillment" data-resolution="${resolution}" data-id="${esc(r.id)}">${label}</button>`;
+  return r.deliveryStatus?button('sent','Xác nhận đã gửi')+button('retry','Đã kiểm tra, gửi lại'):button('reopen','Kiểm tra lại');
+ };
+ const queue=work.length?`<details class="card"><summary>Việc cần theo dõi · ${work.length}</summary><div class="table-wrap"><table><thead><tr><th>Đơn / học viên</th><th>Trạng thái</th><th>Mở bài (giờ VN)</th><th>Hạn kiểm tra (giờ VN)</th><th></th></tr></thead><tbody>${work.map(r=>`<tr><td>${esc(r.orderCode)} · ${esc(S.customers.find(c=>c.id===r.customerId)?.name)}</td><td>${esc(r.reason||r.fulfillmentIssue||(r.status==='ready'?'Chờ tạo phác đồ':'Chờ gửi link'))}</td><td>${esc(date(r.lessonStartsAt))}</td><td>${esc(date(r.staffDueAt))}</td><td>${r.status==='payment_review'?'':`<button class="btn small" data-plan="open" data-id="${esc(r.id)}">Mở phác đồ</button>`+review(r)}</td></tr>`).join('')}</tbody></table></div></details>`:'';
+ const reminders=['owner','manager'].includes(S.user?.role)?'<button type="button" class="btn small" data-plan="review-reminders">Duyệt nhắc gia hạn</button>':'';
+ return `${reminders}${queue}<div class="plan-frame-slot"><div class="plan-frame-loading" role="status"><span class="boot-spinner" aria-hidden="true"></span> Đang tải QL Phác đồ…</div><iframe class="plan-editor-frame" style="width:100%; height:calc(100vh - 65px); border:none; display:block;" src="/plan-ui/index.html${overviewEntry?'?overview='+encodeURIComponent(overviewEntry):''}#/${overviewEntry==='profit'?'analytics':'dashboard'}" title="Trang chủ taophacdo" allow="clipboard-write"></iframe></div>`;
 }
 export function initPlans(host){H=host;document.addEventListener('load',event=>{if(event.target.matches?.('.plan-frame-slot iframe'))event.target.closest('.plan-frame-slot').classList.add('loaded');},true);window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});document.addEventListener('click',event=>{if(dirty&&event.target.closest('[data-route]')){if(!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn chuyển màn hình?')){event.preventDefault();event.stopImmediatePropagation();}else dirty=false;}if(event.target.closest('[data-route=phacdo]')){overviewEntry='';selected=null;fromChat=false;}},true);document.addEventListener('click',async event=>{const el=event.target.closest('[data-plan]');if(!el)return;event.preventDefault();event.stopImmediatePropagation();const {plan:action,id}=el.dataset;if(dirty&&['list','open','prepare','customer','back-chat'].includes(action)&&!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn rời khỏi trình soạn?'))return;try{
  if(action==='overview'){overviewEntry=id;fromChat=false;selected=null;dirty=false;H.navigate('phacdo');return;}
  if(action==='back-chat'){fromChat=false;selected=null;dirty=false;if(returnConversation)H.openConversation(returnConversation);else H.navigate('inbox');return;}
+ if(action==='resolve-fulfillment'){
+  const {resolution}=el.dataset;
+  if(resolution==='sent'&&!confirm('Bạn đã kiểm tra và thấy link được gửi đúng hội thoại?'))return;
+  if(resolution==='retry'&&!confirm('Bạn đã kiểm tra trên kênh và xác nhận link chưa được gửi?'))return;
+  el.disabled=true;
+  await H.api('/plans/'+encodeURIComponent(id)+'/resolve-fulfillment',{method:'POST',body:{resolution}});
+  await H.refresh();H.toast(resolution==='sent'?'Đã xác nhận kết quả gửi':'Đã đưa bàn giao trở lại hàng đợi');return;
+ }
+ if(action==='review-reminders'){
+  const {rows,updatedAt,dailyRenewals}=await H.api('/care/learner-reminders');
+  const daily=`<p>Gia hạn hôm nay · ${dailyRenewals.count} lượt · ${money(dailyRenewals.amount)} ghi nhận</p>`;
+  H.modal('Duyệt nhắc gia hạn',daily+(rows.length?`<form id="plan-reminder-review"><p>Từ 7 ngày trước đến 7 ngày sau hết hạn. Chọn tối đa 20 lời nhắc. Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p><div class="form-error" role="alert"></div>${rows.map(r=>`<label class="check-label"><input name="reminder" type="checkbox" value="${esc(r.id)}"><span><strong>${esc(r.name)} · ${esc(r.channel)}</strong><br>${esc(r.text)}</span></label>`).join('')}<button class="btn primary" type="submit">Duyệt và gửi</button></form>`:'<p>Chưa có lời nhắc đủ điều kiện gửi.</p>'),'',true);
+  return;
+ }
  if(action==='list'){overviewEntry='';fromChat=false;selected=null;dirty=false;H.navigate('phacdo');H.render();return;}
  if(action==='prepare'){fromChat=false;el.disabled=true;const h=await H.api('/plans/prepare',{method:'POST',body:{orderId:id}});selected=h.id;H.closeModal();await H.refresh(false);H.navigate('phacdo');return;}
  if(action==='open'){fromChat=false;selected=id;dirty=false;H.render();return;}
  if(action==='customer'){returnConversation=document.querySelector('#reply-form')?.dataset.id||null;el.disabled=true;const existing=H.state.plan_handoffs.find(h=>h.customerId===id&&h.status==='saved_local');if(existing){selected=existing.id;fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}const orders=H.state.orders.filter(o=>o.customerId===id&&o.total>0&&o.paid>=o.total&&o.status!=='cancelled').sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));if(orders.length){const h=await H.api('/plans/prepare',{method:'POST',body:{orderId:orders[0].id}});selected=h.id;await H.refresh(false);}else selected='draft:'+id;fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}
  if(action==='export'){const data=await H.api('/plans/'+id+'/export');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='phacdo-'+data.customer.customer_id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);H.toast('Đã xuất hồ sơ bàn giao; chưa đồng bộ production.');return;}
  }catch(e){el.disabled=false;H.toast(e.message,true);}},true);
+ document.addEventListener('submit',async event=>{
+  const form=event.target;
+  if(form.id!=='plan-reminder-review')return;
+  event.preventDefault();event.stopImmediatePropagation();
+  const ids=new FormData(form).getAll('reminder');
+  const status=form.querySelector('.form-error');
+  if(!ids.length||ids.length>20){status.textContent='Chọn từ 1 đến 20 lời nhắc.';return;}
+  const button=form.querySelector('button');button.disabled=true;
+  try{
+   const result=await H.api('/care/learner-reminders',{method:'POST',body:{ids}});
+   H.closeModal();H.toast(`Đã gửi ${result.sent} · Bỏ qua ${result.skipped} · Cần kiểm tra ${result.review}`,result.review>0);
+  }catch(error){status.textContent=error.message;button.disabled=false;}
+ },true);
  window.addEventListener('message',async event=>{const frame=document.querySelector('.plan-editor-frame');if(event.origin!==location.origin||event.source!==frame?.contentWindow||event.data?.handoffId!==selected)return;if(event.data.type==='taophacdo:dirty'){dirty=true;return;}if(event.data.type==='taophacdo:plan-saved'){dirty=false;await H.refresh(false);const step=document.querySelector('.plan-steps .current');if(step)step.textContent='✓ Phác đồ đã lưu';const actions=document.querySelector('.page-head .row');if(actions&&!actions.querySelector('[data-plan=export]'))actions.insertAdjacentHTML('beforeend','<button class="btn" data-plan="export" data-id="'+esc(selected)+'">Xuất hồ sơ bàn giao</button>');H.toast('Đã lưu phác đồ và cập nhật hành trình học viên.');}if(event.data.type==='taophacdo:return'){if(dirty&&!window.confirm('Phác đồ chưa lưu. Quay lại?'))return;dirty=false;selected=null;if(fromChat){fromChat=false;if(returnConversation)H.openConversation(returnConversation);else H.navigate('inbox');}else await H.refresh();}});
 }
