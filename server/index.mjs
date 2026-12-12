@@ -9,9 +9,10 @@ import {workerScheduler} from './worker-scheduler.mjs';
 import {issueLearnerApproval,redeemLearnerApproval,logLearnerVideo} from './plan-learner-actions.mjs';
 import {planProxyRequest} from './plan-proxy.mjs';
 import {readLegacyAccessSource} from './access-source.mjs';
-import {withAccess,assertAccess,assertManageAccess,accessSnapshot,mutateAccess,importLegacyAccess,accessConfig} from './access-control.mjs';
+import {withAccess,assertAccess,assertManageAccess,accessSnapshot,mutateAccess,importLegacyAccess,accessConfig,hasAccess} from './access-control.mjs';
 import {guardAccessRequest,guardPlanCustomerWrite,scopeAccessState} from './access-guard.mjs';
-import {cachedDirectoryLearners,journeyLearnerSource,refreshDirectoryLearners} from './learner-directory-source.mjs';
+import {cachedDirectoryLearners,directoryLearnerSource,journeyLearnerSource,refreshDirectoryLearners} from './learner-directory-source.mjs';
+import {readPlanRoster,planCatalogGroups,planRosterChanged} from './plan-roster.mjs';
 import {customerDirectory} from './customer-directory.mjs';
 import {realtimeRevision} from './realtime-revision.mjs';
 import {recoverPublicationPermalink,recoverMissingPermalinks} from './publication-permalink.mjs';
@@ -159,15 +160,29 @@ async function dispatch(req, res, url, user, input) {
   const mediaResult = await mediaRoute(path, method, input, user); if (mediaResult !== undefined) return mediaResult;
   if(path==='/api/plans/catalog'&&method==='GET'){
     res.setHeader('Cache-Control','no-store');
+    if(url.searchParams.get('view')==='groups'){
+      const [catalog,source]=await Promise.all([readPlanCatalog(),hasAccess(user,'plan.view_students')?directoryLearnerSource():null]);
+      return {groups:planCatalogGroups(catalog.tasks,source?.ready&&!source.disabled?source:null),warning:catalog.warning};
+    }
     const {tasks,warning}=await readPlanCatalog();
+    const date=url.searchParams.get('date');
+    if(date)return {tasks:tasks.filter(task=>task.video_date===date),warning};
     return {tasks,warning};
+  }
+  if(path==='/api/plans/learners'&&method==='GET'){
+    res.setHeader('Cache-Control','no-store');
+    return readPlanRoster(overviewAggregates,url.searchParams,hasAccess(user,'plan.view_financials'));
   }
   const planResult = await planRoute(path, method, input, user, url); if (planResult !== undefined) return planResult;
   const integrated = await supabaseRoute(path, method, input, user); if (integrated !== undefined) return integrated;
   const chatResult = await chatRoute(path, method, input, user, url); if (chatResult !== undefined) return chatResult;
   const contextResult = contextRoute(path, method, input, user); if (contextResult !== undefined) return contextResult;
   const learnerAutomation = await learnerAutomationRoute(path, method, input, user); if (learnerAutomation !== undefined) return learnerAutomation;
-  const learnerResult = await learnerRoute(path, method, input, user); if (learnerResult !== undefined) return learnerResult;
+  const learnerResult = await learnerRoute(path, method, input, user);
+  if (learnerResult !== undefined) {
+    if(method==='PATCH')planRosterChanged();
+    return learnerResult;
+  }
   const careResult = await care.careRoute(path, method, input, user); if (careResult !== undefined) return careResult;
   // Enforce team/customer scope on object routes, including writes by guessed IDs.
   const object = path.match(/^\/api\/(conversations|contents|publications|orders|shipments|customers)\/([^/]+)/);
@@ -232,6 +247,7 @@ async function dispatch(req, res, url, user, input) {
       }
       domain.fail(failure?.last_error?'Không kết nối được nguồn học viên Supabase. Vui lòng thử lại.':'Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);
     }
+    if(Date.now()-result.updatedAt>=30000)void refreshLearnerOverview(overviewAggregates).catch(()=>{});
     const source=cachedDirectoryLearners();
     const {openedLearnerIds,...aggregate}=result;
     return {...aggregate,...(management?{openedLearnerIds}:{}),
@@ -289,6 +305,7 @@ async function dispatch(req, res, url, user, input) {
         const r = await fetch(targetUrl, {...opts, signal:AbortSignal.timeout(30000)});
         const responseBody = Buffer.from(await r.arrayBuffer());
         if (writing && proxy.table === 'customers' && opts.method === 'PATCH' && r.ok && responseBody.toString() === '[]') domain.fail('Phác đồ vừa thay đổi. Mở lại để cập nhật.', 409);
+        if(writing&&proxy.table==='customers'&&r.ok)planRosterChanged();
         return {status:r.status,contentType:r.headers.get('content-type')||'application/json',body:responseBody};
       } finally {
         if(writing){

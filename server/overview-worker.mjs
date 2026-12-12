@@ -1,7 +1,7 @@
 import {all,getSupabaseHeaders,SUPABASE_URL} from './store.mjs';
 import {planProducts} from './product-catalog.mjs';
 import {summarizeLearnerOverview} from './overview-source.mjs';
-import {refreshDirectoryLearners} from './learner-directory-source.mjs';
+import {learnerDirectoryTtl,refreshDirectoryLearners} from './learner-directory-source.mjs';
 import {planActionRequest,planServiceRequest} from './plan-service-request.mjs';
 
 async function openedToday(date){
@@ -14,11 +14,11 @@ async function openedToday(date){
  }
  throw Error('Chưa đọc hết nhật ký xem video.');
 }
-export async function refreshLearnerOverview(store,{retry=false}={}){
+export async function refreshLearnerOverview(store,{retry=false,source:provided}={}){
  if(process.env.PLAN_REMOTE_CATALOG==='0')return;
- const key='learners:v1',prior=store.failure(key),interval=retry?10000:60000;
+ const key='learners:v1',prior=store.failure(key),interval=retry?10000:learnerDirectoryTtl;
  if(prior?.last_error&&Date.now()-prior.last_attempt_at<interval)return store.read(key);
- const source=await refreshDirectoryLearners({minInterval:interval});
+ const source=provided||await refreshDirectoryLearners({minInterval:interval});
  return store.refresh(key,async()=>{
   if(!source||source.refreshFailed||source.stale)throw Error('Không kết nối được nguồn học viên Supabase.');
   return summarizeLearnerOverview(source.rows,planProducts(all('products'),{includeInactive:true}),Date.now(),openedToday);
