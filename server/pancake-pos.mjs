@@ -11,7 +11,7 @@ import {permission} from './domain.mjs';
 import {assertCustomer} from './taophacdo.mjs';
 
 const fail=(message,status=400)=>{throw Object.assign(Error(message),{status});};
-const refreshShip=(...args)=>inbound(()=>refreshPosShipment(...args));
+const refreshShip=(accountId,order,row)=>inbound(()=>refreshPosShipment(accountId,order.id,row,{order}));
 const shippingOptionCache=new Map();
 const statusUpdates=new Set();
 const kinds=['products','customers','orders'];
@@ -92,8 +92,8 @@ export async function applyPosRow(a,kind,row,{force=false}={}){
   saveLink(a,kind,current.id,row,{localHash:link?.localHash,remoteHash:link?.remoteHash});job(a,kind,current.id,{state:'conflict',error:'Dữ liệu hai bên khác nhau. Chọn bên cần giữ trước khi ghi đè.',remoteTarget:incoming});return {conflict:true};
  }
  // A repeated webhook/poll must never erase a new local edit waiting in the outbox.
- if(current&&!force&&link&&hash(local)!==link.localHash&&hash(incoming)===link.remoteHash){if(kind==='orders'){refreshShip(a.id,current.id,row);if(!printChanged(kind,current,link)&&String(current.printNote||'')!==String(row.note_print||''))inbound(()=>put('orders',{...current,printNote:row.note_print||''}));if(hash(link.remote)!==hash(row))saveLink(a,kind,current.id,row);}return {pending:true};}
- if(current&&link&&!force&&link.remoteHash===hash(incoming)){if(kind==='orders'){refreshShip(a.id,current.id,row);if(!printChanged(kind,current,link)&&String(current.printNote||'')!==String(row.note_print||''))inbound(()=>put('orders',{...current,printNote:row.note_print||''}));if(hash(link.remote)!==hash(row))saveLink(a,kind,current.id,row);}return {unchanged:true};}
+ if(current&&!force&&link&&hash(local)!==link.localHash&&hash(incoming)===link.remoteHash){if(kind==='orders'){refreshShip(a.id,current,row);if(!printChanged(kind,current,link)&&String(current.printNote||'')!==String(row.note_print||''))inbound(()=>put('orders',{...current,printNote:row.note_print||''}));if(hash(link.remote)!==hash(row))saveLink(a,kind,current.id,row);}return {pending:true};}
+ if(current&&link&&!force&&link.remoteHash===hash(incoming)){if(kind==='orders'){refreshShip(a.id,current,row);if(!printChanged(kind,current,link)&&String(current.printNote||'')!==String(row.note_print||''))inbound(()=>put('orders',{...current,printNote:row.note_print||''}));if(hash(link.remote)!==hash(row))saveLink(a,kind,current.id,row);}return {unchanged:true};}
  const id=current?.id||'pos:'+a.id+':'+kind+':'+rid;
  inbound(()=>{
   if(kind==='orders'){
@@ -104,7 +104,7 @@ export async function applyPosRow(a,kind,row,{force=false}={}){
   }
   const saved=put(kind,{...current,...mapped,id,...(!current?{posSourceAccountId:a.id,createdBy:a.ownerId,tags:[],...(kind==='orders'?{code:orderCode(row)||'POS-'+a.shopId+'-'+rid,source:'Pancake POS',createdAt:row.inserted_at}:{}),...(kind==='products'?{stock:Math.max(0,trackedStock(a,row)),reserved:0}:{} )}:{}),...(kind==='products'?{posAvailableStock:trackedStock(a,row),posStockUpdatedAt:now()}:{}),posSyncedAt:now()});
   saveLink(a,kind,id,row,{localHash:hash(fields(kind,saved)),remoteHash:hash(incoming),syncedAt:now()});
-  if(kind==='orders')refreshShip(a.id,id,row);
+  if(kind==='orders')refreshPosShipment(a.id,id,row,{order:saved,previous:current});
  });return {imported:true};
 }
 
@@ -170,7 +170,7 @@ async function push(a,j,request){
   if(!saved)throw Object.assign(Error('POS đã nhận yêu cầu nhưng chưa đối chiếu được bản ghi. Không tự gửi tạo lại.'),{unknown:true});
   if(!link&&j.kind==='customers'&&local.email){await r(root(a)+'/customers/'+encodeURIComponent(remoteId('customers',saved)),{method:'PUT',body:{customer:{...saved,emails:[local.email]}}});saved=rowsIn(await r(root(a)+'/customers/'+encodeURIComponent(remoteId('customers',saved))));}
   if(j.inventory&&j.kind==='products'){const sid=remoteId('products',saved);await r(root(a)+'/variations/'+encodeURIComponent(sid)+'/update_quantity',{method:'POST',body:{variations_warehouses:[{warehouse_id:a.warehouseId,remain_quantity:j.inventory.quantity}]}});saved=await remoteCurrent(a,'products',{remoteId:sid},r);if(!saved||trackedStock(a,saved)!==j.inventory.quantity)throw Object.assign(Error('Tồn kho đọc lại từ POS chưa khớp số lượng đã gửi. Cần đối soát.'),{unknown:true});}
-  if(j.kind==='orders')refreshShip(a.id,current.id,saved);
+  if(j.kind==='orders')refreshShip(a.id,current,saved);
   const remoteFields=comparable(a,j.kind,saved,current);
   if(j.kind==='orders'&&current.status==='confirmed'&&!current.posTracking&&[1,8,9,2,3].includes(Number(saved.status))&&String(saved.note_print||'')===String(current.printNote||'')){
    const business=v=>{const {status,tracking,...rest}=v;return rest;};

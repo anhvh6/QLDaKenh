@@ -39,6 +39,7 @@ import {addressCatalog,resolveOrderAddress,validateOrderAddress} from './order-a
 import {planProducts} from './product-catalog.mjs';
 import {updateConversationTags} from './conversation-tag-update.mjs';
 import {commentPresentation} from './comment-presentation.mjs';
+import {orderStatusMessageRoute} from './order-status-messages.mjs';
 import {trackingNotificationRoute,recoverTrackingNotifications} from './order-tracking-notifications.mjs';
 import {backfillCopyHistory} from './copy-history.mjs';
 import {serveFrontendFile} from './frontend-files.mjs';
@@ -134,6 +135,7 @@ async function dispatch(req, res, url, user, input) {
   const editedOrder=orderEditorRoute(path,method,input,user);if(editedOrder!==undefined)return editedOrder;
   if(path==='/api/orders/workspace'&&method==='GET')return orderWorkspaceState(user);
   if(path==='/api/orders/workspace'&&method==='PUT')return saveOrderWorkspace(user,input);
+  const statusMessages=orderStatusMessageRoute(path,method,input,user);if(statusMessages!==undefined)return statusMessages;
   const trackingMessage=await trackingNotificationRoute(path,method,input,user);if(trackingMessage!==undefined)return trackingMessage;
   const comments=await commentsRoute(path,method,input,user);if(comments!==undefined)return comments;
   if(path==='/api/copy/automation/state'&&method==='GET'){

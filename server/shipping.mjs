@@ -10,6 +10,7 @@ import {readFileSync} from 'node:fs';
 import {db,all,get,put,secret,saveSecret,transaction,audit,now,uid} from './store.mjs';
 import {permission,fail,required,number,orderAction} from './domain.mjs';
 import {assertCustomer} from './taophacdo.mjs';
+import {recordOrderStatusMessage} from './order-status-messages.mjs';
 import {vtpRequest,providerDate,mappedStatus} from './viettelpost.mjs';
 db.exec(readFileSync(new URL('../docs/shipping-storage.sqlite.sql',import.meta.url),'utf8'));
 db.prepare("UPDATE shipping_requests SET state='unknown',error='Máy chủ khởi động lại. Kiểm tra trên Viettel Post trước khi gửi lại.' WHERE state='sending'").run();
@@ -170,7 +171,8 @@ function applyEvent(s,event){const p=JSON.parse(event.payload),at=event.occurred
  }
  if(next.status==='delivered')orderStatus='delivered';if(next.status==='returned')orderStatus='return_pending_check';
  if(next.status==='cancelled'&&!s.inventoryDispatched&&o.status==='confirmed'){for(const i of o.items.filter(i=>!i.productType||i.productType==='physical')){const product=get('products',i.productId);if(product.reserved<i.quantity)fail('Lượng hàng giữ không khớp.',409);put('products',{...product,reserved:product.reserved-i.quantity});put('stock',{productId:product.id,orderId:o.id,reservedDelta:-i.quantity,delta:0,type:'release',actor:'viettelpost'});}orderStatus='cancelled';}
- put('orders',{...get('orders',o.id),status:orderStatus,shippingState:next.status});
+ const updated=put('orders',{...get('orders',o.id),status:orderStatus,shippingState:next.status});
+ recordOrderStatusMessage(updated,o,{shipment:next,previousShipment:s});
  audit('viettelpost','shipping_event',s.id,{eventId:event.id,carrierStatus:event.status_code});
 }
 export async function shippingRoute(path,method,input,user,request=vtpRequest){

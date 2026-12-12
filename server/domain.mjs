@@ -1,3 +1,4 @@
+import {recordOrderStatusMessage} from './order-status-messages.mjs';
 import {reviewedTikTokChoice} from './tiktok-review.mjs';
 import {resumeSocialVerification,publicationFailure} from './bluesky-read.mjs';
 import {recordConnectionCheck} from './connection-health.mjs';
@@ -186,7 +187,7 @@ export function createOrder(user, input, { allowCustomPrice = false, allowDraftA
     additionalServices:String(input.additionalServices||'').slice(0,100),
     note:String(input.shippingNote||'').slice(0,500)
   }:undefined;
-  return transaction(() => { const pending=input.conversationId?all('orders').find(o=>o.conversationId===input.conversationId&&o.autoDraft&&o.status==='draft'&&!o.items?.length):null; const order = put('orders', { ...pending,addressLocation,parcel,shippingService,shippingOptions,awaitingProducts:false,createdBy:pending?.createdBy||(pending?'system':user.id),lastEditedBy:user.id,fulfillmentTarget:fulfillmentTarget||'', code: pending?.code||'MOC-' + Date.now().toString(36).toUpperCase() + '-' + uid('order').slice(-6).toUpperCase(), customerId: customer.id, receiverName: required(input.recipientName || input.receiverName || customer.name, 'Tên người nhận', 200), items, subtotal, discount, shippingFee, total: subtotal - discount + shippingFee, paid: 0, status: 'draft', paymentStatus: 'unpaid', freeShipping: input.freeShipping === true, bankTransfer: input.bankTransfer === true, transferAmount: input.bankTransfer === true ? number(input.transferAmount ?? subtotal - discount + shippingFee, 'Tiền chuyển khoản', 0, 1e12) : 0, email: String(input.email || customer.email || '').slice(0, 200), requiresShipping: physical, address: physical ? (allowDraftAddress ? String(input.address || customer.address || '').trim().slice(0, 500) : required(input.address || customer.address, 'Địa chỉ', 500)) : '', phone: required(input.phone || customer.phone, 'Số điện thoại', 30), note: String(input.note || '').slice(0, 2000), ...chatOrderSource(input.conversationId,input.sourceMessageId), source: input.source || (input.conversationId?'Hội thoại':'Trực tiếp'), ...(input.salesChannel==='online'?{salesChannel:input.salesChannel}:{}), conversationId: input.conversationId || null, connectionId: input.conversationId ? get('conversations', input.conversationId)?.connectionId : null, contentId: input.conversationId ? get('conversations', input.conversationId)?.contentId : null, sourcePostId: input.conversationId ? get('conversations', input.conversationId)?.postId : null }); syncPaymentOrder(order); if (order.conversationId) { const conv = get('conversations', order.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); put('messages', { conversationId: conv.id, direction: 'note', text: 'Đã tạo đơn ' + order.code + ' · ' + order.total.toLocaleString('vi-VN') + ' ₫ (nháp)', status: 'internal', orderId: order.id, actor: user.id }); } audit(user.id, 'order_created', order.id); return order; });
+  return transaction(() => { const pending=input.conversationId?all('orders').find(o=>o.conversationId===input.conversationId&&o.autoDraft&&o.status==='draft'&&!o.items?.length):null; const order = put('orders', { ...pending,addressLocation,parcel,shippingService,shippingOptions,awaitingProducts:false,createdBy:pending?.createdBy||(pending?'system':user.id),lastEditedBy:user.id,fulfillmentTarget:fulfillmentTarget||'', code: pending?.code||'MOC-' + Date.now().toString(36).toUpperCase() + '-' + uid('order').slice(-6).toUpperCase(), customerId: customer.id, receiverName: required(input.recipientName || input.receiverName || customer.name, 'Tên người nhận', 200), items, subtotal, discount, shippingFee, total: subtotal - discount + shippingFee, paid: 0, status: 'draft', paymentStatus: 'unpaid', freeShipping: input.freeShipping === true, bankTransfer: input.bankTransfer === true, transferAmount: input.bankTransfer === true ? number(input.transferAmount ?? subtotal - discount + shippingFee, 'Tiền chuyển khoản', 0, 1e12) : 0, email: String(input.email || customer.email || '').slice(0, 200), requiresShipping: physical, address: physical ? (allowDraftAddress ? String(input.address || customer.address || '').trim().slice(0, 500) : required(input.address || customer.address, 'Địa chỉ', 500)) : '', phone: required(input.phone || customer.phone, 'Số điện thoại', 30), note: String(input.note || '').slice(0, 2000), ...chatOrderSource(input.conversationId,input.sourceMessageId), source: input.source || (input.conversationId?'Hội thoại':'Trực tiếp'), ...(input.salesChannel==='online'?{salesChannel:input.salesChannel}:{}), conversationId: input.conversationId || null, connectionId: input.conversationId ? get('conversations', input.conversationId)?.connectionId : null, contentId: input.conversationId ? get('conversations', input.conversationId)?.contentId : null, sourcePostId: input.conversationId ? get('conversations', input.conversationId)?.postId : null }); recordOrderStatusMessage(order,pending,{stage:'created'}); syncPaymentOrder(order); if (order.conversationId) { const conv = get('conversations', order.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); put('messages', { conversationId: conv.id, direction: 'note', text: 'Đã tạo đơn ' + order.code + ' · ' + order.total.toLocaleString('vi-VN') + ' ₫ (nháp)', status: 'internal', orderId: order.id, actor: user.id }); } audit(user.id, 'order_created', order.id); return order; });
 }
 function receiptImages(message,chatId){
   if(message?.conversationId!==chatId||message.direction!=='incoming'||message.deletedAt||message.recalledAt)return [];
@@ -226,6 +227,8 @@ export async function readOrderReceipt(user,id,messageId){
 export function orderAction(user, id, input) {
   permission(user, 'orders'); return transaction(() => {
     const o = get('orders', id); if (!o) fail('Không tìm thấy đơn.', 404);
+    const previous={...o};
+    let returnMessageStage;
     if(input.version!==undefined&&Number(input.version)!==o.version)fail('Đơn đã thay đổi. Mở lại trước khi thao tác.',409);
     if (input.action === 'confirm') {
       if (o.status !== 'draft') fail('Chỉ xác nhận đơn nháp.'); if(!o.items?.length)fail('Thêm ít nhất một sản phẩm trước khi xác nhận đơn.'); if (o.requiresShipping) { const customer = get('customers', o.customerId); o.address = required(o.address || customer?.address, 'Địa chỉ giao hàng (bổ sung trong hồ sơ khách hàng)', 500); } for (const item of o.items.filter(i => !i.productType || i.productType === 'physical')) { const p = get('products', item.productId); if (!p || p.stock - (p.reserved || 0) < item.quantity) fail(`Không đủ tồn: ${item.name}.`, 409); put('products', { ...p, reserved: (p.reserved || 0) + item.quantity }); put('stock', { productId: p.id, orderId: id, delta: 0, reservedDelta: item.quantity, type: 'reserve', actor: user.id }); } o.status = 'confirmed';
@@ -263,7 +266,18 @@ export function orderAction(user, id, input) {
       const returns = all('returns').filter(r => r.orderId === id); if (!input.items?.length) fail('Chọn hàng đã nhận và kiểm tra.');
       const returnSeen = new Set(); for (const i of input.items) { if (returnSeen.has(i.productId)) fail('Không lặp sản phẩm trong phiếu hoàn.'); returnSeen.add(i.productId); const original = o.items.find(x => x.productId === i.productId); if (!original) fail('SKU không có trên đơn.'); const returned = returns.flatMap(r => r.items).filter(x => x.productId === i.productId).reduce((s, x) => s + x.quantity, 0); const q = number(i.quantity, 'Số lượng hoàn', 1, original.quantity - returned); const p = get('products', i.productId); if (i.restock && (!original.productType || original.productType === 'physical')) { put('products', { ...p, stock: p.stock + q }); put('stock', { productId: p.id, orderId: id, delta: q, type: 'return', actor: user.id }); } }
       put('returns', { orderId: id, items: input.items, reason: required(input.reason, 'Lý do hoàn', 500), actor: user.id }); o.status = 'partially_returned';
-    } else fail('Hành động đơn không hợp lệ.'); o.paymentStatus = o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid'; if (!o.requiresShipping && o.requiresShipping !== undefined && o.status === 'confirmed' && o.paymentStatus === 'paid') o.status = 'delivered'; const updated = put('orders', o); syncPlanHandoff(updated); syncPaymentOrder(updated); enrollmentFromOrder(updated); audit(user.id, `order_${input.action}`, id); return updated;
+      const returnedItems=[...returns.flatMap(r=>r.items),...input.items];
+      const fullyReturned=o.items.every(item=>returnedItems
+        .filter(line=>line.productId===item.productId)
+        .reduce((quantity,line)=>quantity+Number(line.quantity),0)>=item.quantity);
+      returnMessageStage=fullyReturned?'returned':'partially_returned';
+    } else fail('Hành động đơn không hợp lệ.'); o.paymentStatus = o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid'; if (!o.requiresShipping && o.requiresShipping !== undefined && o.status === 'confirmed' && o.paymentStatus === 'paid') o.status = 'delivered'; const updated = put('orders', o);
+    if(input.action==='confirm')recordOrderStatusMessage(updated,previous,{stage:'confirmed'});
+    else if(input.action==='cancel'){
+      const shipment=all('shipments').find(s=>s.orderId===id&&s.tracking);
+      recordOrderStatusMessage(updated,previous,{shipment});
+    }else if(returnMessageStage)recordOrderStatusMessage(updated,previous,{stage:returnMessageStage});
+    syncPlanHandoff(updated); syncPaymentOrder(updated); enrollmentFromOrder(updated); audit(user.id, `order_${input.action}`, id); return updated;
   });
 }
 export async function createShipment(user, id, input) {
@@ -281,7 +295,7 @@ export async function createShipment(user, id, input) {
 }
 export function shipmentAction(user, id, input) {
   permission(user, 'shipping'); return transaction(() => {
-    const s = get('shipments', id); if (!s) fail('Không tìm thấy kiện.', 404); const o = get('orders', s.orderId); const allowed = { pickup_pending: ['in_transit', 'cancelled'], in_transit: ['delivered', 'delivery_failed', 'returning'], delivery_failed: ['in_transit', 'returning'], returning: ['returned'], unknown: ['pickup_pending', 'cancelled'] };
+    const s = get('shipments', id); if (!s) fail('Không tìm thấy kiện.', 404); const o = get('orders', s.orderId); const previousShipment={...s}; const allowed = { pickup_pending: ['in_transit', 'cancelled'], in_transit: ['delivered', 'delivery_failed', 'returning'], delivery_failed: ['in_transit', 'returning'], returning: ['returned'], unknown: ['pickup_pending', 'cancelled'] };
     if (s.carrier === 'viettelpost' && input.action !== 'settle') fail('Trạng thái Viettel Post được nhận từ hãng. Dùng yêu cầu hủy hoặc xác minh vận đơn trong mục Đơn hàng.');
     if (input.action === 'settle') {
       if (!['owner', 'manager'].includes(user.role)) fail('Cần quyền quản lý để đối soát.', 403); if (s.status !== 'delivered' || s.settlement === 'settled') fail('Kiện chưa giao hoặc đã đối soát.'); const amount = number(input.amount, 'Tiền thực nhận'); const expected = Math.max(0, s.cod - s.fee); s.settlement = amount === expected ? 'settled' : 'discrepancy'; s.settledAmount = amount; s.settledAt = now();
@@ -297,7 +311,9 @@ export function shipmentAction(user, id, input) {
       if (next === 'delivered') put('orders', { ...o, status: 'delivered' });
       if (next === 'returned') { for (const i of o.items.filter(i => !i.productType || i.productType === 'physical')) { const p = get('products', i.productId); put('products', { ...p, stock: p.stock + i.quantity }); put('stock', { productId: p.id, orderId: o.id, delta: i.quantity, type: 'returned_checked', actor: user.id }); } put('orders', { ...o, status: 'returned' }); }
       s.status = next; s.history = [...(s.history || []), { status: next, at: now(), actor: user.id }]; if (next === 'delivery_failed') runWorkflows('shipping_failed', { ...s, title: o.code });
-    } syncPlanHandoff(get('orders', o.id)); audit(user.id, 'shipment_updated', id, input.action || input.status); return put('shipments', s);
+    } syncPlanHandoff(get('orders', o.id)); audit(user.id, 'shipment_updated', id, input.action || input.status); const shipment=put('shipments',s);
+    recordOrderStatusMessage(get('orders',o.id),o,{shipment,previousShipment});
+    return shipment;
   });
 }
 export function runWorkflows(trigger, entity) {
