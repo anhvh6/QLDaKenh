@@ -1,6 +1,21 @@
 import {showLearnerProfile} from './learner-profile-ui.js';
 let overviewEntry='';
 let H,selected=null,dirty=false,fromChat=false,returnConversation=null;
+let reminderRead,reminderView=0;
+function readReminders(){
+ const userId=H.state.user?.id;
+ if(reminderRead?.userId===userId&&reminderRead.expires>Date.now())return reminderRead.promise;
+ const entry={userId,expires:Infinity};
+ entry.promise=H.api('/care/learner-reminders',{signal:AbortSignal.timeout(15000)}).then(data=>{
+  entry.expires=Date.now()+15000;
+  return data;
+ },error=>{
+  if(reminderRead===entry)reminderRead=null;
+  throw error;
+ });
+ reminderRead=entry;
+ return entry.promise;
+}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>Number(n||0).toLocaleString('vi-VN')+' ₫';
 export function planPage(){
@@ -21,7 +36,7 @@ export function planPage(){
  const reminders=['owner','manager'].includes(S.user?.role)?'<button type="button" class="btn small" data-plan="review-reminders">Duyệt nhắc gia hạn</button>':'';
  return `<div class="plan-workspace-actions">${reminders}${queue}</div><div class="plan-frame-slot"><div class="plan-frame-loading" role="status"><span class="boot-spinner" aria-hidden="true"></span> Đang tải QL Phác đồ…</div><iframe class="plan-editor-frame" src="/plan-ui/index.html${overviewEntry?'?overview='+encodeURIComponent(overviewEntry):''}#/${overviewEntry==='profit'?'analytics':'dashboard'}" title="Trang chủ taophacdo" allow="clipboard-write"></iframe></div>`;
 }
-export function initPlans(host){H=host;document.addEventListener('load',event=>{if(event.target.matches?.('.plan-frame-slot iframe'))event.target.closest('.plan-frame-slot').classList.add('loaded');},true);window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});document.addEventListener('click',event=>{if(dirty&&event.target.closest('[data-route]')){if(!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn chuyển màn hình?')){event.preventDefault();event.stopImmediatePropagation();}else dirty=false;}if(event.target.closest('[data-route=phacdo]')){overviewEntry='';selected=null;fromChat=false;}},true);document.addEventListener('click',async event=>{const el=event.target.closest('[data-plan]');if(!el)return;event.preventDefault();event.stopImmediatePropagation();const {plan:action,id}=el.dataset;if(dirty&&['list','open','prepare','customer','back-chat'].includes(action)&&!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn rời khỏi trình soạn?'))return;try{
+export function initPlans(host){H=host;window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});document.addEventListener('click',event=>{if(dirty&&event.target.closest('[data-route]')){if(!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn chuyển màn hình?')){event.preventDefault();event.stopImmediatePropagation();}else dirty=false;}if(event.target.closest('[data-route=phacdo]')){overviewEntry='';selected=null;fromChat=false;}},true);document.addEventListener('click',async event=>{const el=event.target.closest('[data-plan]');if(!el)return;event.preventDefault();event.stopImmediatePropagation();const {plan:action,id}=el.dataset;if(dirty&&['list','open','prepare','customer','back-chat'].includes(action)&&!window.confirm('Phác đồ có thay đổi chưa lưu. Bạn muốn rời khỏi trình soạn?'))return;try{
  if(action==='overview'){overviewEntry=id;fromChat=false;selected=null;dirty=false;H.navigate('phacdo');return;}
  if(action==='back-chat'){fromChat=false;selected=null;dirty=false;if(returnConversation)H.openConversation(returnConversation);else H.navigate('inbox');return;}
  if(action==='resolve-fulfillment'){
@@ -34,10 +49,11 @@ export function initPlans(host){H=host;document.addEventListener('load',event=>{
  }
  if(action==='review-reminders'){
   el.disabled=true;
+  const view=++reminderView;
   H.modal('Duyệt nhắc gia hạn','<p role="status">Đang kiểm tra lời nhắc đủ điều kiện…</p>','',true);
   try{
-   const {rows,updatedAt,dailyRenewals,eligibility,eligibleCount,sourceWarning}=await H.api('/care/learner-reminders',{signal:AbortSignal.timeout(15000)});
-   if(document.querySelector('#modal-title')?.textContent!=='Duyệt nhắc gia hạn')return;
+   const {rows,updatedAt,dailyRenewals,eligibility,eligibleCount,sourceWarning}=await readReminders();
+   if(view!==reminderView||document.querySelector('#modal-title')?.textContent!=='Duyệt nhắc gia hạn')return;
    const daily=`<p>Gia hạn hôm nay · ${dailyRenewals.count} lượt · ${money(dailyRenewals.amount)} ghi nhận</p>`;
    const criteria=`<p><strong>${eligibleCount??rows.length} lời nhắc đủ điều kiện.</strong> Cần phác đồ đang hoạt động, trong vòng 7 ngày trước hoặc sau hạn, số điện thoại duy nhất và đúng một hội thoại riêng đang kết nối.</p>`;
    const reasonLabels={unlinked:'chưa liên kết hồ sơ',phone:'thiếu hoặc trùng số điện thoại',chat:'thiếu hoặc có nhiều hội thoại phù hợp',reviewed:'đã ghi nhận lượt nhắc'};
@@ -46,7 +62,7 @@ export function initPlans(host){H=host;document.addEventListener('load',event=>{
    const sourceStatus=sourceWarning?`<p role="status">${esc(sourceWarning)}</p>`:'';
    H.modal('Duyệt nhắc gia hạn',daily+criteria+sourceStatus+reasons+(rows.length?`<form id="plan-reminder-review"><p>Chọn tối đa 20 lời nhắc. Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p><div class="form-error" role="alert"></div>${rows.map(r=>`<label class="check-label"><input name="reminder" type="checkbox" value="${esc(r.id)}"><span><strong>${esc(r.name)} · ${esc(r.channel)}</strong><br>${esc(r.text)}</span></label>`).join('')}<button class="btn primary" type="submit">Duyệt và gửi</button></form>`:'<p>Chưa có lời nhắc đủ điều kiện gửi.</p>'),'',true);
   }catch(error){
-   if(document.querySelector('#modal-title')?.textContent==='Duyệt nhắc gia hạn')H.modal('Duyệt nhắc gia hạn',`<p class="notice" role="alert">${esc(error.message||'Chưa tải được lời nhắc.')}</p><button class="btn" data-plan="review-reminders">Thử lại</button>`,'',true);
+   if(view===reminderView&&document.querySelector('#modal-title')?.textContent==='Duyệt nhắc gia hạn')H.modal('Duyệt nhắc gia hạn',`<p class="notice" role="alert">${esc(error.message||'Chưa tải được lời nhắc.')}</p><button class="btn" data-plan="review-reminders">Thử lại</button>`,'',true);
   }finally{el.disabled=false;}
   return;
  }
@@ -79,10 +95,12 @@ export function initPlans(host){H=host;document.addEventListener('load',event=>{
   const button=form.querySelector('button');button.disabled=true;
   try{
    const result=await H.api('/care/learner-reminders',{method:'POST',body:{ids}});
-   H.closeModal();H.toast(`Đã gửi ${result.sent} · Bỏ qua ${result.skipped} · Cần kiểm tra ${result.review}`,result.review>0);
+   reminderRead=null;H.closeModal();H.toast(`Đã gửi ${result.sent} · Bỏ qua ${result.skipped} · Cần kiểm tra ${result.review}`,result.review>0);
   }catch(error){status.textContent=error.message;button.disabled=false;}
  },true);
  window.addEventListener('message',async event=>{const frame=document.querySelector('.plan-editor-frame');if(event.origin!==location.origin||event.source!==frame?.contentWindow)return;
+ if(event.data?.type==='qld:plan-ready'){frame.closest('.plan-frame-slot')?.classList.add('loaded');return;}
+ if(event.data?.type==='qld:plan-roster-changed'){reminderRead=null;return;}
  if(event.data?.type==='qld:learner-profile'&&frame.closest('.plan-frame-slot')&&['owner','manager'].includes(H.state.user?.role)){
   const id=event.data.id;
   if(typeof id!=='string'||!id||id.length>200)return;

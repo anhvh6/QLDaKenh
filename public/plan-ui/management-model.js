@@ -102,17 +102,52 @@ export function planSourceError(jsx,message,retry){
 
 export const overviewEntry=()=>new URLSearchParams(location.search).get('overview');
 
-let catalogPending;
-export async function readMasterCatalog(){
- if(catalogPending)return catalogPending;
- catalogPending=(async()=>{
-  const response=await fetch('/api/plans/catalog',{cache:'no-store',signal:AbortSignal.timeout(20000)});
+const catalogReads=new Map();
+const toolReads=new Map();
+const accessReads=new Map();
+const detailReads=new Map();
+const productReads=new Map();
+function sharedRead(entries,key,load,ttl=0){
+ const saved=entries.get(key);
+ if(saved&&(!saved.expires||saved.expires>Date.now()))return saved.promise;
+ const entry={promise:Promise.resolve().then(load)};
+ entries.set(key,entry);
+ entry.promise.then(()=>{
+  if(ttl)entry.expires=Date.now()+ttl;
+  else if(entries.get(key)===entry)entries.delete(key);
+ },()=>{if(entries.get(key)===entry)entries.delete(key);});
+ return entry.promise;
+}
+function readCatalog(query,field){
+ return sharedRead(catalogReads,query,async()=>{
+  const response=await fetch('/api/plans/catalog'+query,{cache:'no-store',signal:AbortSignal.timeout(20000)});
   const data=await response.json();
-  if(!response.ok||!Array.isArray(data.tasks)||data.warning)
+  if(!response.ok||!Array.isArray(data[field])||data.warning)
    throw Error(data.warning||data.error||'Chưa tải được nhóm video.');
-  return data.tasks.filter(row=>!row.is_deleted&&row.video_date);
- })().finally(()=>{catalogPending=null;});
- return catalogPending;
+  return data[field];
+ },15000);
+}
+export async function readMasterCatalog(date){
+ const tasks=await readCatalog(date?'?date='+encodeURIComponent(date):'','tasks');
+ return tasks.filter(row=>!row.is_deleted&&row.video_date);
+}
+export const readPlanCatalogGroups=()=>readCatalog('?view=groups','groups');
+export function readPlanAccess(){
+ return sharedRead(accessReads,'session',async()=>{
+  const response=await fetch('/api/access/me',{cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error('Phiên đăng nhập không hợp lệ');
+  return response.json();
+ });
+}
+export const readPlanToolLearners=load=>sharedRead(toolReads,load,load,15000);
+export const readPlanDetail=(id,load)=>sharedRead(detailReads,id,()=>load(id));
+export const readPlanProducts=load=>sharedRead(productReads,load,load);
+export function invalidatePlanCatalogReads(){catalogReads.clear();}
+export function invalidatePlanDataReads(){
+ toolReads.clear();
+ detailReads.clear();
+ productReads.clear();
+ invalidatePlanCatalogReads();
 }
 
 export function openWorkspaceLearner(id){

@@ -12,7 +12,8 @@ export async function computeLearnerOverview(readPage,products,time=Date.now(),r
  throw Error('Chưa tổng hợp hết dữ liệu; giữ kết quả lần cập nhật trước.');
 }
 export async function summarizeLearnerOverview(rows,products,time,readAttendance){
- const data=rows.map(c=>({...c,raw_backup:{video_open_dates:c.video_open_dates,last_video_open_time:c.last_video_open_time}}));
+ const data=rows.map(c=>({...c,is_customized:c.is_customized===1||c.is_customized===true,
+  raw_backup:{video_open_dates:c.video_open_dates,last_video_open_time:c.last_video_open_time}}));
  let attended,attendanceWarning;
  if(readAttendance){
   try{attended=await readAttendance(calendarDayKey(new Date(time).toISOString()));}
