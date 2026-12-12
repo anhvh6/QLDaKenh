@@ -8,11 +8,17 @@ Chọn môi trường thật hoặc sandbox và chọn kho gửi. Sandbox cần 
 
 ## Gửi đơn
 
-Cả màn hình Đơn hàng, Tạo đơn nhanh trong chat và Đơn hàng từ hồ sơ học viên đều có phần vận chuyển. Để trống tài khoản để lưu nháp. Chọn tài khoản, nhập người nhận, địa chỉ đầy đủ, khối lượng gram, kích thước cm, giá trị hàng, COD, dịch vụ và loại thu hộ để tạo đơn và gửi sang hãng. Lấy dịch vụ/cước trước khi gửi. Đây là cước dự kiến, không tự thay đổi phí ship khách trả.
+Tạo đơn ở mục Đơn hàng, trong chat hoặc từ hồ sơ học viên. Với hàng vật lý, chọn tài khoản Viettel Post, nhập địa chỉ và kích thước kiện để xem cước dự kiến. Hệ thống lưu đơn và thông tin kiện trong QLDaKenh. Với địa chỉ ba cấp, hệ thống dùng `getPriceAll` để liệt kê dịch vụ và `getPrice` để kiểm tra cước cho dịch vụ đã chọn. Với địa chỉ hai cấp, xem cước từ `getPriceAllNlp`. Cước dự kiến của hãng không tự thay đổi phí shop đã ghi cho khách.
 
-Viettel Post `ORDER_PAYMENT`: 1 không thu hộ; 2 thu hộ hàng và cước; 3 thu hộ hàng, shop trả cước; 4 chỉ thu cước, không thu hộ hàng. Hệ thống mặc định loại 3, cấm COD dương với loại 1/4. COD không được vượt tiền còn phải thu của đơn. Chỉ các sản phẩm vật lý được đưa vào kiện. Đơn khóa học/dịch vụ giữ quy trình thanh toán riêng.
+Trong chi tiết đơn, quản lý ghi nhận chuyển khoản thực nhận và mã giao dịch. Khi sổ thanh toán đủ tổng tiền đơn bằng chuyển khoản, chọn **Tạo vận đơn Viettel Post**. Hãng nhận `ORDER_PAYMENT=1` khi shop chi trả cước hoặc phí ship đã được ghi trong số tiền khách chuyển, và `4` khi khách trả cước cho hãng lúc nhận. COD tiền hàng luôn bằng 0. Đơn khóa học/dịch vụ tiếp tục quy trình xác nhận riêng.
 
-Luồng gửi giữ tồn kho, ghi yêu cầu bền vững rồi gọi `createOrderNlp` với mã tham chiếu và `CHECK_UNIQUE=true`. Không tự gửi lại khi timeout/HTTP 5xx/kết quả chưa rõ; hiển thị đơn đã lưu để kiểm tra. Webhook xác thực có mã tham chiếu tương ứng có thể khôi phục kết quả. Hoặc nhân viên kiểm tra ở hãng và dùng Xác minh vận đơn. Khi hãng từ chối rõ ràng, có thể sửa thông tin và gửi lại trên đơn đã lưu.
+Máy chủ giữ tồn, ghi yêu cầu và gọi `createOrder` với mã tham chiếu của đơn và `CHECK_UNIQUE=true`. Nếu mất phản hồi, dùng webhook hoặc **Xác minh vận đơn** trên bản ghi đã lưu để đối soát. Nếu hãng từ chối rõ ràng, sửa thông tin và gửi lại từ cùng đơn.
+
+Các kết nối, đơn và dữ liệu đồng bộ Pancake POS cũ vẫn lưu để tra cứu lịch sử. QLDaKenh đã dừng gửi, nhận webhook và chạy đồng bộ POS. Đơn từng gửi POS cần đối soát trước khi chuyển sang Viettel Post.
+
+## Duyệt tin nhắn báo mã vận đơn
+
+Với đơn có hội thoại riêng của khách, sau khi hãng cấp mã, QLDaKenh mở bản xem trước gồm người nhận, kênh chat, mã đơn và mã vận đơn. Có thể mở lại bằng **Duyệt tin báo khách** trong chi tiết đơn. Chọn **Duyệt và gửi cho khách** để gửi mẫu trực tiếp vào hội thoại. Máy chủ kiểm tra lại quyền, nội dung và hội thoại khi gửi và lưu kết quả theo đơn và mã vận đơn. Vận đơn sandbox hiển thị bản xem trước. Nếu lần gửi chưa rõ kết quả, kiểm tra hội thoại trước khi thao tác tiếp.
 
 ## Nhận trạng thái
 
@@ -66,4 +72,4 @@ Sao lưu toàn bộ SQLite cùng `encryption.key` và uploads theo quy trình hi
 
 ## Xác minh
 
-`npm run check`, `node --test --test-concurrency=1 tests/*.test.mjs`, `npm run test:shipping-ui`. Các bài kiểm tra gọi adapter giả để không tạo vận đơn thật. Vận hành thật còn cần token hợp lệ, kho gửi đầy đủ, webhook được hãng đăng ký và kiểm tra một đơn thật được chọn bởi shop. Không đánh dấu tài khoản thật đã kết nối hoặc webhook đã được hãng duyệt chỉ vì các bài kiểm tra giả đạt.
+Chạy `npm run check`, `npm run test` và `npm run test:shipping-ui`. Bộ kiểm thử Viettel Post dùng phản hồi hãng giả lập và bộ kiểm thử tin báo vận đơn dùng bộ gửi tin giả lập.

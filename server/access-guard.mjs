@@ -33,11 +33,12 @@ export function guardAccessRequest(user,path,method,url,input={}){
  if(path==='/api/overview/learners'&&url.searchParams.get('scope')==='management'){
   require('menu.phacdo');require('plan.view_students');return;
  }
+ if(/^\/api\/shipping\/shipments\/[^/]+\/customer-message$/.test(path)){require('menu.orders');require('menu.inbox');}
  const groups=[[/^\/api\/(contents|publications|copy)(\/|$)/,'content'],[/^\/api\/campaigns(\/|$)/,'campaigns'],[/^\/api\/comments(\/|$)/,'comments'],[/^\/api\/(chat|conversations|messages)(\/|$)/,'inbox'],[/^\/api\/products(\/|$)/,'products'],[/^\/api\/(orders|order-address)(\/|$)/,'orders'],[/^\/api\/(reports|overview|system\/metrics)(\/|$)/,'reports'],[/^\/api\/plans(\/|$)/,'phacdo']];
  for(const [pattern,menu]of groups)if(pattern.test(path)){if(menu==='inbox'&&(conversation||hasAccess(user,'menu.comments')))break;require('menu.'+menu);break;}
  const record=path.match(/^\/api\/records\/([^/]+)/);if(record){const menu={contents:'content',publications:'content',campaigns:'campaigns',products:'products',orders:'orders',conversations:'inbox',messages:'inbox'}[record[1]];if(menu)require('menu.'+menu);}
  if(path.startsWith('/api/plans/'))require('plan.'+(write?'edit_plan':'view_plan'));
- const setting=[[/^\/api\/(connections|oauth)/,'all'],[/^\/api\/chatbots?/,'chatbot'],[/^\/api\/(teams|channel-teams)/,'care-admin'],[/^\/api\/(backup|export|audit)/,'data'],[/^\/api\/customers\/directory/,'customers'],[/^\/api\/quick-replies/,'quick-replies'],[/^\/api\/conversation-tags/,'conversation-tags'],[/^\/api\/pancake/,'pancake-pos'],[/^\/api\/taophacdo/,'integration']].find(([p])=>p.test(path));
+ const setting=[[/^\/api\/(connections|oauth)/,'all'],[/^\/api\/chatbots?/,'chatbot'],[/^\/api\/(teams|channel-teams)/,'care-admin'],[/^\/api\/(backup|export|audit)/,'data'],[/^\/api\/customers\/directory/,'customers'],[/^\/api\/quick-replies/,'quick-replies'],[/^\/api\/conversation-tags/,'conversation-tags'],[/^\/api\/shipping\/accounts/,'shipping-accounts'],[/^\/api\/taophacdo/,'integration']].find(([p])=>p.test(path));
  if(setting){require('menu.settings');require('settings.'+setting[1]);}
 }
 export async function guardPlanCustomerWrite(user,method,url,input,read){

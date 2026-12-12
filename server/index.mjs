@@ -39,7 +39,7 @@ import {addressCatalog,resolveOrderAddress,validateOrderAddress} from './order-a
 import {planProducts} from './product-catalog.mjs';
 import {updateConversationTags} from './conversation-tag-update.mjs';
 import {commentPresentation} from './comment-presentation.mjs';
-import {trackingNotificationTick,recoverTrackingNotifications} from './order-tracking-notifications.mjs';
+import {trackingNotificationRoute,recoverTrackingNotifications} from './order-tracking-notifications.mjs';
 import {backfillCopyHistory} from './copy-history.mjs';
 import {serveFrontendFile} from './frontend-files.mjs';
 import {dashboardMessages} from './dashboard-state.mjs';
@@ -49,7 +49,6 @@ import {orderEditorRoute} from './order-editor.mjs';
 import {orderWorkspaceState,saveOrderWorkspace,orderPOSFields} from './order-workspace.mjs';
 import {orderRoutingState,saveOrderRouting} from './order-routing.mjs';
 import {createSystemMonitor} from './system-metrics.mjs';
-import {posRoute,posState,posTick,recoverPosJobs,receivePosWebhook} from './pancake-pos.mjs';
 import {automationRoute,automationTick,recoverAutomation} from './copy-automation.mjs';
 import {commentsRoute,commentsTick} from './comments.mjs';
 import { ingestFacebookEvents, facebookChatTick } from './facebook-chat.mjs';
@@ -135,7 +134,7 @@ async function dispatch(req, res, url, user, input) {
   const editedOrder=orderEditorRoute(path,method,input,user);if(editedOrder!==undefined)return editedOrder;
   if(path==='/api/orders/workspace'&&method==='GET')return orderWorkspaceState(user);
   if(path==='/api/orders/workspace'&&method==='PUT')return saveOrderWorkspace(user,input);
-  const pos=await posRoute(path,method,input,user,url);if(pos!==undefined)return pos;
+  const trackingMessage=await trackingNotificationRoute(path,method,input,user);if(trackingMessage!==undefined)return trackingMessage;
   const comments=await commentsRoute(path,method,input,user);if(comments!==undefined)return comments;
   if(path==='/api/copy/automation/state'&&method==='GET'){
     const revision=createHash('sha256').update(stateRevision()+':'+user.id+':'+user.role).digest('hex'),key='copy-state:'+user.id+':'+user.role;
@@ -210,7 +209,7 @@ async function dispatch(req, res, url, user, input) {
     state.studentCareSettings = get('settings', 'student-care') || { version: 0, stages: {} };
     state.settings = get('settings', 'general') || { id: 'general', name: 'Mộc Workspace', timezone: 'Asia/Ho_Chi_Minh' };
     if (user.role !== 'owner') state.connections = state.connections.map(({ accountId, apiVersion, ...c }) => c);
-    state.orderWorkspace=orderWorkspaceState(user);state.orders=orderPOSFields(state.orders);state.orderRouting=orderRoutingState();state.pancakePOS=posState(user);state.carrierOrders = carrierOrdersState(user); state.shippingAccounts = shippingState(user); state.integrations = { ai: !!secret('ai').token, aiModel: secret('ai').model || '', ghn: !!secret('shipping').token };
+    state.orderWorkspace=orderWorkspaceState(user);state.orders=orderPOSFields(state.orders);state.orderRouting=orderRoutingState();state.carrierOrders = carrierOrdersState(user); state.shippingAccounts = shippingState(user); state.integrations = { ai: !!secret('ai').token, aiModel: secret('ai').model || '', ghn: !!secret('shipping').token };
     state.users = users; state.careSettings = get('settings', 'care') || { slaMinutes: 3 }; state.taophacdo = user.role === 'owner' ? integrationState(user) : null; const scoped=scopeCareChats(care.scopeState(state,user),user);if(snapshotView==='workspace'){const ids=new Set(scoped.conversations.map(c=>c.id));scoped.messageSummaries=dashboardMessages().filter(m=>ids.has(m.conversationId));}const totals=overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role);if(totals?.sourceRevision===dashboardRevision()&&!totals.stale){scoped.dashboardCounts=totals.counts;scoped.operationalReportTotals=totals.reports;}return remember(scoped);
   }
   if(path==='/api/order-routing'&&method==='POST')return saveOrderRouting(user,input);
@@ -407,7 +406,6 @@ export const server = http.createServer(async (req, res) => {
     if (path === '/api/drive/callback' && req.method === 'GET') { await completeDriveOAuth(url); res.writeHead(303, { 'Location': '/?drive=connected#settings', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end(); }
     const publicCopyRoute = path.match(/^\/api\/copy\/public-media\/([\w-]+)$/); if (publicCopyRoute && ['GET', 'HEAD'].includes(req.method)) return serveFile(req, res, publicCopyMedia(publicCopyRoute[1], url.searchParams.get('expires'), url.searchParams.get('token')), false);
     const carrierHook = path.match(/^\/api\/shipping\/webhooks\/viettelpost\/([^/]+)$/); if (carrierHook) { if (req.method !== 'POST') domain.fail('Chỉ chấp nhận POST.', 405); const payload = await body(req, 256000); const result = receiveVtpWebhook(carrierHook[1], req.headers, payload.value); json(res, result); if (!all('carrier_orders').some(o => o.accountId === carrierHook[1] && o.tracking === String(payload.value.DATA.ORDER_NUMBER)) && !all('shipments').some(s => s.accountId === carrierHook[1] && s.tracking === String(payload.value.DATA.ORDER_NUMBER))) void importVtpOrder(carrierHook[1], String(payload.value.DATA.ORDER_NUMBER)).catch(() => { }); return; }
-    const posHook=path.match(/^\/api\/pos\/webhooks\/([^/]+)$/);if(posHook){if(req.method!=='POST')domain.fail('Chỉ chấp nhận POST.',405);return json(res,receivePosWebhook(posHook[1],req.headers,(await body(req,256000)).value));}
     if (path.startsWith('/api/webhooks/')) return await webhook(req, res, url);
     if (path === '/api/events' && req.method === 'GET') { if (!user) domain.fail('Vui lòng đăng nhập.', 401); res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' }); const eventRevision=()=>realtimeRevision(url.searchParams.get('view')); let revision = eventRevision(), lastHeartbeat = Date.now(); res.write('event: ready\ndata: {}\n\n'); const timer = setInterval(() => { if (Date.now() - lastHeartbeat >= 15000) { if (!userFor(req)) { clearInterval(timer); res.end(); return; } lastHeartbeat = Date.now(); res.write(': keepalive\n\n'); } const next = eventRevision(); if (next !== revision) { if (!userFor(req)) { clearInterval(timer); res.end(); return; } revision = next; res.write('event: changed\ndata: {}\n\n'); } }, 1000); req.on('close', () => clearInterval(timer)); return; }
     if (path === '/api/bootstrap') { const setup = !db.prepare('SELECT id FROM users LIMIT 1').get(); return json(res, { setup, user }); }
@@ -484,7 +482,6 @@ function start() {
   recoverCopyJobs();
   recoverCustomerReminders();
   recoverAutomation();
-  recoverPosJobs();
   recoverCommunication();
   recoverTrackingNotifications();
 
@@ -507,9 +504,7 @@ function start() {
     monitored('customerReminderTick',5000,customerReminderTick),
     monitored('commentsTick',15000,commentsTick,{startNow:true}),
     monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
-    monitored('posTick',1000,posTick),
     monitored('communicationTick',1000,communicationTick),
-    monitored('trackingNotificationTick',2000,trackingNotificationTick),
     {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
     {name:'Paid plan fulfillment',interval:15000,run:fulfillPaidPlans},
     {name:'Plan renewal reminders',interval:60000,run:planRenewalTick},

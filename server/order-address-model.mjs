@@ -6,7 +6,7 @@ export function locationFromSelection(input,provinces,districts,wards){
  if(!p||input.format==='old'&&!d||!w||w.provinceId&&w.provinceId!==p.id||d?.provinceId&&d.provinceId!==p.id||d&&w.districtId&&w.districtId!==d.id)throw Object.assign(Error('Khu vực không khớp danh mục. Chọn lại tỉnh/thành, quận/huyện và phường/xã.'),{status:400});
  const street=String(input.street||'').trim();if(street.length<3||street.length>350)throw Object.assign(Error('Nhập số nhà, ngõ/đường hoặc địa chỉ chi tiết (3–350 ký tự).'),{status:400});
  const area=[w.name,d?.name,p.name].filter(Boolean).join(', '),fullAddress=street+', '+area;if(fullAddress.length>500)throw Object.assign(Error('Địa chỉ quá dài (tối đa 500 ký tự).'),{status:400});
- return {target:input.target||'',provider:input.target?.startsWith('vtp:')?'vtp':'pos',format:input.format,street,provinceId:p.id,provinceName:p.name,districtId:d?.id||'',districtName:d?.name||'',wardId:w.id,wardName:w.name,area,fullAddress};
+ return {target:input.target||'',provider:input.target?.startsWith('pos:')?'pos':'vtp',format:input.format,street,provinceId:p.id,provinceName:p.name,districtId:d?.id||'',districtName:d?.name||'',wardId:w.id,wardName:w.name,area,fullAddress};
 }
 // Strip only a trailing, explicit administrative suffix. Never remove a street
 // just because its name happens to equal a district or ward.

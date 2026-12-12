@@ -55,45 +55,98 @@ function sender(input){return {name:required(input.name,'Tên người gửi',15
 export function shipmentPayload(order,customer,a,input){
  const items=order.items.filter(i=>!i.productType||i.productType==='physical');if(!items.length)fail('Đơn dịch vụ không cần vận chuyển.');
  const from=sender(a.sender||{}),receiverName=required(input.receiverName||order.receiverName||customer?.name,'Tên người nhận',150),receiverPhone=phone(input.receiverPhone||order.phone,'Số điện thoại người nhận'),receiverAddress=required(input.receiverAddress||order.address,'Địa chỉ đầy đủ của người nhận',500);
- const weight=number(input.weight,'Khối lượng kiện (gram)',1,1e6),length=number(input.length||0,'Chiều dài (cm)',0,300),width=number(input.width||0,'Chiều rộng (cm)',0,300),height=number(input.height||0,'Chiều cao (cm)',0,300),policy=collectionPolicy({bankTransfer:order.bankTransfer===true,freeShipping:order.freeShipping===true,total:order.total,paid:order.paid}),payment=number(order.bankTransfer===true||order.freeShipping===true?policy.payment:input.payment||3,'Loại thu hộ',1,4);
+ const weight=number(input.weight,'Khối lượng kiện (gram)',1,1e6),length=number(input.length||0,'Chiều dài (cm)',0,300),width=number(input.width||0,'Chiều rộng (cm)',0,300),height=number(input.height||0,'Chiều cao (cm)',0,300),policy=collectionPolicy({bankTransfer:order.bankTransfer===true,freeShipping:order.freeShipping===true,shippingFee:order.shippingFee,total:order.total,paid:order.paid}),payment=number(order.bankTransfer===true||order.freeShipping===true?policy.payment:input.payment||3,'Loại thu hộ',1,4);
  const service=required(input.service,'Dịch vụ Viettel Post',50);if(!/^[A-Z0-9_, -]+$/.test(service))fail('Mã dịch vụ không hợp lệ.');
- const remaining=Math.max(0,order.total-order.paid),cod=number(order.bankTransfer===true?0:input.cod??remaining,'Tiền thu hộ',0,remaining),value=number(input.declaredValue??order.subtotal,'Giá trị hàng',0,1e9);
+ const remaining=Math.max(0,order.total-order.paid),cod=number(order.bankTransfer===true?0:input.cod??remaining,'Tiền thu hộ',0,remaining),value=number(input.declaredValue??order.shippingOptions?.declaredValue??order.subtotal,'Giá trị hàng',0,1e9);
  if(cod>0&&[1,4].includes(payment))fail('Loại vận đơn không thu hộ tiền hàng: đặt COD bằng 0 hoặc chọn loại 2/3.');
- return {ORDER_NUMBER:order.code,SENDER_FULLNAME:from.name,SENDER_PHONE:from.phone,SENDER_ADDRESS:from.address,PICKUP_DATE:'',PICKUP_CODE:'',DELIVERY_CODE:'',ENABLE_SORT_CODE:false,RECEIVER_FULLNAME:receiverName,RECEIVER_PHONE:receiverPhone,RECEIVER_ADDRESS:receiverAddress,PRODUCT_NAME:items.map(i=>i.name).join(', ').slice(0,250),PRODUCT_QUANTITY:items.reduce((n,i)=>n+i.quantity,0),PRODUCT_PRICE:value,PRODUCT_WEIGHT:weight,PRODUCT_LENGTH:length,PRODUCT_WIDTH:width,PRODUCT_HEIGHT:height,ORDER_PAYMENT:payment,ORDER_SERVICE:service,ORDER_SERVICE_ADD:String(input.additionalServices||'').slice(0,100)||null,PRODUCT_TYPE:'HH',ORDER_NOTE:String(input.shippingNote||order.note||'').slice(0,500),MONEY_COLLECTION:cod,EXTRA_MONEY:0,CHECK_UNIQUE:true,PRODUCT_DETAIL:items.map(i=>({PRODUCT_NAME:i.name,PRODUCT_QUANTITY:i.quantity,PRODUCT_PRICE:i.price,PRODUCT_WEIGHT:get('products',i.productId)?.weight||0}))};
+ return {ORDER_NUMBER:order.code,SENDER_FULLNAME:from.name,SENDER_PHONE:from.phone,SENDER_ADDRESS:from.address,PICKUP_DATE:'',PICKUP_CODE:'',DELIVERY_CODE:'',ENABLE_SORT_CODE:false,RECEIVER_FULLNAME:receiverName,RECEIVER_PHONE:receiverPhone,RECEIVER_ADDRESS:receiverAddress,PRODUCT_NAME:items.map(i=>i.name).join(', ').slice(0,250),PRODUCT_QUANTITY:items.reduce((n,i)=>n+i.quantity,0),PRODUCT_PRICE:value,PRODUCT_WEIGHT:weight,PRODUCT_LENGTH:length,PRODUCT_WIDTH:width,PRODUCT_HEIGHT:height,ORDER_PAYMENT:payment,ORDER_SERVICE:service,ORDER_SERVICE_ADD:String(input.additionalServices??order.shippingOptions?.additionalServices??'').slice(0,100)||null,PRODUCT_TYPE:'HH',ORDER_NOTE:String(input.shippingNote??order.shippingOptions?.note??'').slice(0,500),MONEY_COLLECTION:cod,EXTRA_MONEY:0,CHECK_UNIQUE:true,PRODUCT_DETAIL:items.map(i=>({PRODUCT_NAME:i.name,PRODUCT_QUANTITY:i.quantity,PRODUCT_PRICE:i.price,PRODUCT_WEIGHT:get('products',i.productId)?.weight||0}))};
+}
+function recordedBankTransfer(order){
+ const entries=db.prepare("SELECT data FROM records WHERE kind='payments' AND json_extract(data,'$.orderId')=?")
+  .all(order.id).map(row=>JSON.parse(row.data));
+ return entries.reduce((total,payment)=>{
+  if(payment.type==='payment'&&payment.method==='bank')return total+Number(payment.amount);
+  if(payment.type==='refund')return total+Number(payment.amount);
+  if(payment.type==='reallocation'){
+   const source=get('orders',payment.sourceOrderId);
+   if(source?.paymentAllocatedTo===order.id)return total+Math.min(payment.transferredAmount,recordedBankTransfer(source));
+  }
+  return total;
+ },0);
 }
 export async function dispatchShipment(user,id,input,request=vtpRequest){
- const o=get('orders',id);shippingAccess(user,o);if(o.fulfillmentTarget&&o.fulfillmentTarget!=='vtp:'+input.accountId)fail('Đơn đã chọn nơi xử lý khác. Không gửi đồng thời hai bên.',409);if(!['draft','confirmed'].includes(o.status)||o.requiresShipping===false)fail('Đơn không thể tạo vận đơn.');
- const a=account(input.accountId);verifiedAddress(input,'vtp:'+a.id,input.receiverAddress||o.address);let payload=shipmentPayload(o,get('customers',o.customerId),a,input);
+ const o=get('orders',id);shippingAccess(user,o);if(o.posDispatchRequested||all('pos_links',{readonly:true}).some(link=>link.kind==='orders'&&link.localId===id&&link.remoteId))fail('Đơn đã liên kết với vận đơn cũ. Cần đối soát trước khi gửi Viettel Post.',409);
+ if(o.fulfillmentTarget&&o.fulfillmentTarget!=='vtp:'+input.accountId)fail('Đơn đã chọn nơi xử lý khác. Cập nhật kết nối trên đơn trước khi gửi.',409);if(!['draft','confirmed'].includes(o.status)||o.requiresShipping===false||o.deletedAt)fail('Đơn không thể tạo vận đơn.');
+ if(o.paid<o.total||recordedBankTransfer(o)<o.total)fail('Ghi nhận đủ tiền chuyển khoản của đơn trước khi tạo vận đơn.',409);
+ const a=account(input.accountId),location=verifiedAddress(input,'vtp:'+a.id,input.receiverAddress||o.address);let payload=shipmentPayload({...o,bankTransfer:true},get('customers',o.customerId),a,input);
  if(o.version!==Number(input.version))fail('Đơn đã thay đổi. Tải lại trước khi gửi.',409);
  if(inFlight.has(id))fail('Đang gửi đơn này.',409);
  if(all('shipments').some(s=>s.orderId===id&&s.status!=='cancelled'))fail('Đơn đã có vận đơn hoặc đang chờ xác minh. Kiểm tra trước khi gửi lại.',409);
  const prior=db.prepare('SELECT * FROM shipping_requests WHERE order_id=? AND state IN (\'sending\',\'unknown\',\'accepted\')').get(id);if(prior)fail('Đơn đã gửi hoặc chưa rõ kết quả. Không tự gửi lại.',409);
  const sameReference=db.prepare('SELECT order_id FROM shipping_requests WHERE account_id=? AND reference=?').get(a.id,o.code);if(sameReference&&sameReference.order_id!==id)fail('Mã tham chiếu bị trùng với đơn khác. Kiểm tra mã đơn trước khi gửi.',409);
  inFlight.add(id);let s,requestId;
+ const token=secret(accountSecret(a.id)).token;
  try{
-  payload=await prepareCarrierCreation(a,payload,secret(accountSecret(a.id)).token,request);
+  payload=await prepareCarrierCreation(a,payload,token,request,location);
   if(get('orders',id)?.version!==Number(input.version))fail('Đơn đã thay đổi trong khi lấy báo cước. Tải lại trước khi gửi.',409);
+  if(get('shipping_accounts',a.id)?.version!==a.version)fail('Kết nối Viettel Post đã thay đổi. Kiểm tra lại trước khi gửi.',409);
   transaction(()=>{
    const ref=db.prepare('SELECT order_id,state FROM shipping_requests WHERE account_id=? AND reference=?').get(a.id,o.code);
    if(ref&&(ref.order_id!==id||['sending','unknown','accepted'].includes(ref.state)))fail('Mã tham chiếu đã được sử dụng. Kiểm tra vận đơn trước khi gửi.',409);
-   if(o.status==='draft'){put('orders',{...o,receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS});orderAction(user,id,{action:'confirm'});}put('orders',{...get('orders',id),receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS,shippingAccountId:a.id,shippingService:payload.ORDER_SERVICE,shippingState:'sending',parcel:{weight:payload.PRODUCT_WEIGHT,length:payload.PRODUCT_LENGTH,width:payload.PRODUCT_WIDTH,height:payload.PRODUCT_HEIGHT}});
+   if(o.status==='draft'){put('orders',{...o,receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS});orderAction(user,id,{action:'confirm'});}put('orders',{...get('orders',id),receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS,fulfillmentTarget:'vtp:'+a.id,shippingAccountId:a.id,shippingService:payload.ORDER_SERVICE,shippingOptions:{declaredValue:payload.PRODUCT_PRICE,additionalServices:payload.ORDER_SERVICE_ADD,note:payload.ORDER_NOTE},shippingState:'sending',parcel:{weight:payload.PRODUCT_WEIGHT,length:payload.PRODUCT_LENGTH,width:payload.PRODUCT_WIDTH,height:payload.PRODUCT_HEIGHT}});
    requestId=uid('shipping-request');const existing=db.prepare('SELECT id FROM shipping_requests WHERE account_id=? AND reference=?').get(a.id,o.code);if(existing)requestId=existing.id;
    db.prepare('INSERT OR REPLACE INTO shipping_requests(id,order_id,account_id,reference,state,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(requestId,id,a.id,o.code,'sending',JSON.stringify(payload),now(),now());
-   s=put('shipments',{orderId:id,carrier:'viettelpost',accountId:a.id,environment:a.environment,reference:o.code,requestId,requestEndpoint:'/v2/order/createOrder',status:'creating',cod:payload.MONEY_COLLECTION,fee:0,settlement:'expected',parcel:get('orders',id).parcel,receiver:{name:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS},sender:a.sender,service:payload.ORDER_SERVICE,payment:payload.ORDER_PAYMENT,history:[{status:'creating',at:now(),actor:user.id}]});});
-  let result;try{result=await request(a.environment,'/v2/order/createOrder',{token:secret(accountSecret(a.id)).token,body:payload});if(result?.ORDER_NUMBER&&all('shipments',{readonly:true}).some(row=>row.id!==s.id&&row.accountId===a.id&&row.tracking===String(result.ORDER_NUMBER)))
+   s=put('shipments',{orderId:id,carrier:'viettelpost',carrierName:'Viettel Post',accountId:a.id,environment:a.environment,reference:o.code,requestId,requestEndpoint:'/v2/order/createOrder',status:'creating',cod:payload.MONEY_COLLECTION,fee:0,settlement:'expected',parcel:get('orders',id).parcel,receiver:{name:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS},sender:a.sender,service:payload.ORDER_SERVICE,payment:payload.ORDER_PAYMENT,history:[{status:'creating',at:now(),actor:user.id}]});});
+  let result;try{result=await request(a.environment,'/v2/order/createOrder',{token,body:payload});if(/^[A-Za-z0-9-]{1,100}$/.test(String(result?.ORDER_NUMBER||''))&&all('shipments',{readonly:true}).some(row=>row.id!==s.id&&row.accountId===a.id&&row.tracking===String(result.ORDER_NUMBER)))
     throw Object.assign(Error('Hãng trả mã vận đơn đã có. Cần đối soát trước khi gửi lại.'),{unknown:true});
-   if(!result?.ORDER_NUMBER)throw Object.assign(Error('Hãng chưa trả mã vận đơn. Kiểm tra tại Viettel Post.'),{unknown:true});}catch(error){const state=error.unknown?'unknown':'failed';transaction(()=>{db.prepare('UPDATE shipping_requests SET state=?,error=?,updated_at=? WHERE id=?').run(state,error.message,now(),requestId);put('shipments',{...get('shipments',s.id),status:error.unknown?'unknown':'cancelled',error:error.message,errorDetails:error.diagnostics||null});put('orders',{...get('orders',id),shippingState:state});});throw Object.assign(error,{orderId:id});}
-  return transaction(()=>{db.prepare('UPDATE shipping_requests SET state=?,response=?,error=NULL,updated_at=? WHERE id=?').run('accepted',JSON.stringify(result),now(),requestId);s=put('shipments',{...get('shipments',s.id),tracking:String(result.ORDER_NUMBER),fee:Number(result.MONEY_TOTAL||0),feeBreakdown:result,status:'pickup_pending',history:[...get('shipments',s.id).history,{status:'pickup_pending',at:now(),source:'viettelpost'}]});put('orders',{...get('orders',id),shippingState:'pickup_pending',shipmentId:s.id});audit(user.id,'viettelpost_order_created',s.id,{reference:o.code,tracking:s.tracking});replayEvents(a.id,s.tracking);return get('shipments',s.id);});
+   if(!/^[A-Za-z0-9-]{1,100}$/.test(String(result?.ORDER_NUMBER||'')))throw Object.assign(Error('Hãng chưa trả mã vận đơn. Kiểm tra tại Viettel Post.'),{unknown:true});}catch(error){
+   const state=error.unknown?'unknown':'failed';
+   const recovered=transaction(()=>{
+    db.prepare('UPDATE shipping_requests SET state=?,error=?,updated_at=? WHERE id=?').run(state,error.message,now(),requestId);
+    const shipment=put('shipments',{...get('shipments',s.id),status:error.unknown?'unknown':'cancelled',error:error.message,errorDetails:error.diagnostics||null});
+    put('orders',{...get('orders',id),shippingState:state});
+    if(!error.unknown)return null;
+    const candidates=db.prepare('SELECT DISTINCT tracking FROM shipping_events WHERE account_id=? AND reference=? AND applied=0').all(a.id,o.code);
+    if(candidates.length!==1)return null;
+    const [{tracking}]=candidates;
+    if(!recoverShipmentFromWebhook(shipment,tracking))return null;
+    return get('shipments',shipment.id);
+   });
+   if(recovered)return replayCreatedShipment(recovered);
+   throw Object.assign(error,{orderId:id});
+  }
+  transaction(()=>{
+   db.prepare('UPDATE shipping_requests SET state=?,response=?,error=NULL,updated_at=? WHERE id=?').run('accepted',JSON.stringify(result),now(),requestId);
+   s=put('shipments',{...get('shipments',s.id),tracking:String(result.ORDER_NUMBER),fee:Number(result.MONEY_TOTAL||0),feeBreakdown:result,
+    status:'pickup_pending',history:[...get('shipments',s.id).history,{status:'pickup_pending',at:now(),source:'viettelpost'}]});
+   put('orders',{...get('orders',id),shippingState:'pickup_pending',shipmentId:s.id});
+   audit(user.id,'viettelpost_order_created',s.id,{reference:o.code,tracking:s.tracking});
+  });
+  return replayCreatedShipment(s);
  }finally{inFlight.delete(id);}
+}
+function replayCreatedShipment(shipment){
+ try{transaction(()=>replayEvents(shipment.accountId,shipment.tracking));}
+ catch{audit('viettelpost','shipping_event_pending',shipment.id);}
+ return get('shipments',shipment.id);
+}
+function recoverShipmentFromWebhook(shipment,tracking){
+ if(all('shipments',{readonly:true}).some(row=>row.accountId===shipment.accountId&&row.tracking===tracking))return false;
+ put('shipments',{...shipment,tracking,status:'pickup_pending',error:null,errorDetails:null});
+ db.prepare('UPDATE shipping_requests SET state=?,error=NULL,updated_at=? WHERE id=?').run('accepted',now(),shipment.requestId);
+ const order=get('orders',shipment.orderId);
+ if(order)put('orders',{...order,shipmentId:shipment.id,shippingState:'pickup_pending'});
+ audit('viettelpost','shipping_recovered_by_webhook',shipment.id,{tracking});
+ return true;
 }
 function safeEqual(a,b){const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length>0&&x.length===y.length&&timingSafeEqual(x,y);}
 export function receiveVtpWebhook(id,headers,payload){
  const a=get('shipping_accounts',id),keys=secret(accountSecret(id));if(!a||!keys.webhookToken)fail('Webhook không tồn tại.',404);
  const auth=String(headers.authorization||'').replace(/^Bearer\s+/i,'');if(!safeEqual(auth,keys.webhookToken)&&!safeEqual(payload.TOKEN,keys.webhookToken))fail('Webhook không được xác thực.',401);
- const p=payload.DATA;if(!p||typeof p!=='object'||!p.ORDER_NUMBER)fail('Thiếu dữ liệu vận đơn.');const tracking=String(p.ORDER_NUMBER).slice(0,100),date=providerDate(p.ORDER_STATUSDATE);if(!date||!Number.isInteger(Number(p.ORDER_STATUS)))fail('Ngày hoặc trạng thái hãng không hợp lệ.');
+ const p=payload.DATA;if(!p||typeof p!=='object'||!p.ORDER_NUMBER)fail('Thiếu dữ liệu vận đơn.');const tracking=String(p.ORDER_NUMBER).slice(0,100),date=providerDate(p.ORDER_STATUSDATE);if(!/^[A-Za-z0-9-]{1,100}$/.test(String(p.ORDER_NUMBER))||!date||!Number.isInteger(Number(p.ORDER_STATUS)))fail('Ngày hoặc trạng thái hãng không hợp lệ.');
  const sorted=value=>Array.isArray(value)?value.map(sorted):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,sorted(value[k])])):value;
  const eventId=createHash('sha256').update(id+':'+JSON.stringify(sorted(p))).digest('hex');
- transaction(()=>{db.prepare('INSERT OR IGNORE INTO shipping_events VALUES(?,?,?,?,?,?,?,?,0)').run(eventId,id,tracking,String(p.ORDER_REFERENCE||'').slice(0,100),Number(p.ORDER_STATUS),date,now(),JSON.stringify(p));const unknown=all('shipments').find(s=>s.accountId===id&&s.reference===p.ORDER_REFERENCE&&s.status==='unknown');if(unknown&&!all('shipments').some(s=>s.accountId===id&&s.tracking===tracking)){put('shipments',{...unknown,tracking,status:'pickup_pending',error:null});db.prepare('UPDATE shipping_requests SET state=?,error=NULL,updated_at=? WHERE id=?').run('accepted',now(),unknown.requestId);audit('viettelpost','shipping_recovered_by_webhook',unknown.id,{tracking});}replayEvents(id,tracking);});
+ transaction(()=>{db.prepare('INSERT OR IGNORE INTO shipping_events VALUES(?,?,?,?,?,?,?,?,0)').run(eventId,id,tracking,String(p.ORDER_REFERENCE||'').slice(0,100),Number(p.ORDER_STATUS),date,now(),JSON.stringify(p));const unknown=all('shipments').find(s=>s.accountId===id&&s.reference===p.ORDER_REFERENCE&&s.status==='unknown');if(unknown)recoverShipmentFromWebhook(unknown,tracking);replayEvents(id,tracking);});
  return {status:200,error:false,message:'OK'};
 }
 function replayEvents(accountId,tracking){for(const event of db.prepare('SELECT * FROM shipping_events WHERE account_id=? AND tracking=? AND applied=0 ORDER BY occurred_at,received_at').all(accountId,tracking)){
@@ -170,7 +223,42 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
   });
  }
  const cancel=path.match(/^\/api\/shipping\/shipments\/([^/]+)\/cancel$/);if(cancel&&method==='POST'){const s=get('shipments',cancel[1]);if(!s)fail('Không tìm thấy vận đơn.',404);shippingAccess(user,get('orders',s.orderId));if(s.carrier!=='viettelpost'||s.status!=='pickup_pending'||!s.tracking)fail('Chỉ yêu cầu hủy khi hãng chưa lấy hàng.');if(s.cancelRequestedAt)fail('Đã yêu cầu hủy. Chờ hãng cập nhật.',409);const a=account(s.accountId);await request(a.environment,'/v2/order/UpdateOrder',{token:secret(accountSecret(a.id)).token,body:{TYPE:4,ORDER_NUMBER:s.tracking,NOTE:required(input.note,'Lý do hủy',300)}});audit(user.id,'shipping_cancel_requested',s.id);return put('shipments',{...get('shipments',s.id),cancelRequestedAt:now()});}
- if(path==='/api/shipping/quote'&&method==='POST'&&input.accountId){permission(user,'orders');const a=account(input.accountId),from=sender(a.sender||{});const result=await request(a.environment,'/v2/order/getPriceAllNlp',{fullResponse:input.includeAddress===true,token:secret(accountSecret(a.id)).token,body:{SENDER_ADDRESS:from.address,RECEIVER_ADDRESS:required(input.receiverAddress,'Địa chỉ đầy đủ người nhận',500),PRODUCT_TYPE:'HH',PRODUCT_WEIGHT:number(input.weight,'Khối lượng (gram)',1,1e6),PRODUCT_PRICE:number(input.declaredValue||0,'Giá trị hàng'),MONEY_COLLECTION:number(input.cod||0,'Thu hộ'),PRODUCT_LENGTH:number(input.length||0,'Chiều dài'),PRODUCT_WIDTH:number(input.width||0,'Chiều rộng'),PRODUCT_HEIGHT:number(input.height||0,'Chiều cao'),TYPE:1}});return input.includeAddress===true?{services:result.RESULT||result,receiverAddress:await resolveCarrierAddress(a.environment,result.RECEIVER_ADDRESS||result.data?.RECEIVER_ADDRESS||null,request)}:result;}
+ if(path==='/api/shipping/quote'&&method==='POST'&&input.accountId){
+  permission(user,'orders');
+  const a=account(input.accountId),from=sender(a.sender||{}),token=secret(accountSecret(a.id)).token;
+  const parcel={
+   PRODUCT_TYPE:'HH',PRODUCT_WEIGHT:number(input.weight,'Khối lượng (gram)',1,1e6),
+   PRODUCT_PRICE:number(input.declaredValue||0,'Giá trị hàng'),MONEY_COLLECTION:number(input.cod||0,'Thu hộ'),
+   PRODUCT_LENGTH:number(input.length||0,'Chiều dài',0,300),PRODUCT_WIDTH:number(input.width||0,'Chiều rộng',0,300),
+   PRODUCT_HEIGHT:number(input.height||0,'Chiều cao',0,300)
+  };
+  const result=await request(a.environment,'/v2/order/getPriceAllNlp',{token,fullResponse:true,body:{
+   ...parcel,SENDER_ADDRESS:from.address,RECEIVER_ADDRESS:required(input.receiverAddress,'Địa chỉ đầy đủ người nhận',500),TYPE:1
+  }});
+  const senderArea=result.SENDER_ADDRESS||result.data?.SENDER_ADDRESS;
+  const receiverArea=result.RECEIVER_ADDRESS||result.data?.RECEIVER_ADDRESS;
+  let services=result.RESULT||result.data?.RESULT||result;
+  const areas={};
+  for(const [prefix,area] of [['SENDER',senderArea],['RECEIVER',receiverArea]]){
+   for(const level of ['PROVINCE','DISTRICT','WARD'])areas[prefix+'_'+level]=Number(area?.[level+'_ID']);
+  }
+  const coded=Object.values(areas).every(n=>Number.isSafeInteger(n)&&n>0);
+  if(coded&&input.includeAddress!==true){
+   services=await request(a.environment,'/v2/order/getPriceAll',{token,body:{...parcel,...areas,TYPE:1}});
+  }
+  if(!Array.isArray(services))fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
+  if(input.exact===true){
+   if(!coded)fail('Báo giá theo mã yêu cầu địa chỉ ba cấp. Dùng mức cước trong danh sách dịch vụ cho địa chỉ hai cấp.');
+   const service=required(input.service,'Dịch vụ Viettel Post',50);
+   if(!services.some(row=>row.MA_DV_CHINH===service))fail('Dịch vụ không còn khả dụng cho địa chỉ đã chọn.');
+   const extra=String(input.additionalServices||'').trim();
+   if(!/^[A-Z0-9_, -]{0,100}$/.test(extra))fail('Mã dịch vụ thêm không hợp lệ.');
+   const price=await request(a.environment,'/v2/order/getPrice',{token,body:{...parcel,...areas,NATIONAL_TYPE:1,ORDER_SERVICE:service,ORDER_SERVICE_ADD:extra}});
+   if(price?.MONEY_TOTAL==null||!Number.isFinite(Number(price.MONEY_TOTAL))||Number(price.MONEY_TOTAL)<0)fail('Hãng chưa trả cước hợp lệ.');
+   return {fee:Number(price.MONEY_TOTAL)};
+  }
+  return input.includeAddress===true?{services,receiverAddress:await resolveCarrierAddress(a.environment,receiverArea||null,request)}:services;
+ }
  if(path==='/api/shipping/accounts'&&method==='GET'){permission(user,'read');return shippingState(user);}
  if(path==='/api/shipping/accounts'&&method==='POST'){
   admin(user);const previous=input.id?get('shipping_accounts',input.id):null;if(input.id&&!previous)fail('Không tìm thấy kết nối.',404);if(previous&&previous.version!==input.version)fail('Kết nối đã thay đổi. Tải lại trước khi lưu.',409);const id=previous?.id||uid('carrier'),environment=input.environment||previous?.environment||'production';if(!['production','sandbox'].includes(environment))fail('Môi trường không hợp lệ.');
@@ -178,7 +266,14 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
   const mode=input.authMode||'auto';if(!['auto','website-token','shop-token','partner-token','partner-login'].includes(mode))fail('Cách kết nối không hợp lệ.');
   const websiteToken=mode==='website-token';
   const stageRequest=async(stage,path,options)=>{try{return await request(environment,path,options);}catch(error){let safe=String(error.message||'Hãng từ chối yêu cầu.');for(const value of [input.token,input.password,input.ownerPassword])if(value)safe=safe.split(String(value)).join('[ẩn]');error.message=stage+': '+safe;throw error;}};
-  if(previous&&previous.environment!==environment&&!input.token&&!input.username)fail('Đổi môi trường cần token hoặc tài khoản tương ứng.');
+  const changingEnvironment=previous&&previous.environment!==environment;
+  if(changingEnvironment){
+   if(!input.token&&!input.username)fail('Đổi môi trường cần token hoặc tài khoản tương ứng.');
+   if(db.prepare('SELECT 1 FROM shipping_requests WHERE account_id=? LIMIT 1').get(id)||
+      ['shipments','carrier_orders'].some(kind=>all(kind,{readonly:true}).some(row=>row.accountId===id))){
+    fail('Tạo kết nối riêng cho môi trường mới để giữ nguyên vận đơn của kết nối hiện tại.',409);
+   }
+  }
   if(websiteToken){if(!String(input.token||'').trim()){if(!previous||!token)fail('Nhập token đã sao chép từ website Viettel Post.');}else{const auth=await stageRequest('Đổi token website (LoginVTP)','/v2/user/LoginVTP',{body:{token:String(input.token).trim()}});token=auth?.token;if(!token)fail('Viettel Post chưa trả token từ LoginVTP.');}}
   const credentials=!websiteToken&&mode!=='shop-token';
   if(credentials&&(Boolean(input.username)!==Boolean(input.password)||Boolean(input.ownerUsername)!==Boolean(input.ownerPassword)))fail('Nhập đủ tài khoản và mật khẩu.');
@@ -190,8 +285,8 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
   if(!token)fail('Nhập token hoặc tài khoản API Viettel Post.');
   const inventories=await stageRequest('Đọc kho Viettel Post (listInventory)','/v2/user/listInventory',{token,method:'GET'});if(!Array.isArray(inventories))fail('Không đọc được kho gửi Viettel Post.');
   const authMethod=websiteToken&&String(input.token||'').trim()?'LoginVTP':credentials&&(input.ownerUsername||input.username)?'ownerconnect':input.token?'supplied-api-token':previous?.authMethod||'unknown';
-  const a=put('shipping_accounts',{...previous,id,provider:'viettelpost',name:required(input.name,'Tên kết nối',100),environment,active:true,status:'connected',inventories,sender:input.sender?sender(input.sender):previous?.sender||null,authMethod,connectedAt:now()},previous?input.version:undefined);
-  saveSecret(accountSecret(id),{token,webhookToken:input.webhookToken||secret(accountSecret(id)).webhookToken||randomBytes(32).toString('hex')});audit(user.id,'carrier_connected',id);return a;
+  const a=put('shipping_accounts',{...previous,id,provider:'viettelpost',name:required(input.name,'Tên kết nối',100),environment,active:true,status:'connected',inventories,sender:input.sender?sender(input.sender):changingEnvironment?null:previous?.sender||null,authMethod,connectedAt:now()},previous?input.version:undefined);
+  saveSecret(accountSecret(id),{token,webhookToken:secret(accountSecret(id)).webhookToken||randomBytes(32).toString('hex')});audit(user.id,'carrier_connected',id);return a;
  }
  const config=path.match(/^\/api\/shipping\/accounts\/([^/]+)(?:\/(credentials|inventory|disable))?$/);
  if(config){admin(user);const a=get('shipping_accounts',config[1]);if(!a)fail('Không tìm thấy kết nối.',404);

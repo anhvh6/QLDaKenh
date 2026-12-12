@@ -107,9 +107,10 @@ test('Pancake connect, import, outgoing updates, conflict handling and restart r
   const channel=put('connections',{id:'qa-shop-chat',provider:'facebook',mode:'demo',status:'connected'});
   const chat=put('conversations',{customerId:buyer.id,connectionId:channel.id,kind:'message'});
   const source=put('messages',{conversationId:chat.id,direction:'incoming',text:'Đồng ý mua sản phẩm fixture'});
-  const draft=createOrder(owner,{customerId:buyer.id,conversationId:chat.id,sourceMessageId:source.id,
+  let draft=createOrder(owner,{customerId:buyer.id,conversationId:chat.id,sourceMessageId:source.id,
    phone:order.phone,address:order.address,items:order.items.map(i=>({productId:i.productId,quantity:i.quantity})),
-   fulfillmentTarget:'pos:'+account.id,bankTransfer:true});
+   bankTransfer:true});
+  draft=put('orders',{...draft,fulfillmentTarget:'pos:'+account.id});
   orderAction(owner,draft.id,{action:'confirm'});
   orderAction(owner,draft.id,{action:'pay',amount:draft.total,reference:'Đã kiểm tra chuyển khoản fixture'});
   assert.equal(get('orders',draft.id).sourceMessageId,source.id);

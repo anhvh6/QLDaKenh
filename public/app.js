@@ -274,7 +274,6 @@ function navigate(next,keyword='') {
 let routeLoadError=null;
 const routeModules = {
  phacdo: {load:()=>import('./plans.js'),init:module=>{ module.initPlans({ get state() { return S; }, api, refresh, render, modal, closeModal, toast, navigate, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } }); }},
- 'pancake-pos': {load:()=>import('./pancake-pos.js'),init:module=>{ module.initPancakePOS({get state(){return S;},api,refresh,render,modal,closeModal,toast,openSettings:()=>{route='settings';filter='pancake-pos';location.hash='settings';render();}}); }}
 };
 function routeModule(key){
  const entry=routeModules[key];
@@ -762,7 +761,6 @@ function settingsPage() {
 <div class="connection-grid">${availableHtml}${S.user.role==='owner'?'<button type="button" class="connection-card" data-pos="settings"><h3>Pancake POS</h3><p class="muted small">Sản phẩm · khách hàng · đơn hàng · vận chuyển</p></button>':''}<div id="drive-available-slot" style="display:contents"></div></div>
 `;
   }
-  if (filter === 'pancake-pos') html = S.user.role==='owner'?modulePage('pancake-pos',module=>module.pancakeSettingsPage(S)):'<p>Chỉ chủ hệ thống được quản lý kết nối POS.</p>';
   if (filter === 'muse') html = museSettingsPage(S.user);
   if (filter === 'shipping-accounts') html = shippingSettingsPage();
   if (filter === 'chatbot') html = chatbotPage();

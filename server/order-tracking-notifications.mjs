@@ -1,22 +1,73 @@
-import {all,get,put,db,now} from './store.mjs';
-import {reply} from './domain.mjs';
-export function trackingMessage(o,s){const money=n=>Number(n||0).toLocaleString('vi-VN')+' đ';return 'Đơn hàng '+o.code+' đã tạo vận đơn '+(s.carrierName||'Viettel Post')+': '+s.tracking+'.\n'+(o.paid>=o.total?'Tiền hàng '+money(o.total)+' đã được thanh toán. Không thu hộ tiền hàng.':'Tiền hàng cần thanh toán: '+money(Math.max(0,o.total-o.paid))+'.')+(o.freeShipping?' Cửa hàng thanh toán phí vận chuyển.':' Khi nhận hàng, khách thanh toán cước vận chuyển '+(Number(s.fee)>0?money(s.fee):'theo mức phí do hãng xác nhận')+' cho đơn vị giao hàng.');}
-export function renderTrackingTemplate(template,o,s){
- if(/#\{(?:PHONE_NUMBER|FULL_ADDRESS|FULL_NAME)\}/.test(template)&&o.trackingNotification?.recipientDetailsConsent!==true)throw Error('Mẫu có thông tin nhận hàng. Cần bật riêng quyền dùng mẫu cho đơn này.');
- const values={PRODUCT_NO_ATTRIBUTE:(o.items||[]).map(i=>i.quantity+' x '+i.name).join(', '),TRACKING_ID:s.tracking,TRACKING_URL:s.trackingUrl,PARTNER_FEE:Number(s.fee)>0?Number(s.fee).toLocaleString('vi-VN')+' đ':undefined,PARTNER_NAME:s.carrierName,FULL_NAME:o.receiverName,PHONE_NUMBER:o.phone,FULL_ADDRESS:o.address,DELIVERY_TEL:s.courier?.phone};
- return template.replace(/#\{([^}]+)\}/g,(_,key)=>{if(!values[key])throw Error('Chưa có dữ liệu '+key+' từ vận đơn; chờ đồng bộ trước khi gửi.');return values[key];});
+import {all,get,put,now} from './store.mjs';
+import {fail,permission,reply} from './domain.mjs';
+import {assertChannel,assertCustomer} from './taophacdo.mjs';
+
+export function trackingMessage(order,shipment){
+ const payment=Number(shipment.payment);
+ const shipping=payment===1?' Shop chi trả cước vận chuyển.':payment===4?' Quý khách thanh toán cước vận chuyển cho Viettel Post khi nhận hàng.':'';
+ return 'Đơn hàng '+order.code+' đã được tạo thành công. Mã vận đơn Viettel Post: '+shipment.tracking+'.'+
+  (shipment.cod===0?' Viettel Post không thu hộ tiền hàng.':'')+shipping;
 }
-export function recoverTrackingNotifications(){for(const j of all('tracking_notifications').filter(j=>j.state==='sending'))put('tracking_notifications',{...j,state:'unknown',error:'Máy chủ khởi động lại khi gửi. Kiểm tra hội thoại trước khi gửi lại.'});}
-let running=false;
-export async function trackingNotificationTick(send=reply){if(running)return;running=true;try{
- for(const o of all('orders').filter(o=>o.trackingNotification?.enabled&&o.conversationId&&!o.deletedAt&&!['cancelled','draft'].includes(o.status))){
-  const s=all('shipments').find(s=>s.orderId===o.id&&s.tracking&&s.trackingReady!==false&&s.status!=='cancelled');if(!s)continue;
-  const id='tracking:'+o.id+':'+s.tracking;if(get('tracking_notifications',id))continue;
-  const c=get('conversations',o.conversationId),ch=c&&get('connections',c.connectionId),u=db.prepare('SELECT id,role,active FROM users WHERE id=?').get(o.trackingNotification.actor);
-  if(!c||c.deletedAt||!u?.active||ch?.status!=='connected'||ch.mode!=='api')continue;
-  const template=get('pos_accounts',o.fulfillmentTarget?.startsWith('pos:')?o.fulfillmentTarget.slice(4):'')?.trackingTemplate?.text;let configured;try{configured=template?renderTrackingTemplate(template,o,s):null;}catch{continue;}
-  const corrected=all('tracking_notifications').some(n=>n.orderId===o.id&&n.state==='sent'&&n.tracking!==s.tracking),text=(corrected?'Cập nhật chính xác mã vận đơn và cước vận chuyển:\n':'')+(configured||trackingMessage(o,s)),j=put('tracking_notifications',{id,orderId:o.id,conversationId:c.id,tracking:s.tracking,text,state:'sending',startedAt:now()});
-  try{const m=await send(u,c.id,{text,version:c.version});put('tracking_notifications',{...j,state:'sent',messageId:m.id,sentAt:now()});}
-  catch(e){put('tracking_notifications',{...j,state:e.unknown?'unknown':'failed',error:e.message});}
+
+export function recoverTrackingNotifications(){
+ for(const job of all('tracking_notifications').filter(job=>job.state==='sending')){
+  put('tracking_notifications',{...job,state:'unknown'});
  }
- }finally{running=false;}}
+}
+
+function trackingContext(user,id){
+ permission(user,'orders');
+ permission(user,'inbox');
+ const shipment=get('shipments',id),order=shipment&&get('orders',shipment.orderId);
+ if(!order||order.deletedAt)fail('Không tìm thấy đơn hàng.',404);
+ assertCustomer(user,order.customerId);
+ if(shipment.carrier!=='viettelpost'||!shipment.tracking||['creating','unknown','cancelled'].includes(shipment.status)||order.status==='cancelled'){
+  fail('Cần mã vận đơn Viettel Post đang hoạt động để báo khách.',409);
+ }
+ const conversation=get('conversations',order.conversationId||'');
+ if(!conversation||conversation.deletedAt||conversation.customerId!==order.customerId||conversation.kind==='comment'||Number(conversation.threadType)===1){
+  fail('Đơn cần liên kết với hội thoại riêng của khách.',409);
+ }
+ assertChannel(user,conversation.connectionId);
+ const channel=get('connections',conversation.connectionId);
+ return {order,shipment,conversation,channel,review:{
+  text:trackingMessage(order,shipment),recipient:get('customers',order.customerId)?.name||order.receiverName,
+  channel:channel?.name||'',conversationId:conversation.id,conversationVersion:conversation.version,
+  tracking:shipment.tracking
+ }};
+}
+
+export async function trackingNotificationRoute(path,method,input,user,send=reply){
+ const match=path.match(/^\/api\/shipping\/shipments\/([^/]+)\/customer-message$/);
+ if(!match||!['GET','POST'].includes(method))return;
+ const id=match[1],{order,shipment,conversation,channel,review}=trackingContext(user,id);
+ const jobId='tracking:'+order.id+':'+shipment.tracking;
+ const previous=get('tracking_notifications',jobId);
+ const sandbox=(shipment.environment||get('shipping_accounts',shipment.accountId)?.environment)!=='production';
+ const canSend=!sandbox&&channel?.mode==='api'&&channel.status==='connected';
+ if(method==='GET')return {...review,state:previous?.state||'ready',canSend,blockedReason:sandbox?'Vận đơn thử nghiệm chỉ dùng để xem trước.':'Kênh chat chưa kết nối để gửi tin.'};
+ if(previous&&previous.state!=='failed')fail('Tin đã gửi hoặc đang chờ đối soát trong hội thoại.',409);
+ if(!canSend)fail('Vận đơn hoặc kênh chat chưa đủ điều kiện gửi tin thật.',409);
+ if(input.approved!==true||input.text!==review.text||input.tracking!==review.tracking||
+    input.conversationId!==conversation.id||input.conversationVersion!==conversation.version){
+  fail('Mở lại bản xem trước và duyệt nội dung hiện tại trước khi gửi.',409);
+ }
+ const job=put('tracking_notifications',{id:jobId,orderId:order.id,conversationId:conversation.id,
+  tracking:shipment.tracking,text:review.text,actor:user.id,state:'sending',startedAt:now()});
+ let started=false;
+ try{
+  const message=await send(user,conversation.id,{text:review.text,version:conversation.version},{beforeSend:()=>{
+   const latest=trackingContext(user,id);
+   if(latest.review.text!==review.text||latest.conversation.id!==conversation.id||
+      latest.channel?.status!=='connected'||latest.channel.mode!=='api'){
+    fail('Đơn, vận đơn hoặc hội thoại đã thay đổi. Duyệt lại trước khi gửi.',409);
+   }
+   started=true;
+  }});
+  put('tracking_notifications',{...job,state:'sent',messageId:message.id,sentAt:now()});
+  return {state:'sent',messageId:message.id};
+ }catch(error){
+  put('tracking_notifications',{...job,state:error.unknown||error.externalMessages?.length||started&&(!error.status||error.status>=500)?'unknown':'failed'});
+  throw error;
+ }
+}
