@@ -2,6 +2,8 @@ import {all,audit,db,get,now,put,transaction,notification} from './store.mjs';
 import {reply} from './domain.mjs';
 import {savePlan} from './plan-bridge.mjs';
 import {readPlanCatalog} from './supabase.mjs';
+import {studyPlanStatus} from './plan-access.mjs';
+import {heldEndDate} from '../public/learner-progress.js';
 import {checkPlanRecipient,paidLessonStart} from './plan-fulfillment-rules.mjs';
 
 function exception(handoff, reason) {
@@ -55,17 +57,19 @@ export async function fulfillPaidPlans({
     // T4 uses a day-only start date. Provisioning before 06:00 could expose day 1 early.
     if (Date.parse(h.lessonStartsAt)>time) continue;
     try {
-     await savePlan(user,h.id,{version:0,customer:{start_date:paidLessonStart(h.paidAt).date,duration_days:60,video_date:date,ma_vd:group,is_customized:false},tasks:[]},master.tasks,publish,{fulfillment:true});
+     await savePlan(user,h.id,{version:0,customer:{start_date:paidLessonStart(h.paidAt).date,duration_days:60,video_date:date,ma_vd:group,is_customized:false},tasks:[]},master.tasks,publish,{time});
     } catch (error) {
      if (error.status===409 || time-Date.parse(h.lessonStartsAt)>=3600000) exception(h,'Kiểm tra dữ liệu và phiên bản phác đồ trước khi lưu.');
      continue;
     }
     h=get('plan_handoffs',h.id);
    }
-   if (h.status!=='saved_local'||Date.parse(h.lessonStartsAt)>time) continue;
+   if (h?.status!=='saved_local'||Date.parse(h.lessonStartsAt)>time) continue;
    if (h.deliveryStatus==='sending') { exception(h,'Kiểm tra tin gửi dở dang trong hội thoại.');continue; }
    const order=get('orders',h.orderId),plan=get('study_plans',h.canonicalId);
-   if (!plan?.publishedAt || !plan.customer?.link || !order || order.deletedAt || order.status==='cancelled' || order.paid<order.total) continue;
+   if (!plan?.publishedAt || !plan.customer?.link || !order || order.deletedAt || order.status==='cancelled' ||
+       order.paid<(plan.accessPaymentFloor??order.total) || plan.customer.end_date===heldEndDate ||
+       !['ACTIVE','1'].includes(String(studyPlanStatus(plan,order)).toUpperCase())) continue;
    if (plan.handoffId!==h.id || plan.lastOrderId!==order.id || plan.customerId!==h.customerId) {
     exception(h,'Phác đồ hiện tại thuộc lượt bàn giao khác.');continue;
    }
@@ -76,7 +80,7 @@ export async function fulfillPaidPlans({
    }
    const claimed=transaction(()=>{
     const live=get('plan_handoffs',h.id);
-    if(live.version!==h.version||live.deliveryStatus||live.fulfillmentIssue)return false;
+    if(!live||live.version!==h.version||live.deliveryStatus||live.fulfillmentIssue)return false;
     put('plan_handoffs',{...live,deliveryStatus:'sending',deliveryAttemptAt:now()},live.version);
     return true;
    });

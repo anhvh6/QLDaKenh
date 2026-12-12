@@ -9,6 +9,7 @@ process.env.PLAN_REMOTE_CATALOG='0';
 const {all,db,get,put}=await import('../server/store.mjs');
 const {createOrder,orderAction,reply}=await import('../server/domain.mjs');
 const {observeCareMessage}=await import('../server/taophacdo.mjs');
+const {savePlan}=await import('../server/plan-bridge.mjs');
 const {fulfillPaidPlans}=await import('../server/plan-fulfillment.mjs');
 const {paidLessonStart,checkPlanRecipient}=await import('../server/plan-fulfillment-rules.mjs');
 const {receiptAmountFromText}=await import('../server/order-receipt-ocr.mjs');
@@ -48,6 +49,12 @@ test('chat → order → full payment → publish → one private delivery',asyn
   publish:async customer=>{publishes++;return {...customer,updated_at:new Date(open).toISOString(),link};},
   send:reply
  };
+ const template=await options.catalog();
+ const planInput={version:0,customer:{start_date:'2026-01-01',duration_days:60,video_date:'2026-12-01',ma_vd:'chuẩn'},tasks:[]};
+ await assert.rejects(savePlan(user,handoff.id,planInput,template.tasks,options.publish,{time:open-1}),
+  {status:409,message:/giờ Việt Nam/});
+ await assert.rejects(savePlan(user,'draft:'+order.customerId,planInput,template.tasks,options.publish,{time:open-1}),
+  {status:409,message:/lượt bàn giao/});
  await fulfillPaidPlans({...options,time:open-1});
  assert.equal(publishes,0);
  await fulfillPaidPlans({...options,time:open});
@@ -55,6 +62,7 @@ test('chat → order → full payment → publish → one private delivery',asyn
  const saved=get('plan_handoffs',handoff.id);
  assert.equal(publishes,1);
  assert.equal(saved.deliveryStatus,'sent');
+ assert.equal(get('study_plans',saved.canonicalId).customer.start_date,paidLessonStart(handoff.paidAt).date);
  assert.equal(get('messages',saved.deliveryMessageId).conversationId,chat.id);
  assert.equal(all('messages').filter(m=>m.direction==='outgoing'&&m.text.includes(link)).length,1);
  assert.equal(all('journeys')[0].stage,'DANG_HOC');

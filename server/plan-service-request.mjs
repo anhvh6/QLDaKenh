@@ -13,7 +13,11 @@ export function planActionRequest(url,headers){
   const response=await fetch(target,{method,redirect:'error',signal:AbortSignal.timeout(10000),
    headers:{...headers,'Content-Type':'application/json',...(prefer?{Prefer:prefer}:{})},
    ...(data===undefined?{}:{body:JSON.stringify(data)})});
-  if(!response.ok)throw Object.assign(Error('Không thể đọc hoặc cập nhật nguồn phác đồ. Vui lòng thử lại.'),{status:503});
+  if(!response.ok){
+   const detail=await response.json().catch(()=>null);
+   const schemaMissing=['42P01','42703','42883','PGRST202','PGRST204','PGRST205'].includes(detail?.code);
+   throw Object.assign(Error('Không thể đọc hoặc cập nhật nguồn phác đồ. Vui lòng thử lại.'),{status:503,schemaMissing});
+  }
   return response.status===204?null:response.json();
  };
 }

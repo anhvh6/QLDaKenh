@@ -1,5 +1,5 @@
 import {createHmac,randomInt,timingSafeEqual} from 'node:crypto';
-import {all,audit,db,get,now} from './store.mjs';
+import {all,audit,db,get,now,transaction} from './store.mjs';
 import {fail,permission} from './domain.mjs';
 import {assertAccess} from './access-control.mjs';
 import {assertCustomer} from './taophacdo.mjs';
@@ -19,8 +19,8 @@ function approvalDigest(id,type,target,code){
  return createHmac('sha256',key).update(JSON.stringify([id,type,target,code])).digest();
 }
 function approvalFields(input){
- const type=input.type;
- const target=type==='email'?String(input.new_email||'').trim().toLowerCase():String(input.device_id||'');
+ const type=input?.type;
+ const target=type==='email'?String(input.new_email||'').trim().toLowerCase():String(input?.device_id||'');
  if(type==='email'?target.length>200||!email.test(target):type!=='device'||!identifier.test(target))fail('Thông tin phê duyệt không hợp lệ.');
  return {type,target};
 }
@@ -33,18 +33,20 @@ export function issueLearnerApproval(user,id,input,time=Date.now()){
  assertAccess(user,type==='email'?'plan.approve_email':'plan.approve_device');
  const code=String(randomInt(10000)).padStart(4,'0');
  const expires=time+windowMs;
+ transaction(()=>{
  db.prepare(`INSERT INTO learner_approval_challenges(customer_id,operation,target,digest,expires,attempts)
  VALUES(?,?,?,?,?,0) ON CONFLICT(customer_id) DO UPDATE SET operation=excluded.operation,target=excluded.target,
  digest=excluded.digest,expires=excluded.expires,attempts=0`).run(canonical,type,target,approvalDigest(canonical,type,target,code).toString('hex'),expires);
  audit(user.id,'learner_approval_issued',id,{type});
+ });
  return {code,expiresAt:new Date(expires).toISOString()};
 }
 async function authenticateLearner(input,remote){
- const id=String(input.customer_id||''),token=String(input.token||'');
+ const id=String(input?.customer_id||''),token=String(input?.token||'');
  if(!identifier.test(id)||!token||token.length>512)fail('Xác thực học viên không hợp lệ.',401);
  // Filter by canonical ID and compare the credential locally, keeping it out of upstream URLs.
  const result=await remote('customers',{select:'customer_id,token,status,start_date,end_date,updated_at,pending_email',customer_id:'eq.'+id,limit:2});
- const row=result.length===1?result[0]:null,stored=Buffer.from(String(row?.token||''));
+ const row=Array.isArray(result)&&result.length===1?result[0]:null,stored=Buffer.from(String(row?.token||''));
  const provided=Buffer.from(token);
  if(!row||stored.length!==provided.length||!timingSafeEqual(stored,provided)||String(row.status).toUpperCase()==='DELETED')fail('Xác thực học viên không hợp lệ.',401);
  return row;
@@ -63,8 +65,15 @@ export async function redeemLearnerApproval(input,remote,time=Date.now()){
  const valid=timingSafeEqual(Buffer.from(row.digest,'hex'),approvalDigest(id,type,target,code));
  audit('learner',valid?'learner_approval_code_checked':'learner_approval_rejected',id,{type});
  if(!valid||row.operation!==type||row.target!==target)fail('Mã xác thực không đúng.',403);
- if(type==='email'&&customer.pending_email&&String(customer.pending_email).trim().toLowerCase()!==target)
+ if(type==='email'&&(!customer.updated_at||customer.pending_email&&String(customer.pending_email).trim().toLowerCase()!==target))
   fail('Yêu cầu đổi email đã thay đổi. Liên hệ nhân viên để xác minh lại.',409);
+ const deviceFilter={customer_id:'eq.'+id,device_id:'eq.'+target,is_approved:'eq.false'};
+ let device;
+ if(type==='device'){
+  const devices=await remote('customer_devices',{...deviceFilter,select:'id',limit:2});
+  if(devices?.length!==1||!devices[0].id)fail('Thiết bị chưa được đăng ký duy nhất hoặc đã được duyệt.',409);
+  device=devices[0];
+ }
  const used=db.prepare('UPDATE learner_approval_challenges SET digest=NULL WHERE customer_id=? AND digest=? AND expires=? AND expires>?').run(id,row.digest,row.expires,Math.max(Date.now(),time));
  if(!used.changes)fail('Mã đã được dùng hoặc đã hết hạn.',409);
  if(type==='email'){
@@ -72,7 +81,7 @@ export async function redeemLearnerApproval(input,remote,time=Date.now()){
    {email:target,pending_email:null,updated_at:now()},'return=representation');
   if(saved?.length!==1)fail('Hồ sơ đã thay đổi. Liên hệ nhân viên để cấp lại mã.',409);
  }else{
-  const saved=await remote('customer_devices',{select:'id',customer_id:'eq.'+id,device_id:'eq.'+target,is_approved:'eq.false'},'PATCH',
+  const saved=await remote('customer_devices',{...deviceFilter,select:'id',id:'eq.'+device.id},'PATCH',
    {is_approved:true,approved_at:now()},'return=representation');
   if(saved?.length!==1)fail('Thiết bị chưa được đăng ký hoặc đã được duyệt.',409);
  }
@@ -82,11 +91,16 @@ export async function redeemLearnerApproval(input,remote,time=Date.now()){
 
 export async function logLearnerVideo(input,remote,time=Date.now()){
  const customer=await authenticateLearner(input,remote),date=calendarDayKey(new Date(time).toISOString());
- const handoff=all('plan_handoffs',{readonly:true}).find(row=>row.canonicalId===customer.customer_id&&row.lessonStartsAt);
+ const plan=get('study_plans',customer.customer_id);
+ const handoff=plan?.handoffId?get('plan_handoffs',plan.handoffId):
+  all('plan_handoffs',{readonly:true}).find(row=>row.canonicalId===customer.customer_id&&row.lessonStartsAt&&row.status!=='payment_review');
  if(!['ACTIVE','1'].includes(String(customer.status).toUpperCase())||!customer.start_date||
      date<customer.start_date||(customer.end_date&&date>customer.end_date)||
-     (handoff&&time<Date.parse(handoff.lessonStartsAt)))fail('Hồ sơ hiện ngoài thời gian học.',403);
+     (handoff?.status==='payment_review'||handoff?.lessonStartsAt&&time<Date.parse(handoff.lessonStartsAt)))fail('Hồ sơ hiện ngoài thời gian học.',403);
  await remote('attendance_logs',{on_conflict:'customer_id,access_date'},'POST',
-  {customer_id:customer.customer_id,access_date:date},'resolution=ignore-duplicates,return=minimal');
+  {customer_id:customer.customer_id,access_date:date},'resolution=ignore-duplicates,return=minimal').catch(error=>{
+   if(error.schemaMissing)fail('Chưa cài bảng chuyên cần. Lượt mở video chưa được ghi nhận.',503);
+   throw error;
+  });
  return {success:true};
 }

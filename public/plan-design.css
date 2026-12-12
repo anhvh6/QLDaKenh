@@ -16,3 +16,51 @@
 }
 .plan-source-status button { margin-inline-start: 8px; }
 #root[hidden] { display: none; }
+
+.plan-workspace-nav {
+ position: sticky;
+ top: 0;
+ z-index: 10;
+ display: flex;
+ flex-wrap: wrap;
+ gap: 6px;
+ padding: 8px clamp(8px, 2vw, 24px);
+ border-bottom: 1px solid #e2e8f0;
+ background: white;
+}
+.plan-workspace-nav .btn, .plan-pagination .btn, .plan-source-status .btn {
+ padding: 6px 10px;
+ min-height: 36px;
+ border: 1px solid #bfdbfe;
+ border-radius: 8px;
+ background: white;
+ color: #1e3a8a;
+ font-size: .875rem;
+}
+.plan-workspace-nav .btn[aria-current="page"] { background: #1d4ed8; color: white; }
+.plan-pagination {
+ display: flex;
+ grid-column: 1 / -1;
+ justify-content: flex-end;
+ align-items: center;
+ flex-wrap: wrap;
+ gap: 10px;
+ padding: 12px 16px;
+ font-size: .875rem;
+}
+.plan-pagination button:disabled { opacity: .5; }
+.plan-learner-dialog {
+ max-height: min(90dvh, calc(100dvh - 2rem));
+ min-height: 0;
+}
+.plan-learner-dialog > :last-child { flex-shrink: 0; }
+.plan-learner-dialog button { white-space: normal; }
+#root main { min-width: 0; }
+#root .plan-learner-dialog h4 { overflow-wrap: anywhere; }
+.plan-workspace-nav .btn, .plan-pagination .btn { min-height: 44px; }
+@media (max-width: 640px) {
+ .plan-learner-dialog > :first-child,
+ .plan-learner-dialog > :last-child { padding: 12px; }
+ .plan-learner-dialog > :last-child { max-height: 36dvh; overflow: auto; }
+ .plan-learner-dialog .line-input { font-size: 16px; }
+}

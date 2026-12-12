@@ -1,3 +1,5 @@
+import {normalizeCommentSearch} from './comment-presentation.js';
+import {deletedLearner} from './learner-progress.js';
 import {prepareStudentOverview,studentOverview} from './student-overview.js';
 import {learnerStages} from './learner-progress.js';
 import {sortedTags} from './conversation-tags.js';
@@ -15,40 +17,69 @@ const journey=id=>H.state.journeys.find(j=>j.customerId===id);
 const days=j=>j?.endDate?Math.ceil((Date.parse(j.endDate+'T23:59:59+07:00')-Date.now())/86400000):null;
 const heading=(t,d,a='')=>`<div class="page-head"><div><h1>${t}</h1><p>${d}</p></div><div class="row wrap">${a}</div></div>`;
 function profile(c){const j=journey(c.id),r=studentOverview(H.state,c);return `<div class="care-profile"><div class="care-avatar">${esc(c.name?.slice(0,1))}</div><h3>${esc(c.name)}</h3><p>${esc(c.phone||'Chưa có SĐT')}</p><span class="badge">${esc(r.stageName)}</span><dl><dt>Mã taophacdo</dt><dd>${esc(c.customer_id||'Chưa liên kết')}</dd><dt>Email</dt><dd>${esc(c.email||'—')}</dd><dt>Người phụ trách</dt><dd>${esc(H.state.users.find(u=>u.id===j?.assignee)?.name||'Chưa phân công')}</dd><dt>Thời hạn học</dt><dd>${esc(r.startDate||'—')} → ${esc(r.endDate||'—')}${r.days!==null?'<br>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn'):''}</dd></dl><div class="row wrap">${button('Hành trình','journey',c.id)}<button type="button" class="btn" data-plan="customer" data-id="${esc(c.id)}">Tạo phác đồ</button>${button('Phác đồ đã nhập','plan',c.id)}${button('Hồ sơ 360°','profile',c.id)}</div></div>`;}
-let studentPage=0,studentStage='all',studentSearch='',studentCache,overviewPending;
+let studentPage=0,studentStage='all',studentSearch='',studentCache,journeyPending,journeySource,journeyFetchedAt=0;
 const studentPageSize=50;
 function studentRows(){
  const state=H.state;
  const time=Date.now();
  if(studentCache?.state!==state||time-studentCache.updatedAt>=60000){
-  const index=prepareStudentOverview(state);
-  const rows=state.customers.filter(c=>!c.mergedInto&&!c.deletedAt&&!c.purgePending).map(c=>({customer:c,...studentOverview(state,c,time,index)}));
+  const customers=new Map(state.customers.map(c=>[c.id,c]));
+  if(journeySource?.userId===state.user.id&&['owner','manager'].includes(state.user.role)){
+   for(const row of journeySource.learners||[]){
+    const local=customers.get(row.id);
+    customers.set(row.id,{...local,...row,phone:row.phone||local?.phone});
+   }
+  }
+  const model={...state,customers:[...customers.values()]};
+  const index=prepareStudentOverview(model);
+  const rows=model.customers.filter(c=>!c.mergedInto&&!c.deletedAt&&!c.purgePending&&(!deletedLearner(c)||!c.origin&&c.status!=='DELETED')).map(c=>({customer:c,...studentOverview(model,c,time,index)}));
   studentCache={state,rows,updatedAt:time};
  }
  return studentCache.rows;
 }
 function studentResults(rows){
- const query=studentSearch.trim().toLocaleLowerCase('vi');
- const filtered=rows.filter(({customer:c,stage})=>(studentStage==='all'||stage===studentStage)&&[c.name,c.phone,c.customer_id].join(' ').toLocaleLowerCase('vi').includes(query));
+ const query=normalizeCommentSearch(studentSearch.trim());
+ const filtered=rows.filter(({customer:c,stage})=>(studentStage==='all'||stage===studentStage)&&normalizeCommentSearch([c.name,c.phone,c.customer_id].join(' ')).includes(query));
  studentPage=Math.max(0,Math.min(studentPage,Math.ceil(filtered.length/studentPageSize)-1));
  const start=studentPage*studentPageSize;
  const entries=filtered.slice(start,start+studentPageSize);
- return `<div class="panel table-wrap"><table><thead><tr><th>KHÁCH HÀNG / HỌC VIÊN</th><th>TIẾN TRÌNH</th><th>KHÓA HỌC / PHÁC ĐỒ</th><th>THỜI HẠN</th><th>LỊCH SỬ CHAT</th><th></th></tr></thead><tbody>${entries.map(r=>{const c=r.customer;return `<tr><td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.phone||'')} · ${esc(c.customer_id||'Local')}</div></td><td><span class="badge">${esc(r.stageName)}</span></td><td>${r.courseNames.map(esc).join('<br>')||(r.hasPlan?'Có phác đồ học tập':'—')}</td><td>${r.endDate?esc(r.endDate)+(r.days!==null?'<br><small>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn')+'</small>':''):'Chưa có thời hạn học'}</td><td>${r.hasHistory?'Có tin nhắn được lưu':'Chưa có tin nhắn được lưu'}</td><td>${button('Hồ sơ 360°','profile',c.id,'small')}</td></tr>`; }).join('')||'<tr><td colspan="6">Không tìm thấy hồ sơ phù hợp.</td></tr>'}</tbody></table></div>
+ return `<div class="panel table-wrap"><table><thead><tr><th>KHÁCH HÀNG / HỌC VIÊN</th><th>TIẾN TRÌNH</th><th>KHÓA HỌC / PHÁC ĐỒ</th><th>THỜI HẠN</th><th>LỊCH SỬ CHAT</th><th></th></tr></thead><tbody>${entries.map(r=>{const c=r.customer;return `<tr><td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.phone||'')} · ${esc(c.customer_id||'Local')}</div></td><td><span class="badge">${esc(r.stageName)}</span></td><td>${r.courseNames.map(esc).join('<br>')||(r.hasPlan?'Có phác đồ học tập':'—')}</td><td>${r.stage==='HOLD'?'Đang bảo lưu':r.endDate?esc(r.endDate)+(r.days!==null?'<br><small>'+(r.days>=0?'Còn '+r.days+' ngày':'Đã hết hạn')+'</small>':''):'Chưa có thời hạn học'}</td><td>${r.hasHistory?'Có tin nhắn được lưu':'Chưa có tin nhắn được lưu'}</td><td>${button('Hồ sơ 360°','profile',c.id,'small')}</td></tr>`; }).join('')||'<tr><td colspan="6">Không tìm thấy hồ sơ phù hợp.</td></tr>'}</tbody></table></div>
  <nav class="row wrap" aria-label="Phân trang học viên">${studentPage>0?button('Trang trước','student-page','-1'):''}
  <span>${entries.length?start+1+'–'+(start+entries.length):'0'} / ${filtered.length} hồ sơ</span>
  ${start+entries.length<filtered.length?button('Trang sau','student-page','1'):''}</nav>`;
 }
 function paintStudentResults(){
+ const counts=new Map();
+ for(const {stage} of studentRows())counts.set(stage,(counts.get(stage)||0)+1);
+ document.querySelectorAll('.journey-step').forEach(el=>{el.querySelector('strong').textContent=counts.get(el.dataset.id)||0;});
  const target=document.getElementById('journey-student-results');
  if(target)target.innerHTML=studentResults(studentRows());
  document.querySelectorAll('[data-care=stage-filter]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.id===studentStage)));
 }
-async function journeyLearnerSource(){
- const target=document.getElementById('journey-learner-source');
- if(!target||!['owner','manager'].includes(H.state.user.role))return;
- overviewPending??=H.api('/overview/learners',{signal:AbortSignal.timeout(12000)}).finally(()=>overviewPending=null);
- try{const summary=await overviewPending;target.textContent=`Nguồn QL Phác đồ · ${summary.learnerCount??summary.sourceRows} học viên · Cập nhật ${new Date(summary.updatedAt).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}${summary.refreshFailed||summary.stale?' · Bản cập nhật thành công gần nhất':''}`;}
- catch(error){target.innerHTML=`<p class="notice">${esc(error.message)}</p>${button('Thử lại','retry-learner-source')}`;}
+async function journeyLearnerSource(retry=false){
+ const target=document.getElementById('journey-learner-source'),user=H.state?.user;
+ if(!target||!['owner','manager'].includes(user?.role))return;
+ if(retry||journeySource?.userId!==user.id||Date.now()-journeyFetchedAt>=60000){
+  target.textContent='Đang tải nguồn học viên…';
+  journeyPending??=H.api('/care/learners/journey'+(retry?'?retry=1':''),{signal:AbortSignal.timeout(25000)}).finally(()=>journeyPending=null);
+  try{
+   const source=await journeyPending;
+   if(H.state?.user?.id!==user.id)return;
+   journeySource={...source,userId:user.id};
+  }catch(error){
+   if(H.state?.user?.id!==user.id)return;
+   journeySource={...(journeySource?.userId===user.id?journeySource:{}),userId:user.id,error:error.message};
+  }
+  journeyFetchedAt=Date.now();
+  studentCache=null;
+  if(!target.isConnected)return;
+  paintStudentResults();
+ }
+ const {disabled,learnerCount,updatedAt,error,stale}=journeySource;
+ const summary=disabled?'Nguồn QL Phác đồ đang tắt.':learnerCount!=null?
+  `Nguồn QL Phác đồ · ${learnerCount} học viên · Cập nhật ${new Date(updatedAt).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})}`:'';
+ target.innerHTML=(summary?`<p class="help-text">${esc(summary)}</p>`:'')+
+  (error||stale?`<p class="notice">${esc(error||'Đang hiển thị lần đồng bộ thành công gần nhất.')}</p>${button('Thử lại','retry-learner-source')}`:'');
 }
 export function carePage(route){if(!H?.state)return '';const S=H.state;
  if(route==='students'){
@@ -74,7 +105,7 @@ export function enhanceCare(){void journeyLearnerSource();if(!H?.state)return;co
  const quickTags=sortedTags(S.tags).filter(t=>t.active!==false);if(quickTags.length&&conv.kind!=='comment')reply.insertAdjacentHTML('beforeend',`<div class="quick-tag-bar"><div>${quickTags.map(t=>`<button type="button" data-care="toggle-tag" data-id="${esc(t.name)}" aria-pressed="${(conv.tags||[]).includes(t.name)}" class="quick-tag ${(conv.tags||[]).includes(t.name)?'selected':''}" style="--tag-color:${/^#[0-9a-f]{6}$/i.test(t.color)?t.color:'#dcebdc'}">${esc(t.name)}</button>`).join('')}</div></div>`);
  if(head&&location.hash!=='#inbox'&&conv.waitingSince&&conv.status!=='resolved')head.insertAdjacentHTML('beforeend',`<span class="sla-clock" data-since="${esc(conv.waitingSince)}">Đang chờ</span>`);
  }}
- const eventRoute=H.route?.()||'';if(stream&&streamRoute!==eventRoute){stream.close();stream=null;}if(!stream&&S.user){streamRoute=eventRoute;stream=new EventSource('/api/events?view='+encodeURIComponent(eventRoute));stream.addEventListener('open',()=>{if(['inbox','comments'].includes(H.route?.())&&!document.hidden)void Promise.resolve((H.syncRealtimeState||H.refreshInbox)()).catch(()=>{});});stream.addEventListener('changed',async()=>{if(document.hidden)return;const active=document.activeElement;if(['inbox','comments'].includes(H.route?.())){try{await (H.syncRealtimeState||H.refreshInbox)();}catch{}return;}if(document.querySelector('.plan-editor-frame')||document.querySelector('.modal-backdrop')||active?.matches('input,textarea,select')||cart.length){let b=document.querySelector('#care-updates');if(!b){b=document.createElement('button');b.id='care-updates';b.className='btn care-update-pill';b.dataset.care='reload';b.textContent='Có cập nhật mới · Tải lại';document.body.append(b);}return;}try{await (H.refreshBackground||H.refresh)();}catch{}});stream.onerror=()=>{};}
+ const eventRoute=H.route?.()||'';if(stream&&streamRoute!==eventRoute){stream.close();stream=null;}if(!stream&&S.user){streamRoute=eventRoute;if(eventRoute==='phacdo'&&document.querySelector('.plan-frame-slot'))document.querySelector('#care-updates')?.remove();stream=new EventSource('/api/events?view='+encodeURIComponent(eventRoute));stream.addEventListener('open',()=>{if(['inbox','comments'].includes(H.route?.())&&!document.hidden)void Promise.resolve((H.syncRealtimeState||H.refreshInbox)()).catch(()=>{});});stream.addEventListener('changed',async()=>{if(document.hidden)return;if(H.route?.()==='phacdo'&&document.querySelector('.plan-frame-slot')){document.querySelector('#care-updates')?.remove();if(!document.querySelector('.modal-backdrop'))try{await (H.refreshBackground||H.refresh)();}catch{}return;}const active=document.activeElement;if(['inbox','comments'].includes(H.route?.())){try{await (H.syncRealtimeState||H.refreshInbox)();}catch{}return;}if(document.querySelector('.plan-editor-frame')||document.querySelector('.modal-backdrop')||active?.matches('input,textarea,select')||cart.length){let b=document.querySelector('#care-updates');if(!b){b=document.createElement('button');b.id='care-updates';b.className='btn care-update-pill';b.dataset.care='reload';b.textContent='Có cập nhật mới · Tải lại';document.body.append(b);}return;}try{await (H.refreshBackground||H.refresh)();}catch{}});stream.onerror=()=>{};}
  updateClocks();}
 function updateClocks(){document.querySelectorAll('.sla-clock').forEach(el=>{const seconds=Math.max(0,Math.floor((Date.now()-Date.parse(el.dataset.since))/1000));el.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');el.classList.toggle('overdue',seconds>(H?.state?.careSettings?.slaMinutes||3)*60);});}
 function journeyForm(c){const j=journey(c.id)||{};return form('journey',select('Giai đoạn','stage',Object.entries(stages),j.stage||'MOI')+select('Người phụ trách','assignee',[['','Chưa phân công'],...H.state.users.filter(u=>u.active).map(u=>[u.id,u.name])],j.assignee||'')+field('Bắt đầu học','startDate',j.startDate||c.start_date,'date')+field('Kết thúc học','endDate',j.endDate||c.end_date,'date')+field('Ghi chú chuyển bước','note',j.note)+'<p class="help-text">Từ bước Đã đóng đủ tiền cần đơn thu đủ hoặc ghi danh đã xác minh. Dữ liệu ngày học trên taophacdo được giữ nguyên; thay đổi này lưu vào hành trình tại localhost.</p>','Cập nhật hành trình',c.id);}
@@ -89,7 +120,7 @@ export function initCare(host){H=host;initLearnerProfile(host);setInterval(updat
  if(action==='plan'){const p=await H.api('/care/customers/'+id+'/plan');H.modal('Phác đồ & điểm danh',`<p class="notice">Mã ${esc(p.customer_id)} · ${p.mode==='custom'?'Phác đồ tùy chỉnh':'Phác đồ dùng mẫu'} · ${p.attendance.length} ngày điểm danh</p><p class="help-text">Bản xem đọc từ dữ liệu nhập. Video có bảo vệ tiếp tục sử dụng cơ chế đăng nhập và Edge Function của taophacdo.</p>${p.tasks.map(t=>`<article class="plan-task"><span class="tag">Ngày ${esc(t.day)}</span><h3>${esc(t.title)}</h3><p>${esc(t.detail)}</p><small>${esc(t.type)} · ${esc(t.nhom)}</small></article>`).join('')||'<div class="empty"><h3>Chưa có bài tập phù hợp</h3><p>Nhập master_video_tasks / customer_tasks và kiểm tra video_date, ma_vd.</p></div>'}`,'',true);return;}
  if(action==='stage-filter'){studentStage=id;studentPage=0;paintStudentResults();return;}
  if(action==='student-page'){studentPage+=Number(id);paintStudentResults();return;}
- if(action==='retry-learner-source'){await journeyLearnerSource();return;}
+ if(action==='retry-learner-source'){await journeyLearnerSource(true);return;}
  if(action==='side-profile'||action==='side-order'){sideTab=action==='side-order'?'order':'profile';const form=document.querySelector('#reply-form'),draft=form?.text.value,opened=document.querySelector('.chat-side')?.classList.contains('care-side-open');H.render();if(opened)document.querySelector('.chat-side')?.classList.add('care-side-open');if(draft&&document.querySelector('#reply-form'))document.querySelector('#reply-form').text.value=draft;return;}
  if(action==='toggle-panel'){document.querySelector('.chat-side').classList.toggle('care-side-open');return;}
  if(action==='toggle-tag'){const conv=H.state.conversations.find(c=>c.id===document.querySelector('#reply-form').dataset.id);let tags=conv.tags||[];tags=tags.includes(id)?tags.filter(t=>t!==id):[...tags,id];const r=await H.api('/conversations/'+conv.id,{method:'PATCH',body:{tags,version:conv.version}});Object.assign(conv,r);el.classList.toggle('selected',tags.includes(id));el.setAttribute('aria-pressed',String(tags.includes(id)));return;}

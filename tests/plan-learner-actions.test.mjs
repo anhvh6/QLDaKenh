@@ -83,3 +83,20 @@ test('duplicate customers require an exact identifier and explicit approval of t
  assert.equal(get('conversations','source-chat').customerId,target.id);
  assert.equal(get('customers',source.id).mergedInto,target.id);
 });
+
+test('device approval patches one registered device of the verified learner',async()=>{
+ const {code}=issueLearnerApproval(user,'local-qld',{type:'device',device_id:'device-fixture'});
+ const calls=[];
+ const remote=async (table,query,method)=>{
+  calls.push({table,query,method});
+  if(table==='customers')return [learner];
+  return [{id:'verified-device'}];
+ };
+ const input={type:'device',customer_id:learner.customer_id,token:learner.token,device_id:'device-fixture',code};
+ await assert.rejects(redeemLearnerApproval({...input,device_id:'someone-else'},remote),{status:403});
+ assert.equal((await redeemLearnerApproval(input,remote)).success,true);
+ const [write]=calls.filter(item=>item.method==='PATCH');
+ assert.equal(write.query.id,'eq.verified-device');
+ assert.equal(write.query.customer_id,'eq.'+learner.customer_id);
+ await assert.rejects(redeemLearnerApproval(input,remote),{status:409});
+});

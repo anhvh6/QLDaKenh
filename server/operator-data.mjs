@@ -1,3 +1,6 @@
+import {deletedLearner,progressFor} from '../public/learner-progress.js';
+import {prepareLearnerLookups} from '../public/learner-lookups.js';
+import {studyPlanStatus} from './plan-access.mjs';
 import {createHash} from 'node:crypto';
 import {all, db, get} from './store.mjs';
 import {fail} from './domain.mjs';
@@ -57,7 +60,7 @@ const projections = {
     items: (record.items || []).map(item => pick(item, 'productId name sku quantity price productType'))
   }),
   products: record => ({...pick(record, 'id sku name price productType'), available: Math.max(0, Number(record.stock || 0) - Number(record.reserved || 0))}),
-  learners: record => pick(record, 'id customerId customer_id name status startDate endDate hasPlan'),
+  learners: record => pick(record, 'id customerId customer_id name status startDate endDate hasPlan stage onHold'),
   templates: record => pick(record, 'id name text usageInstructions assetIds'),
   tags: record => pick(record, 'id name color'),
   notifications: record => pick(record, 'id type notificationType level route read createdAt title body'),
@@ -184,16 +187,25 @@ export async function readResource(resource, query, id, user, scopes) {
     const merged = mergeDirectoryLearners({customers: rows('customers'), study_plans: plans}, source.rows);
     const byCustomer = new Map(plans.map(plan => [plan.customerId, plan]));
     const enrollments = new Set(rows('enrollments').filter(active).map(enrollment => enrollment.customerId));
-    const learners = merged.customers.filter(customer => active(customer) && customer.status !== 'DELETED'
+    const orders=rows('orders');
+    const ordersById=new Map(orders.map(order=>[order.id,order]));
+    const progressState=prepareLearnerLookups({customers:merged.customers,orders,journeys:rows('journeys'),chat_reminders:rows('chat_reminders'),
+      chatPlanSummaries:plans.map(plan=>({customerId:plan.customerId,startDate:plan.customer?.start_date,endDate:plan.customer?.end_date,
+        status:studyPlanStatus(plan,ordersById.get(plan.lastOrderId))}))});
+    const learners = merged.customers.filter(customer => active(customer) && !deletedLearner(customer)
       && (customer.origin === 'taophacdo' || byCustomer.has(customer.id) || enrollments.has(customer.id)))
       .map(customer => {
         const plan = byCustomer.get(customer.id);
-        return {...customer, customerId: customer.id, status: customer.status || plan?.status,
+        const stage=progressFor(progressState,customer).stage;
+        return {...customer, customerId: customer.id, status: customer.status || (plan&&studyPlanStatus(plan,ordersById.get(plan.lastOrderId))),stage,onHold:stage==='HOLD',
           startDate: customer.start_date || plan?.customer?.start_date || plan?.startDate,
           endDate: customer.end_date || plan?.customer?.end_date || plan?.endDate,
           hasPlan: Boolean(plan && !plan.registrationOnly || customer.video_date || customer.is_customized)};
       });
-    return {...page(resource, learners.filter(row => common(row) && matches(search, row.name, row.customer_id)), query), sourceReady: source.ready, sourceUpdatedAt: source.updatedAt || null};
+    const filtered=learners.filter(row=>common(row)&&matches(search,row.name,row.customer_id));
+    return {...page(resource,filtered,query),total:filtered.length,
+      sourceReady: source.ready, sourceLearnerCount:source.ready&&!source.disabled?source.learnerCount:null,
+      sourceUpdatedAt: source.updatedAt || null, sourceStale:!!source.stale, sourceError:source.error||null};
   }
   if (resource === 'notifications') {
     const requiredScope = {comments: 'comments:read', inbox: 'inbox:read', calendar: 'content:read', content: 'content:read', phacdo: 'learners:read', orders: 'orders:read'};

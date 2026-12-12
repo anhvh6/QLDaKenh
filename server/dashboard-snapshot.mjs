@@ -29,6 +29,12 @@ export function dashboardSnapshot(user,{aggregates,revision,providers,time=Date.
  // Administrator scope is all channels; ordinary data writes must not discard
  // the last successful aggregate. Restricted roles require the matching scope revision.
  if(totals&&(['owner','manager'].includes(user.role)||totals.scopeRevision===dashboardScopeRevision(user))){state.dashboardCounts=totals.counts;if(totals.reports?.platforms)state.operationalReportTotals=totals.reports;state.dashboardCountsUpdatedAt=totals.updatedAt;state.dashboardCountsStale=totals.stale||totals.sourceRevision!==sourceRevision;}else state.dashboardCountsPending=true;
- if(['owner','manager'].includes(user.role))state.dashboardLearnerOverview=aggregates?.read('learners:v1')||null;
+ if(['owner','manager'].includes(user.role)){
+  const aggregate=aggregates?.read('learners:v1');
+  if(aggregate){
+   const {openedLearnerIds,...summary}=aggregate;
+   state.dashboardLearnerOverview=summary;
+  }else state.dashboardLearnerOverview=null;
+ }
  return state;
 }

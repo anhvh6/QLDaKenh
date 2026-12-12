@@ -1,13 +1,14 @@
+import {heldEndDate} from '../public/learner-progress.js';
 import {randomBytes,randomUUID} from 'node:crypto';
 const fields=['customer_name','sdt','email','dia_chi','san_pham','gia_tien','trang_thai','ma_vd','note','chewing_status','start_date','end_date','duration_days','video_date','status','sidebar_blocks_json','app_title','app_slogan','require_google_auth','require_device_limit','is_consultation','is_deposit','deposit_amount','is_customized'];
 export async function publishPlan(request,customer,tasks=[],options={}){
  const id=customer.customer_id,filter='customer_id=eq.'+encodeURIComponent(id),path='/rest/v1/customers?'+filter;
  const existing=(await request(path+'&select=*'))[0];
- if(existing?.end_date==='1970-01-01')throw Object.assign(Error('Học viên đang bảo lưu. Mở lại thời hạn học trước khi lưu phác đồ.'),{status:409});
+ if(existing?.end_date===heldEndDate)throw Object.assign(Error('Học viên đang bảo lưu. Mở lại thời hạn học trước khi lưu phác đồ.'),{status:409});
  if(existing&&options.expectedUpdatedAt!==existing.updated_at)throw Object.assign(new Error('Phác đồ đã được cập nhật trong QL Phác đồ. Mở lại hồ sơ trước khi lưu.'),{status:409});
  const token=existing?.token||randomBytes(24).toString('hex'),at=new Date(Math.max(Date.now(),Date.parse(existing?.updated_at||0)+1||0)).toISOString();
  const body=Object.fromEntries(fields.filter(k=>customer[k]!==undefined).map(k=>[k,customer[k]]));
- Object.assign(body,{customer_id:id,token,link:'https://phacdo.com/client/'+encodeURIComponent(id)+'?t='+encodeURIComponent(token),updated_at:at,trang_thai_gan:customer.is_customized?'1':'0'});
+ Object.assign(body,{customer_id:id,token,link:existing?.token&&existing?.link||'https://phacdo.com/client/'+encodeURIComponent(id)+'?t='+encodeURIComponent(token),updated_at:at,trang_thai_gan:customer.is_customized?'1':'0'});
  for(const k of ['video_date','start_date','end_date'])if(body[k]==='')body[k]=null;
  if(!existing){body.created_at=options.createdAt||at;body.raw_backup={creator_email:options.creatorEmail||''};}
  const oldTasks=await request('/rest/v1/customer_tasks?'+filter+'&select=id');

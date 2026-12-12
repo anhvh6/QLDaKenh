@@ -8,7 +8,7 @@ import {planProxyRequest} from './plan-proxy.mjs';
 import {readLegacyAccessSource} from './access-source.mjs';
 import {withAccess,assertAccess,assertManageAccess,accessSnapshot,mutateAccess,importLegacyAccess,accessConfig} from './access-control.mjs';
 import {guardAccessRequest,guardPlanCustomerWrite,scopeAccessState} from './access-guard.mjs';
-import {refreshDirectoryLearners} from './learner-directory-source.mjs';
+import {cachedDirectoryLearners,journeyLearnerSource,refreshDirectoryLearners} from './learner-directory-source.mjs';
 import {customerDirectory} from './customer-directory.mjs';
 import {realtimeRevision} from './realtime-revision.mjs';
 import {recoverPublicationPermalink,recoverMissingPermalinks} from './publication-permalink.mjs';
@@ -93,7 +93,7 @@ import { studentCareRoute, scopeCareChats, assertCareConversation, filterCareNot
 import {fulfillPaidPlans} from './plan-fulfillment.mjs';
 import { planRoute, syncPlanHandoff } from './plan-bridge.mjs';
 import * as care from './taophacdo.mjs';
-import { supabaseRoute, integrationState } from './supabase.mjs';
+import { supabaseRoute, integrationState, invalidatePlanCatalog, readPlanCatalog } from './supabase.mjs';
 import { providers, aiDraft, ghn } from './connectors.mjs';
 import * as zalo from './zalo.mjs';
 import { startOAuth, finishOAuth, oauthConfiguration } from './oauth.mjs';
@@ -206,11 +206,38 @@ async function dispatch(req, res, url, user, input) {
     state.users = users; state.careSettings = get('settings', 'care') || { slaMinutes: 3 }; state.taophacdo = user.role === 'owner' ? integrationState(user) : null; const scoped=scopeCareChats(care.scopeState(state,user),user);if(snapshotView==='workspace'){const ids=new Set(scoped.conversations.map(c=>c.id));scoped.messageSummaries=dashboardMessages().filter(m=>ids.has(m.conversationId));}const totals=overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role);if(totals?.sourceRevision===dashboardRevision()&&!totals.stale){scoped.dashboardCounts=totals.counts;scoped.operationalReportTotals=totals.reports;}return remember(scoped);
   }
   if(path==='/api/order-routing'&&method==='POST')return saveOrderRouting(user,input);
-  if(path==='/api/overview/learners'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem số liệu học viên.',403);const result=overviewAggregates.read('learners:v1');if(!result){const failure=overviewAggregates.failure('learners:v1');domain.fail(!SUPABASE_URL||!process.env.SUPABASE_ANON_KEY||!process.env.SUPABASE_SYSTEM_EMAIL||!process.env.SUPABASE_SYSTEM_PASSWORD?'Chưa cấu hình nguồn học viên Supabase.':failure?.last_error?'Không kết nối được nguồn học viên Supabase. Vui lòng thử lại.':'Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);}return result;}
-  if(path==='/api/customers/directory/sync'&&method==='POST'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được đồng bộ nguồn học viên.',403);const source=await refreshDirectoryLearners({force:true});return {ready:!!source,learnerCount:source?.learnerCount||0};}
+  if(path==='/api/overview/learners'&&method==='GET'){
+    if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem số liệu học viên.',403);
+    const key='learners:v1';
+    const configured=SUPABASE_URL&&(process.env.SUPABASE_SERVICE_ROLE_KEY||
+      process.env.SUPABASE_ANON_KEY&&process.env.SUPABASE_SYSTEM_EMAIL&&process.env.SUPABASE_SYSTEM_PASSWORD);
+    if(process.env.PLAN_REMOTE_CATALOG==='0')domain.fail('Nguồn học viên QL Phác đồ đang tắt.',503);
+    if(!configured)domain.fail('Chưa cấu hình nguồn học viên Supabase.',503);
+    const result=url.searchParams.get('retry')==='1'?await refreshLearnerOverview(overviewAggregates,{retry:true}):overviewAggregates.read(key);
+    if(!result){
+      const failure=overviewAggregates.failure(key);
+      domain.fail(failure?.last_error?'Không kết nối được nguồn học viên Supabase. Vui lòng thử lại.':'Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);
+    }
+    const source=cachedDirectoryLearners();
+    const {openedLearnerIds,...aggregate}=result;
+    return {...aggregate,...(url.searchParams.get('scope')==='management'?{openedLearnerIds}:{}),
+      stale:result.stale||source?.stale||false,refreshFailed:result.refreshFailed||source?.refreshFailed||false};
+  }
+  if(path==='/api/customers/directory/sync'&&method==='POST'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được đồng bộ nguồn học viên.',403);const source=await refreshDirectoryLearners({force:true});return {ready:!!source,learnerCount:source?.learnerCount??null,refreshFailed:source?.refreshFailed??!source};}
+  if(path==='/api/care/learners/journey'&&method==='GET'){
+    domain.permission(user,'customers');
+    if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem nguồn học viên.',403);
+    if(url.searchParams.get('retry')==='1')await refreshDirectoryLearners({minInterval:10000});
+    return journeyLearnerSource(user);
+  }
   if(path==='/api/customers/directory'&&method==='GET')return customerDirectory(user,url.searchParams);
   if(path==='/api/system/metrics'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem chỉ số hệ thống.',403);return systemMonitor.snapshot();}
   if (path === '/api/logout' && method === 'POST') { db.prepare('DELETE FROM sessions WHERE user_id=? AND csrf=?').run(user.id, user.csrf); res.setHeader('Set-Cookie', 'hub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'); return { ok: true }; }
+  if(path==='/api/plans/catalog'&&method==='GET'){
+    res.setHeader('Cache-Control','no-store');
+    const {tasks,warning}=await readPlanCatalog();
+    return {tasks,warning};
+  }
   if(path==='/api/plan-video'&&method==='GET'){res.setHeader('Cache-Control','no-store');return planVideoRoute(user,url);}
   if(path==='/api/product-catalog'&&method==='GET'){domain.permission(user,'read');res.setHeader('Cache-Control','no-store');return planProducts(all('products'),{includeInactive:true});}
   if(path==='/api/proxy/supabase/rest/v1/products'){
@@ -254,7 +281,12 @@ async function dispatch(req, res, url, user, input) {
         const responseBody = Buffer.from(await r.arrayBuffer());
         if (writing && proxy.table === 'customers' && opts.method === 'PATCH' && r.ok && responseBody.toString() === '[]') domain.fail('Phác đồ vừa thay đổi. Mở lại để cập nhật.', 409);
         return {status:r.status,contentType:r.headers.get('content-type')||'application/json',body:responseBody};
-      } finally { if (writing) planReadCache.clear(); }
+      } finally {
+        if(writing){
+          planReadCache.clear();
+          if(proxy.table==='master_video_tasks')invalidatePlanCatalog();
+        }
+      }
     };
     const cacheable = method === 'GET' && ['customers','customer_devices'].includes(proxy.table);
     const result = await (cacheable ? planReadCache.read(JSON.stringify([user.id,user.role,targetUrl.toString(),headers.Accept,headers.Prefer]),load) : load());

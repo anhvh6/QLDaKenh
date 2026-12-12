@@ -4,15 +4,24 @@ import {fail,permission,reply} from './domain.mjs';
 import {assertChannel,assertCustomer,normalizePhone} from './taophacdo.mjs';
 import {calendarDayKey} from '../public/calendar-model.js';
 import {studyPlanStatus} from './plan-access.mjs';
+import {cachedDirectoryLearners,directoryCanonicalLinks} from './learner-directory-source.mjs';
+import {deletedLearner,heldEndDate} from '../public/learner-progress.js';
 
 const dayMs=86400000;
-function reminderCandidates(user,time=Date.now()){
+function reminderCandidates(user,time=Date.now(),claimedId=null){
  permission(user,'customers');
  permission(user,'inbox');
  const today=calendarDayKey(new Date(time).toISOString());
  const customers=all('customers',{readonly:true}).filter(row=>!row.deletedAt&&!row.mergedInto&&!row.purgePending);
- const plans=new Map(all('study_plans',{readonly:true}).map(row=>[row.customerId,row]));
+ const planRows=all('study_plans',{readonly:true});
+ const plans=new Map(planRows.map(row=>[row.customerId,row]));
  const facts=new Map(all('learner_source_facts',{readonly:true}).map(row=>[row.id,row]));
+ const source=process.env.PLAN_REMOTE_CATALOG==='0'?null:cachedDirectoryLearners();
+ const sourceRows=source?.rows||[];
+ const canonicalIds=new Set(sourceRows.map(row=>String(row.customer_id)));
+ const links=directoryCanonicalLinks(customers,planRows,canonicalIds);
+ const remoteByCustomer=new Map(sourceRows.filter(row=>links.has(String(row.customer_id)))
+  .map(row=>[links.get(String(row.customer_id)),row]));
  const channels=new Map(all('connections',{readonly:true}).map(row=>[row.id,row]));
  const phones=new Map();
  for(const customer of customers){
@@ -29,11 +38,15 @@ function reminderCandidates(user,time=Date.now()){
   chats.set(chat.customerId,rows);
  }
  return customers.flatMap(customer=>{
-  const plan=plans.get(customer.id),fact=facts.get(customer.id);
-  const endDate=fact?.end_date||plan?.customer?.end_date;
-  const status=plan?studyPlanStatus(plan,get('orders',plan.lastOrderId)):fact?.status;
-  if(!['ACTIVE','1'].includes(String(status).toUpperCase())||fact?.learnerDeleted||customer.learnerHold||
-     plan?.registrationOnly&&!fact?.hasEffectivePlan||!endDate)return [];
+  const plan=plans.get(customer.id),fact=facts.get(customer.id),remote=remoteByCustomer.get(customer.id);
+  const recent=remote&&(!fact||Date.parse(remote.updated_at)>(Date.parse(fact.sourceUpdatedAt)||0))?remote:fact;
+  const endDate=recent?.end_date||plan?.customer?.end_date;
+  const planStatus=plan&&studyPlanStatus(plan,get('orders',plan.lastOrderId));
+  const status=planStatus==='REVOKED'?planStatus:recent?.status||planStatus;
+  const hasRemotePlan=remote?.video_date||remote?.is_customized;
+  if(!['ACTIVE','1'].includes(String(status).toUpperCase())||deletedLearner(recent)||customer.learnerHold||
+     plan?.registrationOnly&&!fact?.hasEffectivePlan&&!hasRemotePlan||!endDate||endDate===heldEndDate||
+     !plan&&!fact?.hasEffectivePlan&&!hasRemotePlan)return [];
   const days=(Date.parse(endDate)-Date.parse(today))/dayMs;
   if(!Number.isInteger(days)||days>7||days< -7)return [];
   const choices=chats.get(customer.id)||[];
@@ -43,7 +56,7 @@ function reminderCandidates(user,time=Date.now()){
   try{assertCustomer(user,customer.id);assertChannel(user,chat.connectionId);}catch{return [];}
   const type=days<0?'expired':'expiring';
   const id='renewal:'+createHash('sha256').update(JSON.stringify([customer.id,chat.id,endDate,type])).digest('hex').slice(0,32);
-  if(get('learner_automation',id))return [];
+  if(id!==claimedId&&get('learner_automation',id))return [];
   const label=endDate.split('-').reverse().join('/');
   const text=days<0
    ? 'Thời hạn học của bạn đã kết thúc ngày '+label+'. Bạn có thể nhắn lại nếu muốn được hỗ trợ gia hạn.'
@@ -64,21 +77,19 @@ export async function learnerAutomationRoute(path,method,input,user){
  }
  if(method!=='POST')return undefined;
  if(!Array.isArray(input.ids)||!input.ids.length||input.ids.length>20||input.ids.some(id=>typeof id!=='string'))fail('Chọn từ 1 đến 20 lời nhắc.');
- const candidates=new Map(reminderCandidates(user).map(row=>[row.id,row]));
  const ids=[...new Set(input.ids)];
  let sent=0,skipped=0,review=0;
  for(const id of ids){
-  const row=candidates.get(id);
+  const row=reminderCandidates(user).find(row=>row.id===id);
   const chat=row&&get('conversations',row.conversationId);
   if(!chat||chat.version!==row.version||get('learner_automation',id)){skipped++;continue;}
   const receipt=put('learner_automation',{id,customerId:row.customerId,conversationId:chat.id,actor:user.id,type:row.type,status:'sending',endDate:row.endDate});
   try{
    const message=await reply(user,chat.id,{version:chat.version,text:row.text},{
     beforeSend(){
-     const live=get('conversations',chat.id),customer=get('customers',row.customerId);
-     const facts=get('learner_source_facts',row.customerId),plan=get('study_plans',customer?.planCustomerId||customer?.customer_id);
-     if(live?.customerId!==row.customerId||!customer||customer.deletedAt||customer.mergedInto||customer.learnerHold||
-        (facts?.end_date||plan?.customer?.end_date)!==row.endDate)fail('Hồ sơ hoặc hội thoại đã thay đổi.',409);
+     const live=reminderCandidates(user,Date.now(),id).find(candidate=>candidate.id===id);
+     if(!live||live.version!==row.version||get('learner_automation',id)?.status!=='sending')
+      fail('Hồ sơ hoặc hội thoại đã thay đổi.',409);
     }
    });
    transaction(()=>{

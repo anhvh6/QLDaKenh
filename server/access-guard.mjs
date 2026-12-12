@@ -1,5 +1,6 @@
 import {assertAccess,hasAccess} from './access-control.mjs';
-import {get} from './store.mjs';
+import {all,get} from './store.mjs';
+import {heldEndDate} from '../public/learner-progress.js';
 const deny=()=>{throw Object.assign(Error('Bạn không có quyền thực hiện thao tác này.'),{status:403});};
 export function guardAccessRequest(user,path,method,url,input={}){
  if(user.role==='owner')return;
@@ -23,6 +24,9 @@ export function guardAccessRequest(user,path,method,url,input={}){
  if(path==='/api/state'){
   const view=url.searchParams.get('shell')||url.searchParams.get('view');if(['dashboard','content','comments','inbox','products','reports','phacdo','settings','automation'].includes(view))require('menu.'+view);return;
  }
+ if(path==='/api/overview/learners'&&url.searchParams.get('scope')==='management'){
+  require('menu.phacdo');require('plan.view_students');return;
+ }
  const groups=[[/^\/api\/(contents|publications|copy)(\/|$)/,'content'],[/^\/api\/campaigns(\/|$)/,'campaigns'],[/^\/api\/comments(\/|$)/,'comments'],[/^\/api\/(chat|conversations|messages)(\/|$)/,'inbox'],[/^\/api\/products(\/|$)/,'products'],[/^\/api\/(orders|order-address)(\/|$)/,'orders'],[/^\/api\/(reports|overview|system\/metrics)(\/|$)/,'reports'],[/^\/api\/plans(\/|$)/,'phacdo']];
  for(const [pattern,menu]of groups)if(pattern.test(path)){if(menu==='inbox'&&(conversation||hasAccess(user,'menu.comments')))break;require('menu.'+menu);break;}
  const record=path.match(/^\/api\/records\/([^/]+)/);if(record){const menu={contents:'content',publications:'content',campaigns:'campaigns',products:'products',orders:'orders',conversations:'inbox',messages:'inbox'}[record[1]];if(menu)require('menu.'+menu);}
@@ -36,7 +40,7 @@ export async function guardPlanCustomerWrite(user,method,url,input,read){
  const patch=input;
  const lookup=new URL(url);
  const checked=['id','customer_id','email','pending_email','status','video_date','is_customized','updated_at'];
- lookup.searchParams.set('select',checked.join(','));
+ lookup.searchParams.set('select',[...checked,'end_date'].join(','));
  lookup.searchParams.set('limit','2');
  if(method==='POST'){
   if(!patch.customer_id)deny();
@@ -46,6 +50,13 @@ export async function guardPlanCustomerWrite(user,method,url,input,read){
  if(!Array.isArray(previous)||previous.length>1)deny();
  const old=previous[0];
  if((old?.customer_id||patch.customer_id)==='GLOBAL_AD_CAMPAIGNS')check('system_settings');
+ const canonical=old?.customer_id||patch.customer_id;
+ const assigning=!!patch.video_date||patch.is_customized===true;
+ if(assigning&&!old?.video_date&&!old?.is_customized&&
+    all('plan_handoffs',{readonly:true}).some(row=>row.canonicalId===canonical&&row.status==='ready'&&row.lessonStartsAt))
+  throw Object.assign(Error('Mở phác đồ từ lượt bàn giao của đơn đã thu đủ học phí.'),{status:409});
+ if(old?.end_date===heldEndDate&&['start_date','end_date','duration_days'].some(key=>Object.hasOwn(patch,key)))
+  throw Object.assign(Error('Kết thúc bảo lưu trước khi đổi thời hạn học.'),{status:409});
  if(!old){
   if(method!=='POST')throw Object.assign(Error('Hồ sơ đã thay đổi. Mở lại trước khi lưu.'),{status:409});
   check('add_student');

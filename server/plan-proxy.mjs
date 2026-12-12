@@ -41,8 +41,9 @@ export function planProxyRequest(url, method, input, headers) {
     if (params.has(name)) fail();
     if (name === 'select') {
       const fields = value.replace(/\s/g, '').split(',');
+      const legacyAttendance=table==='customers'&&!write?['raw_backup->video_open_dates','raw_backup->last_video_open_time']:[];
       if (value === '*') params.set(name, policy.read);
-      else if (fields.every(field => columns.includes(field) || (table === 'customer_devices' && !write && field === 'customers(customer_name)'))) params.set(name, fields.join(','));
+      else if (fields.every(field => columns.includes(field) || legacyAttendance.includes(field) || (table === 'customer_devices' && !write && field === 'customers(customer_name)'))) params.set(name, fields.join(','));
       else fail();
       continue;
     }

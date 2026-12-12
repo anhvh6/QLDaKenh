@@ -1,6 +1,7 @@
-import {getSupabaseHeaders,SUPABASE_URL,all} from './store.mjs';
+import {all} from './store.mjs';
 import {planProducts} from './product-catalog.mjs';
-import {computeLearnerOverview,learnerOverviewColumns} from './overview-source.mjs';
+import {summarizeLearnerOverview} from './overview-source.mjs';
+import {refreshDirectoryLearners} from './learner-directory-source.mjs';
 import {planServiceRequest} from './plan-service-request.mjs';
 
 async function openedToday(date){
@@ -12,15 +13,13 @@ async function openedToday(date){
  }
  throw Error('Chưa đọc hết nhật ký xem video.');
 }
-export async function refreshLearnerOverview(store){
+export async function refreshLearnerOverview(store,{retry=false}={}){
  if(process.env.PLAN_REMOTE_CATALOG==='0')return;
- const prior=store.failure('learners:v1');
- if(prior?.last_error&&Date.now()-prior.last_attempt_at<60000)return store.read('learners:v1');
- return store.refresh('learners:v1',async()=>{
-  const headers=await getSupabaseHeaders();
-  return computeLearnerOverview(async(offset,limit)=>{
-   const response=await fetch(SUPABASE_URL+'/rest/v1/customers?select='+learnerOverviewColumns+'&order=customer_id.asc&offset='+offset+'&limit='+limit,{headers,signal:AbortSignal.timeout(20000)});
-   if(!response.ok)throw Error('Nguồn số liệu học viên HTTP '+response.status);return response.json();
-  },planProducts(all('products'),{includeInactive:true}),Date.now(),openedToday);
- },{minInterval:60000}).catch(()=>store.read('learners:v1'));
+ const key='learners:v1',prior=store.failure(key),interval=retry?10000:60000;
+ if(prior?.last_error&&Date.now()-prior.last_attempt_at<interval)return store.read(key);
+ const source=await refreshDirectoryLearners({minInterval:interval});
+ return store.refresh(key,async()=>{
+  if(!source||source.refreshFailed||source.stale)throw Error('Không kết nối được nguồn học viên Supabase.');
+  return summarizeLearnerOverview(source.rows,planProducts(all('products'),{includeInactive:true}),Date.now(),openedToday);
+ },{revision:source?.updatedAt||'',minInterval:interval}).catch(()=>store.read(key));
 }

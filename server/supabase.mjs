@@ -3,6 +3,7 @@ import {planProducts} from './product-catalog.mjs';
 import {publishPlan} from './plan-publish.mjs';
 import {saveRegistration} from './learner-registration.mjs';
 import { all,get,put,transaction,audit,now,secret,saveSecret,getSupabaseHeaders,SUPABASE_URL,SUPABASE_KEY,SUPABASE_SYSTEM_EMAIL } from './store.mjs';
+import {calendarDayKey} from '../public/calendar-model.js';
 import { fail,required } from './domain.mjs';
 
 // Explicit projections exclude learner tokens, device credentials and clinical notes.
@@ -26,17 +27,34 @@ async function config(user){
   return { url: SUPABASE_URL, key: SUPABASE_KEY, accessToken: h.Authorization.split(' ')[1] };
 }
 async function remote(c,path,options={}){const r=await fetch(c.url+path,{...options,headers:{apikey:c.key,...(c.accessToken?{Authorization:'Bearer '+c.accessToken}:{}),'Content-Type':'application/json',...options.headers},signal:AbortSignal.timeout(20000)});const data=await r.json().catch(()=>null);if(!r.ok)fail(r.status===401?'Phiên Supabase hết hạn. Đăng nhập lại.':`Supabase từ chối (${r.status}). Kiểm tra schema và quyền RLS của tài khoản.`,r.status===401?400:422);return data;}
-let planCatalogCache=null,planCatalogPending=null;
+let planCatalogCache=null,planCatalogPending=null,planCatalogRevision=0;
+export function invalidatePlanCatalog(){
+ planCatalogCache=null;
+ planCatalogPending=null;
+ planCatalogRevision++;
+}
 export async function readPlanCatalog(){
  const localProducts=planProducts(all('products')),localTasks=all('master_video_tasks').filter(t=>!t.is_deleted);
  if(process.env.PLAN_REMOTE_CATALOG==='0')return {products:localProducts,tasks:localTasks};
  if(planCatalogCache&&Date.now()-planCatalogCache.at<60000)return {...planCatalogCache.data,products:localProducts};
  if(planCatalogPending)return {...await planCatalogPending,products:planProducts(all('products'))};
- planCatalogPending=(async()=>{try{const c=await config();async function rows(table){const out=[];for(let offset=0;offset<20000;){const batch=await remote(c,`/rest/v1/${table}?select=*&order=id.asc&offset=${offset}&limit=500`);if(!Array.isArray(batch))fail('Danh mục phác đồ không hợp lệ.');out.push(...batch);offset+=batch.length;if(batch.length<500)return out;}fail('Danh mục quá lớn, cần phân trang thêm.');}
- const tasks=await rows('master_video_tasks');
+ const revision=planCatalogRevision;
+ planCatalogPending=(async()=>{try{
+ const request=process.env.SUPABASE_SERVICE_ROLE_KEY?planServiceRequest():null;
+ const connection=request?null:await config(),tasks=[];
+ for(let offset=0;offset<20000;){
+  const params={select:'*',order:'id.asc',offset,limit:500};
+  const batch=request?await request('master_video_tasks',params):await remote(connection,'/rest/v1/master_video_tasks?'+new URLSearchParams(params));
+  if(!Array.isArray(batch))fail('Danh mục phác đồ không hợp lệ.');
+  tasks.push(...batch);
+  if(!batch.length)break;
+  offset+=batch.length;
+  if(offset>=20000)fail('Danh mục quá lớn, cần phân trang thêm.');
+ }
  const mappedTasks=tasks.filter(t=>!t.is_deleted).map(t=>({id:t.id,video_date:t.video_date||t.Video_date,day:Number(String(t.day??t.Day??t.N??0).match(/\d+/)?.[0]||0),title:t.title||t.Title||'',detail:t.detail||t.Detail||'',type:t.type||t.Type||'Bài bắt buộc',link:t.link||t.Link||'',nhom:t.nhom||t.Nhom||'',sort_order:Number(t.sort_order||0)}));
- const data={products:planProducts(all('products')),tasks:[...new Map([...localTasks,...mappedTasks].map(t=>[t.id,t])).values()]};planCatalogCache={at:Date.now(),data};return data;
- }catch(err){return {products:localProducts,tasks:localTasks,warning:'Chưa tải được danh mục phác đồ từ Supabase: '+err.message+'. Đang hiển thị dữ liệu nội bộ; tải lại để thử lại.'};}finally{planCatalogPending=null;}})();return planCatalogPending;
+ const sourceIds=new Set(tasks.map(task=>task.id));
+ const data={products:planProducts(all('products')),tasks:[...localTasks.filter(task=>!sourceIds.has(task.id)),...mappedTasks]};if(revision===planCatalogRevision)planCatalogCache={at:Date.now(),data};return data;
+ }catch{return {products:localProducts,tasks:localTasks,warning:'Chưa tải được danh mục phác đồ từ Supabase. Vui lòng thử lại.'};}finally{if(revision===planCatalogRevision)planCatalogPending=null;}})();return planCatalogPending;
 }
 export async function readPlanProfile(customerId){if(process.env.PLAN_REMOTE_CATALOG==='0')return null;const rows=await remote(await config(),'/rest/v1/customers?select=note,chewing_status,sidebar_blocks_json,app_title,app_slogan&customer_id=eq.'+encodeURIComponent(customerId)+'&limit=1');return rows[0]||null;}
 // Learner links are returned only by the scoped profile route, never the global state.
@@ -45,25 +63,55 @@ export async function readLearner(customerId){if(process.env.PLAN_REMOTE_CATALOG
 export async function readLearnerStatuses(){const rows=[];for(let offset=0;offset<20000;offset+=1000){const batch=await remote(await config(),'/rest/v1/customers?select=customer_id,status&order=customer_id.asc&offset='+offset+'&limit=1000');rows.push(...batch);if(batch.length<1000)return rows;}fail('Danh sách học viên vượt giới hạn đồng bộ trạng thái.');}
 
 export async function writeLearner(customerId,updatedAt,patch){if(!updatedAt)fail('Hồ sơ nguồn chưa có phiên bản cập nhật.',409);const allowed=['sdt','email','dia_chi','start_date','end_date','duration_days','require_google_auth','require_device_limit','san_pham','gia_tien','is_customized','video_date','ma_vd'];const body=Object.fromEntries(Object.entries(patch).filter(([k])=>allowed.includes(k)));body.updated_at=now();const rows=await remote(await config(),'/rest/v1/customers?select='+learnerColumns+'&customer_id=eq.'+encodeURIComponent(customerId)+'&updated_at=eq.'+encodeURIComponent(updatedAt),{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(body)});if(!rows?.length)fail('Phác đồ đã thay đổi. Mở lại hồ sơ để cập nhật.',409);return rows[0];}
-export async function readLearnerActivity(customerId,custom=false){
+export async function readLearnerHold(customerId){
+ try{
+  const rows=await planServiceRequest()('customers',{select:'qld_hold',customer_id:'eq.'+customerId,limit:1});
+  return rows.length?{available:true,hold:rows[0].qld_hold}:{available:false,warning:'Hồ sơ nguồn không còn tồn tại.'};
+ }catch(error){
+  return {available:false,warning:error.schemaMissing?'Tính năng bảo lưu cần migration Supabase.':'Chưa kiểm tra được tính năng bảo lưu.'};
+ }
+}
+
+export function mergeLearnerAttendance(rows,legacy){
+ const dated=new Map(rows.map(row=>[row.access_date,row]));
+ for(const date of Array.isArray(legacy?.video_open_dates)?legacy.video_open_dates:[]){
+  if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&!dated.has(date))dated.set(date,{access_date:date});
+ }
+ const last=legacy?.last_video_open_time;
+ if(last&&Number.isFinite(Date.parse(last))){
+  const date=calendarDayKey(last);
+  if(!dated.get(date)?.created_at)dated.set(date,{access_date:date,created_at:last});
+ }
+ return [...dated.values()];
+}
+
+export async function readLearnerActivity(customerId,custom=false,{includeAttendance=false}={}){
  if(process.env.PLAN_REMOTE_CATALOG==='0')return {attendance:[],tasks:[]};
  async function rows(read){
   const out=[];
-  for(let offset=0;offset<20000;offset+=500){
+  for(let offset=0;offset<20000;){
    const batch=await read(offset);
+   if(!Array.isArray(batch))fail('Nguồn phác đồ trả lịch sử không hợp lệ.',503);
+   if(!batch.length)return out;
    out.push(...batch);
-   if(batch.length<500)return out;
+   offset+=batch.length;
   }
   fail('Lịch sử quá lớn.');
  }
  const filter='customer_id=eq.'+encodeURIComponent(customerId);
- let attendanceWarning='';
- const [attendance,tasks]=await Promise.all([
-  rows(offset=>planServiceRequest()('attendance_logs',{select:'id,access_date,created_at',customer_id:'eq.'+customerId,order:'id.asc',offset,limit:500}))
-   .catch(()=>{attendanceWarning='Không tải được lịch sử chuyên cần. Vui lòng thử lại.';return [];}),
-  custom?rows(async offset=>remote(await config(),'/rest/v1/customer_tasks?select=id,day,type,title,detail,link,nhom,sort_order,is_deleted&'+filter+'&order=id.asc&offset='+offset+'&limit=500')):[]
- ]);
- return {attendance,tasks,attendanceWarning};
+ const tasks=custom?rows(async offset=>remote(await config(),'/rest/v1/customer_tasks?select=id,day,type,title,detail,link,nhom,sort_order,is_deleted&'+filter+'&order=id.asc&offset='+offset+'&limit=500')):Promise.resolve([]);
+ if(!includeAttendance)return {tasks:await tasks,attendance:[]};
+
+ const table=rows(offset=>planServiceRequest()('attendance_logs',{select:'id,access_date,created_at',customer_id:'eq.'+customerId,order:'id.asc',offset,limit:500}))
+  .then(rows=>({rows})).catch(error=>({rows:[],warning:error.schemaMissing?'Chưa cài bảng chuyên cần.':'Chưa tải được bảng chuyên cần.'}));
+ const legacy=remoteAttendanceBackup(filter).catch(()=>({warning:'Chưa tải được nhật ký mở video cũ.'}));
+ const [activity,backup,lessons]=await Promise.all([table,legacy,tasks]);
+ return {attendance:mergeLearnerAttendance(activity.rows,backup.data),tasks:lessons,
+  attendanceWarning:[activity.warning,backup.warning].filter(Boolean).join(' ')};
+}
+async function remoteAttendanceBackup(filter){
+ const rows=await remote(await config(),'/rest/v1/customers?select=raw_backup->video_open_dates,raw_backup->last_video_open_time&'+filter+'&limit=1');
+ return {data:rows[0]};
 }
 export function integrationState(user){return {configured:!!(SUPABASE_URL&&SUPABASE_KEY&&SUPABASE_SYSTEM_EMAIL&&process.env.SUPABASE_SYSTEM_PASSWORD),url:SUPABASE_URL||'',email:SUPABASE_SYSTEM_EMAIL||'',mode:'read_only_import',lastRun:all('sync_runs')[0]||null};}
 export async function supabaseRoute(path,method,input,user){if(!path.startsWith('/api/taophacdo'))return undefined;if(user.role!=='owner')fail('Tích hợp dữ liệu chỉ dành cho chủ hệ thống.',403);
