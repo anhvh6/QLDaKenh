@@ -4,11 +4,11 @@ const nlpPrice='/v2/order/getPriceAllNlp';
 const serviceLists=new Set([nlpPrice,'/v2/order/getPriceAll']);
 const exactPrice='/v2/order/getPrice';
 const categories=new Map([
- ['/v2/categories/listProvince',['PROVINCE_ID','PROVINCE_NAME']],
- ['/v3/categories/listProvinceNew',['PROVINCE_ID','PROVINCE_NAME','WPROVINCE_NAME']],
- ['/v2/categories/listDistrict',['DISTRICT_ID','DISTRICT_NAME']],
- ['/v2/categories/listWards',['WARDS_ID','WARDS_NAME']],
- ['/v3/categories/listWardsNew',['WARDS_ID','WARDS_NAME']],
+ ['/v2/categories/listProvince',[['PROVINCE_ID'],['PROVINCE_NAME']]],
+ ['/v3/categories/listProvinceNew',[['PROVINCE_ID'],['PROVINCE_NAME','WPROVINCE_NAME']]],
+ ['/v2/categories/listDistrict',[['DISTRICT_ID'],['DISTRICT_NAME']]],
+ ['/v2/categories/listWards',[['WARDS_ID','WARD_ID'],['WARDS_NAME','WARD_NAME']]],
+ ['/v3/categories/listWardsNew',[['WARDS_ID','WARD_ID'],['WARDS_NAME','WARD_NAME']]],
 ]);
 const amount=value=>(typeof value==='number'||typeof value==='string'&&value.trim()!=='')&&Number.isFinite(Number(value))&&Number(value)>=0;
 const areaId=value=>(typeof value==='number'||typeof value==='string')&&/^\d{1,8}$/.test(String(value))&&Number(value)>0;
@@ -19,6 +19,61 @@ function statusCode(value){
  return Number.isInteger(number)&&number>=100?number:null;
 }
 const isError=value=>value===true||value===1||value==='true'||value==='1';
+const catalogKey=key=>key.replaceAll('_','').toLowerCase();
+const catalogWrappers=new Set([
+ 'data','result','results','list','rows','items','records','content',
+ 'province','provinces','listprovince','listprovincenew','provincelist',
+ 'district','districts','listdistrict','districtlist',
+ 'ward','wards','listward','listwards','listwardsnew','wardlist','wardslist',
+]);
+const catalogFields=new Set([
+ 'status','error','message','total','count','totalElements',
+ ...[...categories.values()].flat(2),
+].map(catalogKey));
+const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+
+function catalogKeys(value){
+ if(!isObject(value))return '';
+ const keys=Object.keys(value).map(catalogKey);
+ const known=[...new Set(keys.filter(key=>catalogWrappers.has(key)||catalogFields.has(key)))];
+ return `${keys.length} khóa${known.length?' ['+known.slice(0,10).join(', ')+']':''}`;
+}
+function catalogShape(value){
+ if(Array.isArray(value))return `${value.length} dòng${isObject(value[0])?', dòng đầu '+catalogKeys(value[0]):''}`;
+ if(isObject(value))return 'object '+catalogKeys(value);
+ return value===null?'null':typeof value;
+}
+function readCatalog(result,[ids,names]){
+ const arrays=[];
+ const shape=[];
+ function visit(value,label,depth){
+  if(shape.length>=12)return;
+  shape.push(label+' '+catalogShape(value));
+  if(Array.isArray(value))arrays.push(value);
+  if(depth>=4||!isObject(value))return;
+  for(const [key,child] of Object.entries(value)){
+   const wrapper=catalogKey(key);
+   if(catalogWrappers.has(wrapper))visit(child,wrapper,depth+1);
+  }
+ }
+ visit(result,'gốc',0);
+ for(const rows of arrays){
+  if(!rows.length)continue;
+  const normalized=rows.map(row=>{
+   if(!isObject(row))return null;
+   const fields=new Map(Object.entries(row).map(([key,value])=>[catalogKey(key),value]));
+   const rowId=ids.map(key=>fields.get(catalogKey(key))).find(areaId);
+   const rowName=names.map(key=>fields.get(catalogKey(key)))
+    .find(value=>typeof value==='string'&&value.trim());
+   if(!areaId(rowId)||!rowName)return null;
+   const parents=['PROVINCE_ID','DISTRICT_ID'].filter(key=>fields.has(catalogKey(key)))
+    .map(key=>[key,fields.get(catalogKey(key))]);
+   return {...row,...Object.fromEntries(parents),[ids[0]]:rowId,[names[0]]:rowName.trim()};
+  });
+  if(normalized.every(Boolean))return {rows:normalized,shape:shape.join(' · ')};
+ }
+ return {empty:arrays.length>0&&arrays.every(rows=>rows.length===0),shape:shape.join(' · ')};
+}
 
 function carrierMessage(result,token,body){
  const messages=[result?.message,result?.data?.message,result?.error_description,result?.detail,result?.error,result?.data?.error,result?.title];
@@ -41,17 +96,35 @@ function carrierMessage(result,token,body){
   .replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,350);
 }
 
+export function normalizeQuoteServices(result){
+ const wrappers=['RESULT','result','data','results','services','list','rows','items','records','content'];
+ const data=result?.data;
+ let candidates=[result?.RESULT,data?.RESULT,result?.result,data?.result,data,result];
+ let empty=null;
+ for(let depth=0;depth<=4&&candidates.length;depth++){
+  const nested=new Set();
+  for(const value of candidates){
+   if(Array.isArray(value)){
+    if(!value.length)empty=value;
+    else if(value.every(row=>typeof row?.MA_DV_CHINH==='string'&&row.MA_DV_CHINH.trim()&&amount(row.GIA_CUOC)))return value;
+   }else if(isObject(value)){
+    for(const key of wrappers)if(value[key]!=null)nested.add(value[key]);
+   }
+  }
+  candidates=[...nested];
+ }
+ return empty;
+}
+
 function readCarrierResult(path,result){
  const data=result?.data;
  const candidates=[result?.RESULT,data?.RESULT,result?.result,data?.result,data,result];
  if(serviceLists.has(path)){
-  const validRows=candidates.filter(rows=>Array.isArray(rows)&&rows.every(row=>
-   typeof row?.MA_DV_CHINH==='string'&&row.MA_DV_CHINH.trim()&&amount(row.GIA_CUOC)));
   const sender=normalizeArea(result?.SENDER_ADDRESS??data?.SENDER_ADDRESS);
   const receiver=normalizeArea(result?.RECEIVER_ADDRESS??data?.RECEIVER_ADDRESS);
   const parsedRoute=path===nlpPrice&&hasArea(sender)&&hasArea(receiver);
   const missingList=parsedRoute&&candidates.slice(0,4).every(value=>value==null);
-  const rows=validRows.find(rows=>rows.length)||validRows[0]||(missingList?[]:null);
+  const rows=normalizeQuoteServices(result)??(missingList?[]:null);
   if(!rows)return null;
   const envelope={...result,RESULT:rows};
   if(path===nlpPrice){
@@ -64,13 +137,7 @@ function readCarrierResult(path,result){
   const price=candidates.find(value=>amount(value?.MONEY_TOTAL));
   return price&&{value:price,envelope:{...result,data:price}};
  }
- const [id,...names]=categories.get(path);
- const rows=candidates.find(rows=>Array.isArray(rows)&&rows.length&&rows.every(row=>
-  areaId(row?.[id]??(id==='WARDS_ID'?row?.WARD_ID:null))&&names.some(name=>typeof row?.[name]==='string'&&row[name].trim())))
-  ??candidates.find(rows=>Array.isArray(rows)&&rows.length===0);
- if(!rows)return null;
- const normalized=id==='WARDS_ID'?rows.map(row=>row.WARDS_ID==null?{...row,WARDS_ID:row.WARD_ID}:row):rows;
- return {value:normalized,envelope:{...result,data:normalized},empty:rows.length===0};
+ return null;
 }
 
 export async function vtpRequest(environment,path,{token,body,method='POST',fetcher=fetch,fullResponse=false,query={}}={}){
@@ -82,13 +149,18 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
   if(!valid)throw Error('Tham số API Viettel Post không hợp lệ.');
   url.searchParams.set(key,String(value));
  }
- const readOnly=serviceLists.has(path)||path===exactPrice||categories.has(path);
+ const category=categories.get(path);
+ const readOnly=serviceLists.has(path)||path===exactPrice||category;
  const creating=['/v2/order/createOrderNlp','/v2/order/createOrder'].includes(path);
  const at=new Date().toISOString();
- let response,result,carrierStatus=null;
+ let response,result,carrierStatus=null,catalog;
  const failure=(message,{unknown=false,timeout=false,status=400}={})=>{
   const httpStatus=response?.status??null;
   const diagnostics={endpoint:path,environment,at,httpStatus,carrierStatus};
+  if(category&&response){
+   diagnostics.catalogShape=catalog?.shape??'JSON không đọc được';
+   message+=' Cấu trúc danh mục: '+diagnostics.catalogShape+'.';
+  }
   return Object.assign(Error(`Viettel Post ${path} (HTTP ${httpStatus??'—'}, mã hãng ${carrierStatus??'—'}): ${message}`),{status,unknown,diagnostics,...(timeout?{timeout}: {})});
  };
  try{
@@ -106,6 +178,7 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
  carrierStatus=outerStatus===null||outerStatus===200?innerStatus??outerStatus:outerStatus;
  let message=carrierMessage(result,token,body);
  const rejected=!response.ok||isError(result?.error)||(readOnly&&isError(result?.data?.error))||(carrierStatus!==null&&carrierStatus!==200);
+ if(category)catalog=readCatalog(result,category);
  if(rejected){
   const uncertain=creating&&(carrierStatus===null||/^(system error)$|trùng|đã tồn tại|already exists|duplicate/i.test(message));
   if(/account ha(?:ve|s) logged in (?:on )?another machine/i.test(message))message='Kiểm tra cách kết nối: token tạo trên viettelpost.vn cần đổi qua LoginVTP; token Partner cần kết nối shop. Hãng trả: '+message;
@@ -114,6 +187,12 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
    unknown:uncertain||response.status>=500||carrierStatus>=500
   });
  }
+ if(category){
+  if(catalog.rows)return fullResponse?{...result,data:catalog.rows}:catalog.rows;
+  const error=failure(message||(catalog.empty?'Danh mục không có dữ liệu.':'Phản hồi thiếu dữ liệu danh mục hợp lệ.'),{status:message?400:502});
+  if(!message)error.diagnostics.catalogIssue=catalog.empty?'empty':'invalid';
+  throw error;
+ }
  if(readOnly){
   const payload=readCarrierResult(path,result);
   if(payload&&(!payload.empty||!message))return fullResponse?payload.envelope:payload.value;
@@ -121,6 +200,15 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
  }
  if(carrierStatus===null)throw failure(message||'Kết quả thiếu trạng thái. Kiểm tra tại hãng trước khi gửi lại.',{unknown:true,status:502});
  return fullResponse?result:result.data;
+}
+export function codedQuoteAreas(sender,receiver){
+ const areas={};
+ for(const [prefix,area] of [['SENDER',sender],['RECEIVER',receiver]]){
+  areas[prefix+'_PROVINCE']=Number(area?.PROVINCE_ID);
+  areas[prefix+'_DISTRICT']=Number(area?.DISTRICT_ID);
+  areas[prefix+'_WARD']=Number(area?.WARD_ID??area?.WARDS_ID);
+ }
+ return Object.values(areas).every(n=>Number.isSafeInteger(n)&&n>0)?areas:null;
 }
 export function providerDate(value){if(typeof value!=='string')return null;if(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/.test(value)){const [d,m,y,h,mi,s]=value.match(/\d+/g);value=`${y}-${m}-${d}T${h}:${mi}:${s}+07:00`;}const ms=Date.parse(value);return Number.isFinite(ms)?new Date(ms).toISOString():null;}
 export function mappedStatus(code){code=Number(code);if([101,201].includes(code))return 'cancelled';if([100,102,103,104].includes(code))return 'pickup_pending';if([105,200,300,400,500,508,509,550].includes(code))return 'in_transit';if(code===501)return 'delivered';if([502,503,515].includes(code))return 'returning';if(code===504)return 'returned';if([505,506,507].includes(code))return 'delivery_failed';return null;}

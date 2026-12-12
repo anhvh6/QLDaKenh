@@ -98,10 +98,52 @@ test('sandbox can use v2 when v3 provinces are empty and preserves auth errors',
   return Response.json(path.endsWith('New')?payload:await carrierGeo(env,path));
  }});
  assert.equal((await addressCatalog({target,allowLegacyFallback:true},{vtp})).format,'old');
+ payload={status:200,message:'Not supported'};
+ assert.equal((await addressCatalog({target,allowLegacyFallback:true},{vtp})).format,'old');
  payload={status:401,message:'Token invalid'};
  await assert.rejects(addressCatalog({target,allowLegacyFallback:true},{vtp}),
   error=>error.diagnostics.carrierStatus===401&&/Token invalid/.test(error.message));
- assert.deepEqual(calls,['/v3/categories/listProvinceNew','/v2/categories/listProvince','/v3/categories/listProvinceNew']);
+ assert.deepEqual(calls,['/v3/categories/listProvinceNew','/v2/categories/listProvince',
+  '/v3/categories/listProvinceNew','/v3/categories/listProvinceNew']);
+});
+test('district catalog normalizes Partner rows in arrays and wrapped lists',async()=>{
+ const rows=[{DISTRICT_ID:16,DISTRICT_NAME:'Huyện Thanh Oai',PROVINCE_ID:1}];
+ const path='/v2/categories/listDistrict';
+ const read=payload=>vtpRequest('sandbox',path,{method:'GET',query:{provinceId:'1'},fetcher:async(url,options)=>{
+  assert.equal(url,'https://partnerdev.viettelpost.vn/v2/categories/listDistrict?provinceId=1');
+  assert.equal(options.method,'GET');
+  return Response.json(payload);
+ }});
+ for(const payload of [rows,{status:200,data:rows},{status:200,data:{RESULT:rows}},
+  {status:200,data:{listDistrict:{content:rows}}}]){
+  assert.deepEqual(await read(payload),rows);
+ }
+ const [district]=await read({status:200,data:{districts:[{districtId:'16',districtName:'Huyện Thanh Oai',provinceId:'1'}]}});
+ assert.equal(district.DISTRICT_ID,'16');
+ assert.equal(district.DISTRICT_NAME,'Huyện Thanh Oai');
+ assert.equal(district.PROVINCE_ID,'1');
+
+ await assert.rejects(read({status:200,data:{RESULT:{rows:[]}}}),error=>{
+  assert.equal(error.diagnostics.endpoint,path);
+  assert.equal(error.diagnostics.catalogIssue,'empty');
+  assert.match(error.message,/rows 0 dòng/);
+  return true;
+ });
+ const privateKey='customer-specific-key';
+ const privateValue='customer-specific-value';
+ await assert.rejects(read({status:200,data:{districts:[{[privateKey]:privateValue,DISTRICT_NAME:privateValue}]}}),error=>{
+  assert.equal(error.diagnostics.catalogIssue,'invalid');
+  assert.match(error.message,/districts 1 dòng, dòng đầu 2 khóa \[districtname\]/);
+  assert.doesNotMatch(JSON.stringify([error.message,error.diagnostics]),/customer-specific/);
+  return true;
+ });
+});
+test('sandbox district fallback retains the original diagnostic when both catalogs are unavailable',async()=>{
+ const target='vtp:sandbox-no-catalog';
+ put('shipping_accounts',{id:'sandbox-no-catalog',active:true,status:'connected',environment:'sandbox'});
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async()=>Response.json({status:200,data:[]})});
+ await assert.rejects(addressCatalog({target,format:'old',level:'district',provinceId:'1',allowTwoLevelFallback:true},{vtp}),
+  error=>error.message.includes('/v2/categories/listDistrict')&&error.message.includes('/v3/categories/listProvinceNew')&&error.message.includes('0 dòng'));
 });
 test('POS order payload sends selected administrative IDs and the street separately',()=>{
  const location=locationFromSelection({target:'pos:demo',format:'old',provinceId:p.id,districtId:d.id,wardId:w.id,street:'12 phố Huế'},[p],[d],[w]);

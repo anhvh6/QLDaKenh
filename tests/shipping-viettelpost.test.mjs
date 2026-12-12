@@ -4,6 +4,7 @@ const {put,get,all,secret,db}=await import('../server/store.mjs');
 const {createOrder,orderAction,shipmentAction}=await import('../server/domain.mjs');
 const {shippingRoute,dispatchShipment:dispatchActual,receiveVtpWebhook,shippingState}=await import('../server/shipping.mjs');
 const {vtpRequest,providerDate,mappedStatus}=await import('../server/viettelpost.mjs');
+const {addressCatalog,validateOrderAddress}=await import('../server/order-address.mjs');
 const owner={id:'owner-vtp',role:'owner',name:'Owner'};
 put('customers',{id:'vtp-customer',name:'Khách QA',phone:'0901234567',address:'12 Nguyễn Trãi, phường Bến Thành, TP Hồ Chí Minh',createdBy:owner.id});
 put('products',{id:'vtp-product',name:'Sản phẩm QA',sku:'VTPQA',price:100000,cost:50000,stock:100,reserved:0,weight:250,productType:'physical'});
@@ -54,6 +55,12 @@ test('coded-address preparation includes warehouse and blocks missing ward or un
  const ready=await prepareCarrierCreation(a,p,'secret',async()=>quoteFixture);assert.equal(ready.GROUPADDRESS_ID,42);assert.equal(ready.SENDER_WARD,3);assert.equal(ready.RECEIVER_WARD,6);assert.deepEqual(ready.LIST_ITEM,p.PRODUCT_DETAIL);assert.equal(ready.ORDER_NUMBER,'CODED-QA');
  await assert.rejects(prepareCarrierCreation(a,p,'secret',async()=>({...quoteFixture,RECEIVER_ADDRESS:{PROVINCE_ID:4}})),/phường\/xã người nhận/);
  await assert.rejects(prepareCarrierCreation(a,{...p,ORDER_SERVICE:'STALE'},'secret',async()=>quoteFixture),/không còn phù hợp/);
+ const fallback=async(_env,path)=>path.endsWith('/getPriceAllNlp')
+  ?{...quoteFixture,RESULT:{rows:[]}}
+  :{status:200,data:{RESULT:{rows:quoteFixture.RESULT}}};
+ assert.equal((await prepareCarrierCreation(a,p,'fixture-only',fallback)).ORDER_SERVICE,'VCN');
+ await assert.rejects(prepareCarrierCreation(a,{...p,ORDER_SERVICE:'STALE'},'fixture-only',fallback),
+  {status:400,message:/không còn phù hợp/});
 });
 test('quote selection uses the cheapest valid price regardless of default or order',async()=>{
  const {cheapestService}=await import('../public/shipping-policy.js');
@@ -88,7 +95,8 @@ test('sandbox pricing reads service list and exact price responses with or witho
   fetcher:async url=>{assert.equal(new URL(url).host,'partnerdev.viettelpost.vn');return Response.json(payload);}
  });
  for(const path of ['getPriceAllNlp','getPriceAll']){
-  for(const payload of [rows,{RESULT:rows},{data:{RESULT:rows}},{status:'200',data:rows},{RESULT:[],data:{result:rows}}]){
+  for(const payload of [rows,{RESULT:rows},{data:{RESULT:rows}},{status:'200',data:rows},{RESULT:[],data:{result:rows}},
+   {status:200,data:{RESULT:{rows}}}]){
    assert.deepEqual(await send(path,payload),rows);
   }
   assert.deepEqual(await send(path,{RESULT:[],message:'OK'}),[]);
@@ -227,10 +235,10 @@ test('coded quotes use the carrier service list and calculate the selected servi
  const calls=[];
  const mock=async (_env,path,{body})=>{
   calls.push(path);
-  if(path.endsWith('/getPriceAllNlp'))return quoteFixture;
+  if(path.endsWith('/getPriceAllNlp'))return {...quoteFixture,RESULT:{rows:quoteFixture.RESULT}};
   assert.equal(body.SENDER_WARD,3);
   assert.equal(body.RECEIVER_WARD,6);
-  if(path.endsWith('/getPriceAll'))return quoteFixture.RESULT;
+  if(path.endsWith('/getPriceAll'))return {data:{RESULT:{rows:quoteFixture.RESULT}}};
   assert.equal(path,'/v2/order/getPrice');
   assert.equal(body.NATIONAL_TYPE,1);
   assert.equal(body.ORDER_SERVICE,'VCN');
@@ -274,6 +282,74 @@ test('sandbox quote falls through an empty or omitted NLP list and prices the se
   '/v2/order/getPriceAllNlp','/v2/order/getPriceAll',
   '/v2/order/getPriceAllNlp','/v2/order/getPriceAll','/v2/order/getPrice'
  ]);
+});
+
+test('an empty sandbox district catalog supports v3 confirmation, pricing and a linked shipment',async()=>{
+ const a=await shippingRoute('/api/shipping/accounts','POST',{
+  name:'Two-level QA',token:'fixture-only',environment:'sandbox',
+  sender:{name:'Kho QA',phone:'0901234568',address:'19 Duy Tân, Hà Nội',inventoryId:'42'}
+ },owner,request);
+ const order=newOrder(),target='vtp:'+a.id,tracking='VTP-TWO-LEVEL-QA';
+ const provinceId='79',wardId='26734',street='12 Nguyễn Trãi';
+ const province='Thành phố Hồ Chí Minh',ward='Phường Bến Thành';
+ const receiverAddress=[street,ward,province].join(', ');
+ const rows=quoteFixture.RESULT,calls=[];
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async(href,request)=>{
+  const url=new URL(href);
+  assert.equal(url.host,'partnerdev.viettelpost.vn');
+  calls.push(url.pathname);
+  switch(url.pathname){
+   case '/v2/categories/listDistrict':
+    assert.equal(url.searchParams.get('provinceId'),provinceId);
+    return Response.json({status:200,data:{RESULT:{rows:[]}}});
+   case '/v3/categories/listProvinceNew':
+    return Response.json({status:200,data:[{PROVINCE_ID:provinceId,WPROVINCE_NAME:province}]});
+   case '/v3/categories/listWardsNew':
+    assert.equal(url.searchParams.get('provinceId'),provinceId);
+    return Response.json({status:200,data:{wards:[{PROVINCE_ID:provinceId,WARD_ID:wardId,WARD_NAME:ward}]}});
+   case '/v2/order/getPriceAllNlp':
+    assert.equal(JSON.parse(request.body).RECEIVER_ADDRESS,receiverAddress);
+    return Response.json({status:200,data:{SENDER_ADDRESS:quoteFixture.SENDER_ADDRESS,
+     RECEIVER_ADDRESS:{PROVINCE_ID:provinceId,DISTRICT_ID:'0',WARDS_ID:wardId},RESULT:{rows}}});
+   case '/v2/order/createOrder': {
+    const payload=JSON.parse(request.body);
+    assert.equal(payload.ORDER_NUMBER,order.code);
+    assert.equal(payload.ORDER_SERVICE,rows[0].MA_DV_CHINH);
+    assert.equal(payload.RECEIVER_PROVINCE,Number(provinceId));
+    assert.equal(payload.RECEIVER_DISTRICT,null);
+    assert.equal(payload.RECEIVER_WARD,Number(wardId));
+    assert.equal(payload.RECEIVER_ADDRESS,receiverAddress);
+    return Response.json({status:200,data:{ORDER_NUMBER:tracking,MONEY_TOTAL:rows[0].GIA_CUOC}});
+   }
+   default: assert.fail('Unexpected Viettel Post endpoint '+url.pathname);
+  }
+ }});
+ const deps={vtp};
+ const fallback=await addressCatalog({target,format:'old',level:'district',provinceId,allowTwoLevelFallback:true},deps);
+ assert.equal(fallback.format,'new');
+ assert.equal(fallback.rows[0].id,provinceId);
+ assert.match(fallback.notice,/listDistrict .*rows 0 dòng/);
+ const {location,proof}=await validateOrderAddress({target,format:fallback.format,provinceId,wardId,street},deps);
+ assert.equal(location.fullAddress,receiverAddress);
+ assert.equal(location.districtId,'');
+
+ const input={...body(order),accountId:a.id,receiverAddress,cod:0};
+ const quote=await shippingRoute('/api/shipping/quote','POST',{...input,includeAddress:true},owner,vtp);
+ assert.deepEqual(quote.services,rows);
+ assert.equal(quote.receiverAddress.addressType,'new');
+ const shipment=await shippingRoute('/api/shipping/orders/'+order.id+'/dispatch','POST',{
+  ...input,service:quote.services[0].MA_DV_CHINH,addressProof:proof,requireAddressValidation:true
+ },owner,vtp);
+ assert.equal(shipment.orderId,order.id);
+ assert.equal(shipment.tracking,tracking);
+ assert.equal(shipment.status,'pickup_pending');
+ const linked=get('orders',order.id);
+ assert.equal(linked.shipmentId,shipment.id);
+ assert.equal(linked.shippingState,'pickup_pending');
+ assert.deepEqual(linked.addressLocation,location);
+ assert.equal(db.prepare('SELECT state FROM shipping_requests WHERE id=?').get(shipment.requestId).state,'accepted');
+ assert.equal(calls.filter(path=>path==='/v2/order/createOrder').length,1);
+ assert.ok(!calls.includes('/v2/order/getPriceAll'));
 });
 
 test('partial bank transfers and cash settlement cannot dispatch a transfer order',async()=>{

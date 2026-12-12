@@ -26,15 +26,19 @@ async function load(f,level){
  const current=()=>f.isConnected&&seq===f.addressCatalogSequence&&s.target===target(f);
  el.disabled=true;
  let result;
- try{result=await H.api('/order-address/catalog',{method:'POST',body:{...s,level,allowLegacyFallback:true}});}
+ try{result=await H.api('/order-address/catalog',{method:'POST',body:{
+  ...s,level,allowLegacyFallback:f.addressFallbackFormat!=='new',allowTwoLevelFallback:true
+ }});}
  catch(error){if(current())throw error;return false;}
  if(!current())return false;
- if(result?.format==='old'){
-  f.querySelector('[data-address-format]').value='old';
-  f.addressLegacyFallback=true;
+ if(result?.format){
+  f.querySelector('[data-address-format]').value=result.format;
+  f.addressFallbackFormat=result.format;
   clearAreas(f);
   showAreas(f,'province',result.rows);
-  message(f,'Danh mục thử nghiệm dùng địa chỉ ba cấp. Chọn tỉnh/thành, quận/huyện và phường/xã.');
+  message(f,result.format==='new'
+   ?result.notice+' Chọn lại tỉnh/thành và phường/xã theo địa chỉ hai cấp.'
+   :'Danh mục thử nghiệm dùng địa chỉ ba cấp. Chọn tỉnh/thành, quận/huyện và phường/xã.');
   return false;
  }
  showAreas(f,level,result);
@@ -104,13 +108,13 @@ export function initShippingAddress(host){
  document.addEventListener('change',event=>{
   const el=event.target,f=el.closest('form');if(!f||!isOrder(f))return;
   if(el.matches('[data-address-format]')){
-   f.addressLegacyFallback=false;
+   f.addressFallbackFormat=null;
    resetAreas(f).catch(error=>message(f,error.message));
   }
   if(['fulfillmentTarget','vtpAccount'].includes(el.name)){
    mount(f);if(!f.querySelector('.order-address-picker'))return;
-   if(f.addressLegacyFallback)f.querySelector('[data-address-format]').value='new';
-   f.addressLegacyFallback=false;
+   if(f.addressFallbackFormat)f.querySelector('[data-address-format]').value='new';
+   f.addressFallbackFormat=null;
    clearAreas(f);
    f.querySelector('[data-address-manual-fields]').hidden=true;
    message(f,'Nơi xử lý đã đổi. Kiểm tra lại khu vực nhận hàng.');
