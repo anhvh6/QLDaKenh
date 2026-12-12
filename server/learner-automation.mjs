@@ -1,3 +1,4 @@
+import {learnerDayKey} from '../public/learner-cycle-model.js';
 import {createHash} from 'node:crypto';
 import {all,audit,get,now,put,transaction} from './store.mjs';
 import {fail,permission,reply} from './domain.mjs';
@@ -8,7 +9,7 @@ import {cachedDirectoryLearners,directoryCanonicalLinks} from './learner-directo
 import {deletedLearner,heldEndDate} from '../public/learner-progress.js';
 
 const dayMs=86400000;
-function reminderCandidates(user,time=Date.now(),claimedId=null){
+function reminderCandidates(user,time=Date.now(),claimedId=null,eligibility=null){
  permission(user,'customers');
  permission(user,'inbox');
  const today=calendarDayKey(new Date(time).toISOString());
@@ -37,26 +38,34 @@ function reminderCandidates(user,time=Date.now(),claimedId=null){
   rows.push(chat);
   chats.set(chat.customerId,rows);
  }
+ const windowDays=value=>(Date.parse(learnerDayKey(value))-Date.parse(today))/dayMs;
+ const inWindow=days=>Number.isInteger(days)&&days>=-7&&days<=7;
+ const exclude=reason=>{if(eligibility)eligibility[reason]++;return [];};
+ if(eligibility)eligibility.unlinked=sourceRows.filter(row=>!links.has(String(row.customer_id))&&
+  ['ACTIVE','1'].includes(String(row.status).toUpperCase())&&!deletedLearner(row)&&
+  (row.video_date||row.is_customized)&&inWindow(windowDays(row.end_date))).length;
  return customers.flatMap(customer=>{
   const plan=plans.get(customer.id),fact=facts.get(customer.id),remote=remoteByCustomer.get(customer.id);
   const recent=remote&&(!fact||Date.parse(remote.updated_at)>(Date.parse(fact.sourceUpdatedAt)||0))?remote:fact;
-  const endDate=recent?.end_date||plan?.customer?.end_date;
+  const endDate=learnerDayKey(recent?.end_date||plan?.customer?.end_date);
   const planStatus=plan&&studyPlanStatus(plan,get('orders',plan.lastOrderId));
   const status=planStatus==='REVOKED'?planStatus:recent?.status||planStatus;
   const hasRemotePlan=remote?.video_date||remote?.is_customized;
   if(!['ACTIVE','1'].includes(String(status).toUpperCase())||deletedLearner(recent)||customer.learnerHold||
      plan?.registrationOnly&&!fact?.hasEffectivePlan&&!hasRemotePlan||!endDate||endDate===heldEndDate||
      !plan&&!fact?.hasEffectivePlan&&!hasRemotePlan)return [];
-  const days=(Date.parse(endDate)-Date.parse(today))/dayMs;
-  if(!Number.isInteger(days)||days>7||days< -7)return [];
+  const days=windowDays(endDate);
+  if(!inWindow(days))return [];
+  try{assertCustomer(user,customer.id);}catch{return [];}
   const choices=chats.get(customer.id)||[];
   const phone=normalizePhone(customer.phone);
-  if(choices.length!==1||!phone||phones.get(phone)!==1)return [];
+  if(!phone||phones.get(phone)!==1)return exclude('phone');
+  if(choices.length!==1)return exclude('chat');
   const chat=choices[0];
-  try{assertCustomer(user,customer.id);assertChannel(user,chat.connectionId);}catch{return [];}
+  try{assertChannel(user,chat.connectionId);}catch{return [];}
   const type=days<0?'expired':'expiring';
   const id='renewal:'+createHash('sha256').update(JSON.stringify([customer.id,chat.id,endDate,type])).digest('hex').slice(0,32);
-  if(id!==claimedId&&get('learner_automation',id))return [];
+  if(id!==claimedId&&get('learner_automation',id))return exclude('reviewed');
   const label=endDate.split('-').reverse().join('/');
   const text=days<0
    ? 'Thời hạn học của bạn đã kết thúc ngày '+label+'. Bạn có thể nhắn lại nếu muốn được hỗ trợ gia hạn.'
@@ -73,7 +82,12 @@ export async function learnerAutomationRoute(path,method,input,user){
   const today=calendarDayKey(now());
   const renewed=all('learner_renewals',{readonly:true}).filter(row=>calendarDayKey(row.createdAt)===today);
   const dailyRenewals={count:renewed.length,amount:renewed.reduce((sum,row)=>sum+(Number(row.amount)||0),0)};
-  return {rows:reminderCandidates(user).slice(0,50),updatedAt:now(),dailyRenewals};
+  const eligibility={unlinked:0,phone:0,chat:0,reviewed:0};
+  const rows=reminderCandidates(user,Date.now(),null,eligibility);
+  const source=cachedDirectoryLearners();
+  const sourceWarning=process.env.PLAN_REMOTE_CATALOG!=='0'&&(!source||source.stale||source.refreshFailed)
+   ?'Nguồn học viên chưa cập nhật. Kết quả dựa trên hồ sơ đã có trong hệ thống.':'';
+  return {rows:rows.slice(0,50),eligibleCount:rows.length,eligibility,sourceWarning,updatedAt:now(),dailyRenewals};
  }
  if(method!=='POST')return undefined;
  if(!Array.isArray(input.ids)||!input.ids.length||input.ids.length>20||input.ids.some(id=>typeof id!=='string'))fail('Chọn từ 1 đến 20 lời nhắc.');

@@ -164,20 +164,35 @@ function patchEditor(code,embedded){
  return code;
 }
 
+function patchPlanMainFlow(code){
+ const edit=(before,after)=>{code=replaceOnce(code,before,after);};
+ edit('import {learnerCycleSummary,learnerDayKey}', 'import {learnerCycleSummary,learnerDayKey,learnerOverviewStatus}');
+ edit('dates:k,today,cycle,','dates:k,today,');
+ edit('(overview.error||overview.data?.stale||overview.data?.refreshFailed||overview.data?.attendanceWarning)&&planSourceError(g,overview.error||overview.data?.attendanceWarning||"Đang dùng lần tổng hợp gần nhất.",retryOverview),','');
+ edit('children:ht})]})]})})]}),','children:overview.pending&&!ht?"…":ht})]})]})}), (overview.error||overview.data?.stale||overview.data?.refreshFailed||overview.data?.attendanceWarning)&&planSourceError(g,overview.error||overview.data?.attendanceWarning||"Số lượt mở bài đang dùng dữ liệu tổng hợp lần gần nhất.",retryOverview)]}),');
+ edit('noPlan:Tt.filter(Je=>!Je.video_date&&!Je.is_customized).length','noPlan:Tt.filter(Je=>learnerOverviewStatus(Je,learnerDayKey(Date.now()))==="noPlan").length');
+ edit('Ue==="phac_do"?!se.is_customized&&(!se.video_date||String(se.video_date).trim()==="")','Ue==="phac_do"?learnerOverviewStatus(se,learnerDayKey(Date.now()))==="noPlan"');
+ edit('g.jsxs("div",{id:"group-expiring"','(!j||j==="expiring")&&g.jsxs("div",{id:"group-expiring"');
+ edit('children:"Không có học viên nào"})]})]}),g.jsxs("div",{id:"group-active"', 'children:(v||D||S||T||k.expiring.from||k.expiring.to)?"Không có học viên sắp hết hạn khớp bộ lọc.":"Không có học viên sắp hết hạn."})]})]}),g.jsxs("div",{id:"group-active"');
+ return code;
+}
+
 export function patchPlanBundle(directory){
  const htmlFile=`public/${directory}/index.html`,html=readFileSync(htmlFile,'utf8');
  const match=html.match(/src="(\/[^"]+\/assets\/index-[\w-]+\.js)(?:\?v=[\w-]+)?"/);
  if(!match)throw Error('Plan bundle entry not found: '+directory);
  const asset='public'+match[1];
- let code=readFileSync(asset,'utf8');
+ const original=readFileSync(asset,'utf8');
+ let code=original;
  if(!code.startsWith('/* QLDaKenh Plan integration */')){
   if(directory==='plan-ui'){
    code=imports+patchEditor(patchLearnerLists(patchManagementData(patchManagement(code))),true);
    code=replaceOnce(code,'const kCe=rz.createRoot(M8);','const planPaging=createPlanPagination(A,g);const kCe=rz.createRoot(M8);');
   }else code=patchEditor(code,false);
   code='/* QLDaKenh Plan integration */\n'+code;
-  writeFileSync(asset,code);
  }
+ if(directory==='plan-ui'&&!code.includes('learnerDayKey,learnerOverviewStatus'))code=patchPlanMainFlow(code);
+ if(code!==original)writeFileSync(asset,code);
  const version=createHash('sha256').update(code).update(readFileSync('public/plan-ui/management-model.js')).update(readFileSync('public/learner-cycle-model.js')).update(readFileSync('public/plan-ui/overview-entry.js')).digest('hex').slice(0,12);
  writeFileSync(htmlFile,html.replace(match[0],`src="${match[1]}?v=${version}"`).replace(/<script type="module" src="\.\/overview-entry\.js"><\/script>/,''));
  applyWorkspaceDesign(htmlFile,true);

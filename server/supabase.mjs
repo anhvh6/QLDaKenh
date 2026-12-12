@@ -3,6 +3,7 @@ import {planProducts} from './product-catalog.mjs';
 import {publishPlan} from './plan-publish.mjs';
 import {saveRegistration} from './learner-registration.mjs';
 import { all,get,put,transaction,audit,now,secret,saveSecret,getSupabaseHeaders,SUPABASE_URL,SUPABASE_KEY,SUPABASE_SYSTEM_EMAIL } from './store.mjs';
+import {learnerDayKey} from '../public/learner-cycle-model.js';
 import {calendarDayKey} from '../public/calendar-model.js';
 import { fail,required } from './domain.mjs';
 
@@ -27,6 +28,13 @@ async function config(user){
   return { url: SUPABASE_URL, key: SUPABASE_KEY, accessToken: h.Authorization.split(' ')[1] };
 }
 async function remote(c,path,options={}){const r=await fetch(c.url+path,{...options,headers:{apikey:c.key,...(c.accessToken?{Authorization:'Bearer '+c.accessToken}:{}),'Content-Type':'application/json',...options.headers},signal:AbortSignal.timeout(20000)});const data=await r.json().catch(()=>null);if(!r.ok)fail(r.status===401?'Phiên Supabase hết hạn. Đăng nhập lại.':`Supabase từ chối (${r.status}). Kiểm tra schema và quyền RLS của tài khoản.`,r.status===401?400:422);return data;}
+const activeTask=row=>![true,1,'1','true'].includes(row.is_deleted);
+function catalogTask(row){
+ return {id:row.id,video_date:learnerDayKey(row.video_date||row.Video_date),
+  day:Number(String(row.day??row.Day??row.N??0).match(/\d+/)?.[0]||0),
+  title:row.title||row.Title||'',detail:row.detail||row.Detail||'',type:row.type||row.Type||'Bài bắt buộc',
+  link:row.link||row.Link||'',nhom:row.nhom||row.Nhom||'',sort_order:Number(row.sort_order||0)};
+}
 let planCatalogCache=null,planCatalogPending=null,planCatalogRevision=0;
 export function invalidatePlanCatalog(){
  planCatalogCache=null;
@@ -34,7 +42,7 @@ export function invalidatePlanCatalog(){
  planCatalogRevision++;
 }
 export async function readPlanCatalog(){
- const localProducts=planProducts(all('products')),localTasks=all('master_video_tasks').filter(t=>!t.is_deleted);
+ const localProducts=planProducts(all('products')),localTasks=all('master_video_tasks').filter(activeTask).map(catalogTask);
  if(process.env.PLAN_REMOTE_CATALOG==='0')return {products:localProducts,tasks:localTasks};
  if(planCatalogCache&&Date.now()-planCatalogCache.at<60000)return {...planCatalogCache.data,products:localProducts};
  if(planCatalogPending)return {...await planCatalogPending,products:planProducts(all('products'))};
@@ -51,7 +59,7 @@ export async function readPlanCatalog(){
   offset+=batch.length;
   if(offset>=20000)fail('Danh mục quá lớn, cần phân trang thêm.');
  }
- const mappedTasks=tasks.filter(t=>!t.is_deleted).map(t=>({id:t.id,video_date:t.video_date||t.Video_date,day:Number(String(t.day??t.Day??t.N??0).match(/\d+/)?.[0]||0),title:t.title||t.Title||'',detail:t.detail||t.Detail||'',type:t.type||t.Type||'Bài bắt buộc',link:t.link||t.Link||'',nhom:t.nhom||t.Nhom||'',sort_order:Number(t.sort_order||0)}));
+ const mappedTasks=tasks.filter(activeTask).map(catalogTask);
  const sourceIds=new Set(tasks.map(task=>task.id));
  const data={products:planProducts(all('products')),tasks:[...localTasks.filter(task=>!sourceIds.has(task.id)),...mappedTasks]};if(revision===planCatalogRevision)planCatalogCache={at:Date.now(),data};return data;
  }catch{return {products:localProducts,tasks:localTasks,warning:'Chưa tải được danh mục phác đồ từ Supabase. Vui lòng thử lại.'};}finally{if(revision===planCatalogRevision)planCatalogPending=null;}})();return planCatalogPending;

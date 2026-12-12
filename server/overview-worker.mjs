@@ -1,11 +1,12 @@
-import {all} from './store.mjs';
+import {all,getSupabaseHeaders,SUPABASE_URL} from './store.mjs';
 import {planProducts} from './product-catalog.mjs';
 import {summarizeLearnerOverview} from './overview-source.mjs';
 import {refreshDirectoryLearners} from './learner-directory-source.mjs';
-import {planServiceRequest} from './plan-service-request.mjs';
+import {planActionRequest,planServiceRequest} from './plan-service-request.mjs';
 
 async function openedToday(date){
- const read=planServiceRequest(),customers=new Set();
+ const read=process.env.SUPABASE_SERVICE_ROLE_KEY?planServiceRequest():planActionRequest(SUPABASE_URL,await getSupabaseHeaders());
+ const customers=new Set();
  for(let offset=0;offset<20000;offset+=500){
   const rows=await read('attendance_logs',{select:'customer_id',access_date:'eq.'+date,order:'customer_id.asc',offset,limit:500});
   for(const row of rows)customers.add(row.customer_id);

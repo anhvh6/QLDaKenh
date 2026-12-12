@@ -1,3 +1,4 @@
+import {unreadNavigation,unreadRevision} from './unread-navigation.mjs';
 import {planServiceHeaders as planProxyHeaders,planServiceRequest} from './plan-service-request.mjs';
 import {planVideoRoute} from './plan-video.mjs';
 import {customerMergeRoute} from './customer-merge.mjs';
@@ -153,6 +154,11 @@ async function dispatch(req, res, url, user, input) {
   const pushResult = await pushRoute(path, method, input, user); if (pushResult !== undefined) return pushResult;
   const botResult = await botRoute(path, method, input, user); if (botResult !== undefined) return botResult;
   const mediaResult = await mediaRoute(path, method, input, user); if (mediaResult !== undefined) return mediaResult;
+  if(path==='/api/plans/catalog'&&method==='GET'){
+    res.setHeader('Cache-Control','no-store');
+    const {tasks,warning}=await readPlanCatalog();
+    return {tasks,warning};
+  }
   const planResult = await planRoute(path, method, input, user, url); if (planResult !== undefined) return planResult;
   const integrated = await supabaseRoute(path, method, input, user); if (integrated !== undefined) return integrated;
   const chatResult = await chatRoute(path, method, input, user, url); if (chatResult !== undefined) return chatResult;
@@ -171,15 +177,15 @@ async function dispatch(req, res, url, user, input) {
 
   if (path === '/api/state' && method === 'GET') {
     const requestedView=url.searchParams.get('view')==='workspace'&&['phacdo','settings'].includes(url.searchParams.get('shell'))?url.searchParams.get('shell'):url.searchParams.get('view');
-    const snapshotView=['dashboard','inbox','comments','workspace','content','media','calendar','products','reports','phacdo','settings','automation'].includes(requestedView)?requestedView:requestedView===null?'full':'workspace';
+    const snapshotView=['dashboard','inbox','comments','workspace','content','media','calendar','products','orders','reports','phacdo','settings','automation'].includes(requestedView)?requestedView:requestedView===null?'full':'workspace';
     const users = db.prepare('SELECT id,name,email,role,active FROM users').all();
     const allowedPages=care.permittedChannels(user),scopeRevision=createHash('sha256').update(JSON.stringify([user.id,user.role,allowedPages?[...allowedPages].sort():null,kindsRevision(['settings','team_members','channel_teams','notification_reads'])])).digest('hex');
     const notificationConversation=snapshotView==='inbox'&&/^[^/?#]{1,300}$/.test(url.searchParams.get('conversation')||'')?url.searchParams.get('conversation'):'';
-    const revision = createHash('sha256').update(scopeRevision+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','reports','phacdo','settings','automation'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
+    const revision = createHash('sha256').update(scopeRevision+':'+unreadRevision()+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
     if (url.searchParams.get('since') === revision) return { unchanged: true, snapshotRevision: revision };
     const cached = stateCache.get(cacheKey, revision); if (cached) return { ...cached, user,scopeRevision };
-    const remember=state=>stateCache.set(cacheKey,revision,{...scopeAccessState(state,user),scopeRevision});
-    if(['calendar','products','reports','phacdo','settings','automation'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req),chatbot:true}:{})}));
+    const remember=state=>stateCache.set(cacheKey,revision,{...scopeAccessState(state,user),scopeRevision,unreadNavigation:unreadNavigation(user,scopeRevision)});
+    if(['calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView))return remember(pageSnapshot(snapshotView,user,{revision,providers,users,...(snapshotView==='settings'?{oauthConfiguration:oauthConfiguration(req),chatbot:true}:{})}));
     if(snapshotView==='media')return remember(mediaSnapshot(user,{revision,providers,users}));
     if(snapshotView==='comments')return remember(commentsSnapshot(user,{revision,providers,users}));
     if(snapshotView==='inbox')return remember(inboxSnapshot(user,{revision,providers,users,conversationId:notificationConversation}));
@@ -213,14 +219,19 @@ async function dispatch(req, res, url, user, input) {
       process.env.SUPABASE_ANON_KEY&&process.env.SUPABASE_SYSTEM_EMAIL&&process.env.SUPABASE_SYSTEM_PASSWORD);
     if(process.env.PLAN_REMOTE_CATALOG==='0')domain.fail('Nguồn học viên QL Phác đồ đang tắt.',503);
     if(!configured)domain.fail('Chưa cấu hình nguồn học viên Supabase.',503);
+    const management=url.searchParams.get('scope')==='management';
     const result=url.searchParams.get('retry')==='1'?await refreshLearnerOverview(overviewAggregates,{retry:true}):overviewAggregates.read(key);
     if(!result){
       const failure=overviewAggregates.failure(key);
+      if(management&&!failure?.last_error){
+        void refreshLearnerOverview(overviewAggregates);
+        return {pending:true};
+      }
       domain.fail(failure?.last_error?'Không kết nối được nguồn học viên Supabase. Vui lòng thử lại.':'Số liệu đang được tổng hợp nền. Vui lòng thử lại sau.',503);
     }
     const source=cachedDirectoryLearners();
     const {openedLearnerIds,...aggregate}=result;
-    return {...aggregate,...(url.searchParams.get('scope')==='management'?{openedLearnerIds}:{}),
+    return {...aggregate,...(management?{openedLearnerIds}:{}),
       stale:result.stale||source?.stale||false,refreshFailed:result.refreshFailed||source?.refreshFailed||false};
   }
   if(path==='/api/customers/directory/sync'&&method==='POST'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được đồng bộ nguồn học viên.',403);const source=await refreshDirectoryLearners({force:true});return {ready:!!source,learnerCount:source?.learnerCount??null,refreshFailed:source?.refreshFailed??!source};}
@@ -233,11 +244,6 @@ async function dispatch(req, res, url, user, input) {
   if(path==='/api/customers/directory'&&method==='GET')return customerDirectory(user,url.searchParams);
   if(path==='/api/system/metrics'&&method==='GET'){if(!['owner','manager'].includes(user.role))domain.fail('Chỉ quản trị được xem chỉ số hệ thống.',403);return systemMonitor.snapshot();}
   if (path === '/api/logout' && method === 'POST') { db.prepare('DELETE FROM sessions WHERE user_id=? AND csrf=?').run(user.id, user.csrf); res.setHeader('Set-Cookie', 'hub_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'); return { ok: true }; }
-  if(path==='/api/plans/catalog'&&method==='GET'){
-    res.setHeader('Cache-Control','no-store');
-    const {tasks,warning}=await readPlanCatalog();
-    return {tasks,warning};
-  }
   if(path==='/api/plan-video'&&method==='GET'){res.setHeader('Cache-Control','no-store');return planVideoRoute(user,url);}
   if(path==='/api/product-catalog'&&method==='GET'){domain.permission(user,'read');res.setHeader('Cache-Control','no-store');return planProducts(all('products'),{includeInactive:true});}
   if(path==='/api/proxy/supabase/rest/v1/products'){

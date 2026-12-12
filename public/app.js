@@ -1,3 +1,4 @@
+import {unreadThreadCount} from './inbox-model.js';
 import {orderGridRows} from './orders-grid.js';
 import {rowIndex} from './row-index.js';
 import {connectionErrorMessage} from './connection-errors.js';
@@ -65,7 +66,7 @@ import { initBot, chatbotPage, enhanceBot, enhanceBotRows, handoffPage } from '.
 import { initMedia, mediaLibrary } from './media-library.js';
 import { attachLibraryMedia } from './inbox.js';
 import { chatNameSettingsPage } from './chat-names.js';
-import { initInbox, inboxThreads, inboxUnreadCount, chatMessages, enhanceInbox, enhanceInboxRows, compactChatHead, rememberInboxDraft, inboxInteractionActive, enhanceLiveMessages, syncChatPins, forgetInboxConversations } from './inbox.js';
+import { initInbox, inboxThreads, chatMessages, enhanceInbox, enhanceInboxRows, compactChatHead, rememberInboxDraft, inboxInteractionActive, enhanceLiveMessages, syncChatPins, forgetInboxConversations } from './inbox.js';
 import { icon } from './icons.js';
 import { initCare, carePage, enhanceCare, realtimeConnected } from './care.js';
 initCommentVideo();
@@ -143,7 +144,7 @@ document.addEventListener('workspace-assets-changed',()=>{
 });
 let contentSnapshotSupported=true;
 let mediaSnapshotSupported=true;
-const pageSnapshotsSupported={calendar:true,products:true,reports:true,phacdo:true,settings:true,automation:true};
+const pageSnapshotsSupported={calendar:true,orders:true,products:true,reports:true,phacdo:true,settings:true,automation:true};
 const stateView=()=>route==='settings'&&['customers','access','team','muse','chatbot'].includes(filter)?'settings':route==='settings'&&filter!=='all'?'workspace':pageSnapshotsSupported[route]?route:route==='media'&&mediaSnapshotSupported?'media':route==='dashboard'?'dashboard':route==='content'&&contentSnapshotSupported?'content':route==='comments'?'comments':route==='inbox'?'inbox':'workspace';
 function stateParams(view,revision=''){const params=new URLSearchParams({view}),deepLink=new URLSearchParams(location.search);if(view==='inbox'&&deepLink.get('conversation')){params.set('conversation',deepLink.get('conversation'));if(deepLink.get('message'))params.set('message',deepLink.get('message'));}if(revision)params.set('since',revision);return params;}
 function adoptNotificationChatWindow(conversationId,data){const conversation=S?.conversations?.find(c=>c.id===conversationId);if(!conversation||!data?.conversation||!Array.isArray(data.messages))return false;Object.assign(conversation,data.conversation);mergeChatWindow(conversationId,data);return true;}
@@ -261,8 +262,10 @@ function syncIncomingWhileInteracting(next) {
   if (incoming.length) { const bottom = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 60; chat.insertAdjacentHTML('beforeend', chatMessages(incoming, c, S)); enhanceLiveMessages(); if (bottom) chat.scrollTop = chat.scrollHeight; }
 }
 function navigate(next,keyword='') {
+ const unreadComments=next==='dashboard-comments';
+ if(unreadComments)next='comments';
  if(S&&!routeAllowed(S.user,next)){toast('Bạn không có quyền truy cập chức năng này.',true);return;}
- filter=next==='comments'?(keyword?'all':commentDefaultFilter):'all';query=keyword;routeLoadError=null;
+ filter=next==='comments'?(unreadComments?'unread':keyword?'all':commentDefaultFilter):'all';query=keyword;routeLoadError=null;
  if(next!=='inbox'||find('conversations',selectedConversation)?.kind==='comment')selectedConversation=null;
  if(location.hash!=='#'+next)history.pushState(null,'','#'+next);
  route=next;document.body.classList.remove('menu-open');render();
@@ -296,6 +299,11 @@ document.addEventListener('click',event=>{
   document.body.append(replay);replay.click();replay.remove();
  });
 },true);
+const navigationUnread=state=>({
+ inbox:['inbox','workspace','full'].includes(state.snapshotView||'full')?unreadThreadCount(state):state.unreadNavigation?.inbox||0,
+ comments:['comments','workspace','full'].includes(state.snapshotView||'full')?unreadCommentCount(state):state.unreadNavigation?.comments||0
+});
+const unreadBadge=(count,label)=>count?`<span class="nav-badge" title="${count} ${label} chưa đọc">${count}</span>`:'';
 function render() {
   const previousMuse = $('#muse-settings');
   const view=stateView();
@@ -321,8 +329,8 @@ function render() {
   const commentAnchor=oldCommentList?.clientHeight&&commentListTop>0&&[...oldCommentList.querySelectorAll('[data-comment-group]')].find(card=>card.getBoundingClientRect().bottom>oldCommentToolbar.getBoundingClientRect().bottom);
   const commentAnchorOffset=commentAnchor&&commentAnchor.getBoundingClientRect().top-oldCommentToolbar.getBoundingClientRect().bottom;
   if(commentForm)commentDrafts.set(commentForm.dataset.id,commentForm.elements.text.value);
-  if (!S || !Array.isArray(S.conversations) || !Array.isArray(S.notifications)) return; const previousChat = route === 'inbox' ? $('.chat-messages') : null, previousChatId = $('#reply-form')?.dataset.id, previousChatTop = previousChat?.scrollTop || 0, previousChatBottom = !previousChat || previousChat.scrollHeight - previousChat.clientHeight - previousChatTop < 60; const previousList = $('.conversation-list'), listTop = previousList?.scrollTop || 0, listAnchor = previousList && [...previousList.querySelectorAll('.conversation-item')].find(el => el.getBoundingClientRect().bottom > previousList.getBoundingClientRect().top + 60), anchorId = listAnchor?.dataset.id, anchorOffset = listAnchor && listAnchor.getBoundingClientRect().top - previousList.getBoundingClientRect().top; loadInbox(); rememberInboxDraft(); const name = navs.find(x => x[0] === route)?.[2] || 'Tổng quan'; const unread = S.dashboardCompact?Number(S.dashboardCounts?.unreadInbox||0):inboxUnreadCount(S, route === 'inbox' ? query : ''); const ncount = notificationFeed.summary()?.unreadCount??S.notifications.filter(x => !x.read).length; updateDeviceBadge(ncount + (S.dashboardCompact?Number(S.dashboardCounts?.unreadInbox||0):unreadDeviceConversations(S))); const pushConversation = new URLSearchParams(location.search).get("conversation"); if (pushConversation && ['inbox', 'comments'].includes(route) && S.conversations.some(c => c.id === pushConversation)) { selectedConversation = pushConversation;filter="all";query="";commentChannels=null; const u = new URL(location.href); notificationMessage=u.searchParams.get("message");u.searchParams.delete("message");u.searchParams.delete("conversation"); history.replaceState(null, "", u); }
-  paintCommentApp($('#app'), `<div class="mobile-scrim" data-action="menu"></div><div class="layout"><aside class="sidebar"><button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="Thu gọn/Mở rộng menu"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button><button type="button" class="brand" data-action="profile" aria-label="Tài khoản MeGa Phương"><span class="workspace-logo" aria-hidden="true">m</span><span class="brand-copy"><span class="brand-word">MeGa Phương</span><small>Social & Care</small></span></button><div class="nav-label">Không gian sáng tạo</div>${navs.slice(0, 4).map(nav).join('')}<div class="nav-label">Kết nối & kinh doanh</div>${navs.slice(4, 12).map(nav).join('')}<div class="nav-label">Quản lý</div>${navs.slice(12).map(nav).join('')}<div class="sidebar-bottom"><div class="local-pill">Đang chạy trên máy của bạn</div></div></aside><main class="main">${!navigator.onLine ? '<div class="offline-banner">Mất kết nối mạng. Không đóng trang khi đang soạn nội dung chưa lưu.</div>' : ''}<header class="topbar"><div class="row"><button class="icon-btn mobile-only" data-action="menu" aria-label="Mở menu">${icon('menu')}</button><div class="breadcrumb" id="main-breadcrumb"><a href="#inbox" data-route="inbox" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center;" title="Chat">${icon('home', 16)}</a> ${icon('right', 12)} <a href="#${route}" ${route === 'phacdo' ? 'data-plan="list"' : 'data-route="' + route + '"'} style="text-decoration:none;color:inherit;" id="breadcrumb-app-name"><strong>${name}</strong></a><span id="phacdo-breadcrumb-portal"></span></div></div><div class="row" id="topbar-right">${route === 'phacdo' ? '<div id="phacdo-portal-target" class="row"></div>' : `${route === 'dashboard' ? '' : `<div class="top-search">${icon('search', 16)}<input id="global-search" placeholder="Tìm nội dung, khách hàng…" aria-label="Tìm toàn hệ thống"><span class="keycap">↵</span></div>`}<button class="icon-btn" data-action="notifications" aria-label="${ncount?`Thông báo · ${ncount} chưa đọc`:'Thông báo'}" style="position:relative;">${icon('bell')}${ncount ? '<i class="notification-dot" style="position:absolute;top:5px;right:5px;background:red;width:8px;height:8px;border-radius:50%;"></i>' : ''}</button>${deviceNotificationPrompt()}<span style="height:23px;border-left:1px solid var(--line)"></span><button class="icon-btn" data-action="profile" aria-label="Tài khoản">${avatar(S.user.name, 'peach')}</button><div class="desktop-profile"><strong class="small">${e(S.user.name)}</strong><div class="muted" style="font-size:10px">${e(S.user.roleLabel||labels[S.user.role]||S.user.role)}</div></div>`}</div></header><div data-page="${e(route)}" class="content ${['inbox', 'comments'].includes(route) ? 'inbox-page' : ''}" id="page">${loadingPage?(routeLoadError?.view===view?empty('Không tải được trang',e(routeLoadError.message),'retry-page','Thử lại'):routeSkeleton()):page()}</div></main></div><nav class="mobile-bottom"><button data-route="dashboard" class="${route === 'dashboard' ? 'active' : ''}">${icon('grid', 20)}Tổng quan</button><button data-route="calendar" class="${route === 'calendar' ? 'active' : ''}">${icon('calendar', 20)}Lịch</button><button class="new-button" data-action="new-content" aria-label="Tạo nội dung">${icon('plus', 23)}</button><button data-route="inbox" class="${route === 'inbox' ? 'active' : ''}">${icon('inbox', 20)}Hộp thư</button><button data-action="menu">${icon('menu', 20)}Thêm</button></nav>`, route==='comments'&&previousCommentMedia.length>0&&document.querySelector('#comment-context-slot')?.dataset.id===selectedConversation||route==='phacdo'&&!!$('.plan-editor-frame'));
+  if (!S || !Array.isArray(S.conversations) || !Array.isArray(S.notifications)) return; const previousChat = route === 'inbox' ? $('.chat-messages') : null, previousChatId = $('#reply-form')?.dataset.id, previousChatTop = previousChat?.scrollTop || 0, previousChatBottom = !previousChat || previousChat.scrollHeight - previousChat.clientHeight - previousChatTop < 60; const previousList = $('.conversation-list'), listTop = previousList?.scrollTop || 0, listAnchor = previousList && [...previousList.querySelectorAll('.conversation-item')].find(el => el.getBoundingClientRect().bottom > previousList.getBoundingClientRect().top + 60), anchorId = listAnchor?.dataset.id, anchorOffset = listAnchor && listAnchor.getBoundingClientRect().top - previousList.getBoundingClientRect().top; loadInbox(); rememberInboxDraft(); const name = navs.find(x => x[0] === route)?.[2] || 'Tổng quan'; const unread=navigationUnread(S); const ncount = notificationFeed.summary()?.unreadCount??S.notifications.filter(x => !x.read).length; updateDeviceBadge(ncount + (S.dashboardCompact?Number(S.dashboardCounts?.unreadInbox||0):unreadDeviceConversations(S))); const pushConversation = new URLSearchParams(location.search).get("conversation"); if (pushConversation && ['inbox', 'comments'].includes(route) && S.conversations.some(c => c.id === pushConversation)) { selectedConversation = pushConversation;filter="all";query="";commentChannels=null; const u = new URL(location.href); notificationMessage=u.searchParams.get("message");u.searchParams.delete("message");u.searchParams.delete("conversation"); history.replaceState(null, "", u); }
+  paintCommentApp($('#app'), `<div class="mobile-scrim" data-action="menu"></div><div class="layout"><aside class="sidebar"><button class="sidebar-toggle" data-action="toggle-sidebar" aria-label="Thu gọn/Mở rộng menu"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button><button type="button" class="brand" data-action="profile" aria-label="Tài khoản MeGa Phương"><span class="workspace-logo" aria-hidden="true">m</span><span class="brand-copy"><span class="brand-word">MeGa Phương</span><small>Social & Care</small></span></button><div class="nav-label">Không gian sáng tạo</div>${navs.slice(0, 4).map(nav).join('')}<div class="nav-label">Kết nối & kinh doanh</div>${navs.slice(4, 12).map(nav).join('')}<div class="nav-label">Quản lý</div>${navs.slice(12).map(nav).join('')}<div class="sidebar-bottom"><div class="local-pill">Đang chạy trên máy của bạn</div></div></aside><main class="main">${!navigator.onLine ? '<div class="offline-banner">Mất kết nối mạng. Không đóng trang khi đang soạn nội dung chưa lưu.</div>' : ''}<header class="topbar"><div class="row"><button class="icon-btn mobile-only" data-action="menu" aria-label="Mở menu">${icon('menu')}</button><div class="breadcrumb" id="main-breadcrumb"><a href="#inbox" data-route="inbox" style="text-decoration:none;color:inherit;display:inline-flex;align-items:center;" title="Chat">${icon('home', 16)}</a> ${icon('right', 12)} <a href="#${route}" ${route === 'phacdo' ? 'data-plan="list"' : 'data-route="' + route + '"'} style="text-decoration:none;color:inherit;" id="breadcrumb-app-name"><strong>${name}</strong></a><span id="phacdo-breadcrumb-portal"></span></div></div><div class="row" id="topbar-right">${route === 'phacdo' ? '<div id="phacdo-portal-target" class="row"></div>' : `${route === 'dashboard' ? '' : `<div class="top-search">${icon('search', 16)}<input id="global-search" placeholder="Tìm nội dung, khách hàng…" aria-label="Tìm toàn hệ thống"><span class="keycap">↵</span></div>`}<button class="icon-btn" data-action="notifications" aria-label="${ncount?`Thông báo · ${ncount} chưa đọc`:'Thông báo'}" style="position:relative;">${icon('bell')}${ncount ? '<i class="notification-dot" style="position:absolute;top:5px;right:5px;background:red;width:8px;height:8px;border-radius:50%;"></i>' : ''}</button>${deviceNotificationPrompt()}<span style="height:23px;border-left:1px solid var(--line)"></span><button class="icon-btn" data-action="profile" aria-label="Tài khoản">${avatar(S.user.name, 'peach')}</button><div class="desktop-profile"><strong class="small">${e(S.user.name)}</strong><div class="muted" style="font-size:10px">${e(S.user.roleLabel||labels[S.user.role]||S.user.role)}</div></div>`}</div></header><div data-page="${e(route)}" class="content ${['inbox', 'comments'].includes(route) ? 'inbox-page' : ''}" id="page">${loadingPage?(routeLoadError?.view===view?empty('Không tải được trang',e(routeLoadError.message),'retry-page','Thử lại'):routeSkeleton()):page()}</div></main></div><nav class="mobile-bottom"><button data-route="dashboard" class="${route === 'dashboard' ? 'active' : ''}">${icon('grid', 20)}Tổng quan</button><button data-route="calendar" class="${route === 'calendar' ? 'active' : ''}">${icon('calendar', 20)}Lịch</button><button class="new-button" data-action="new-content" aria-label="Tạo nội dung">${icon('plus', 23)}</button><button data-route="inbox" class="${route === 'inbox' ? 'active' : ''}">${icon('inbox', 20)}Hộp thư${unreadBadge(unread.inbox,'hội thoại')}</button><button data-action="menu">${icon('menu', 20)}Thêm</button></nav>`, route==='comments'&&previousCommentMedia.length>0&&document.querySelector('#comment-context-slot')?.dataset.id===selectedConversation||route==='phacdo'&&!!$('.plan-editor-frame'));
   if(loadingPage)return;
   const muse = $('#muse-settings');
   if (muse && previousMuse?.dataset.owner === muse.dataset.owner) muse.replaceWith(previousMuse);
@@ -332,7 +340,7 @@ function render() {
   for(const saved of oldOrderScroll){const next=document.querySelector(saved.selector);if(!next)continue;const restored=saved.html===next.innerHTML?saved.el:next;if(restored!==next)next.replaceWith(restored);restored.scrollLeft=saved.left;restored.scrollTop=saved.top;}
   for(const panel of document.querySelectorAll('details.social-health'))panel.open=openHealthPanels.has(panel.dataset.healthChannel);
   for(const panel of document.querySelectorAll('details.channel-card-details'))panel.open=openChannelPanels.has(panel.dataset.channelDetails);
-  function nav([id, ic, text]) { if(!routeAllowed(S.user,id))return '';return `<button class="nav-item ${route === id ? 'active' : ''}" data-route="${id}" ${route === id ? 'aria-current="page"' : ''}>${icon(ic, 18)}<span class="nav-text">${text}</span>${(id==='inbox'?unread:id==='comments'?unreadCommentCount(S):0)?`<span class="nav-badge" title="${id==='inbox'?unread:unreadCommentCount(S)} ${id==='comments'?'bình luận':'hội thoại'} chưa đọc">${id==='inbox'?unread:unreadCommentCount(S)}</span>`:''}</button>`; }
+  function nav([id, ic, text]) { if(!routeAllowed(S.user,id))return '';return `<button class="nav-item ${route === id ? 'active' : ''}" data-route="${id}" ${route === id ? 'aria-current="page"' : ''}>${icon(ic, 18)}<span class="nav-text">${text}</span>${id==='inbox'?unreadBadge(unread.inbox,'hội thoại'):id==='comments'?unreadBadge(unread.comments,'bình luận'):''}</button>`; }
   const replacementChat = $('.chat-messages'), sameChat = previousChat && replacementChat && $('#reply-form')?.dataset.id === previousChatId; if (sameChat) { reconcileMessageNodes(previousChat, replacementChat.innerHTML); replacementChat.replaceWith(previousChat); }
   if(route==='comments'){
    const f=$('#reply-form');if(f){f.elements.text.value=commentDrafts.get(f.dataset.id)||'';updateCommentSend(f);}
@@ -388,7 +396,7 @@ function dashboardCalendar(){
 }
 function dashboard() {
  const counts=S.dashboardCounts||(S.dashboardCompact?{}:Object.fromEntries(Object.entries(dashboardData(S)).map(([key,rows])=>[key,rows.length])));
- return `<div class="overview-head"><div><h1>Tổng quan</h1><p>${e(new Intl.DateTimeFormat('vi-VN',{weekday:'long',day:'2-digit',month:'long',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'}).format(new Date()))}</p></div></div><div class="dashboard-stats" aria-label="Số liệu vận hành">${Object.entries(dashboardLabels).map(([key,label])=>`<button class="dashboard-stat" data-route="dashboard-${key}"><span class="stat-icon" aria-hidden="true">${icon(({prepared:'edit',pending:'calendar',failed:'alert',messages:'chat',comments:'note',tasks:'checklist',orders:'bag'})[key]||'grid',16)}</span><strong>${S.dashboardCountsPending?'…':Number(counts[key]||0).toLocaleString('vi-VN')}</strong><span>${label}</span></button>`).join('')}</div>${learnerOverviewHTML()}
+ return `<div class="overview-head"><div><h1>Tổng quan</h1><p>${e(new Intl.DateTimeFormat('vi-VN',{weekday:'long',day:'2-digit',month:'long',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'}).format(new Date()))}</p></div></div><div class="dashboard-stats" aria-label="Số liệu vận hành">${Object.entries(dashboardLabels).filter(([key])=>key!=='comments'||routeAllowed(S.user,'comments')).map(([key,label])=>`<button class="dashboard-stat" data-route="dashboard-${key}"><span class="stat-icon" aria-hidden="true">${icon(({prepared:'edit',pending:'calendar',failed:'alert',messages:'chat',comments:'note',tasks:'checklist',orders:'bag'})[key]||'grid',16)}</span><strong>${key==='comments'?navigationUnread(S).comments:S.dashboardCountsPending?'…':Number(counts[key]||0).toLocaleString('vi-VN')}</strong><span>${label}</span></button>`).join('')}</div>${learnerOverviewHTML()}
  ${dashboardCalendar()}${S.operationalReportTotals?publicationOverview(S.operationalReportTotals):''}
  <div class="section-title"><h2>Nội dung gần đây</h2><button class="text-btn" data-route="content">Xem tất cả ${icon('right',14)}</button></div><div class="dashboard-content-list">${(S.dashboardRecentContentIds?S.dashboardRecentContentIds.map(id=>find('contents',id)).filter(Boolean):S.contents.slice(0,4)).map(c=>`<button data-action="edit-content" data-id="${e(c.id)}"><span>${e(meaningfulText(c.title)||'Chưa đặt tên')}</span>${badge(contentStatus(c))}</button>`).join('')}</div>${systemOverviewHTML()}`;
 }
@@ -502,7 +510,7 @@ function commentListModel(){
   matches.set(key,new Map(commentTabs.map(([tab])=>[tab,matching.filter(group=>matchesCommentGroup(group,tab,'',[],null))])));
  }
  const byTab=matches.get(key);
- return {keyword,byTab,people:byTab.get(filter)||byTab.get('all'),selected:byId.get(selectedConversation)};
+ return {keyword,byTab,people:byTab.get(filter)||byTab.get('all'),selected:byId.get(selectedConversation),groupById:byId};
 }
 const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${byTab.get(tab).length}</span>`]));
 const commentClearSearch=()=>query?`<button type="button" class="text-btn comment-clear-search" data-action="clear-comment-search" aria-label="Xóa tìm kiếm">${icon('close',16)}</button>`:'';
@@ -624,12 +632,13 @@ function paintInboxList(){
  enhanceInboxRows();
  enhanceBotRows();
  for(const tab of $$('.inbox-page .toolbar .tab,.inbox-topbar-tools .toolbar .tab'))tab.classList.toggle('active',tab.dataset.id===filter);
- const nav=$('.sidebar [data-route=inbox]'),unread=inboxUnreadCount(S,query);
- const indicator=nav?.querySelector('.nav-badge');
- if(unread&&nav){
-  if(indicator){indicator.textContent=unread;indicator.title=unread+' hội thoại chưa đọc';}
-  else nav.insertAdjacentHTML('beforeend',`<span class="nav-badge" title="${unread} hội thoại chưa đọc">${unread}</span>`);
- }else indicator?.remove();
+ const unread=unreadThreadCount(S);
+ for(const nav of document.querySelectorAll('.sidebar [data-route=inbox],.mobile-bottom [data-route=inbox]')){
+  const indicator=nav.querySelector('.nav-badge');
+  if(!unread)indicator?.remove();
+  else if(indicator){indicator.textContent=unread;indicator.title=unread+' hội thoại chưa đọc';}
+  else nav.insertAdjacentHTML('beforeend',unreadBadge(unread,'hội thoại'));
+ }
  return true;
 }
 function inboxPage() {
@@ -1202,7 +1211,7 @@ document.addEventListener('click', async event => {
      const status=c.status==='resolved'?'open':'resolved';
      await runCommentAction(action,id,async()=>{
       const updated=await api('/conversations/'+encodeURIComponent(id),{method:'PATCH',body:{status,version:c.version,...(status==='resolved'?{unread:false}:{})}});
-      const local=find('conversations',id);if(local)Object.assign(local,updated);
+      if(updated)S.conversations=S.conversations.map(c=>c.id===id?{...c,...updated}:c);
       toast(status==='resolved'?'Đã hoàn tất bình luận.':'Đã mở lại bình luận.');
      });
      return;
@@ -1228,7 +1237,33 @@ document.addEventListener('click', async event => {
     if(action==='more-comments'){commentListLimit+=150;render();return;}
     if(action==='older-chat'){await loadOlderChat(id);return;}
     if(action==='dashboard-order'){await openOrderEditor(id);return;}
-    if (action === 'open-conversation') { threadLayout.open(id,find('conversations',id)?.kind==='comment'?'comments':'inbox');closeModal(); selectedConversation = id; route = find('conversations',id)?.kind==='comment'?'comments':'inbox'; if (location.hash !== '#' + route) location.hash = route; const c = find('conversations', id); render(); if(c?.unread){let updated;try{updated=await api('/chat/conversations/'+id+'/read',{method:'POST',body:{}});}catch(error){if(error.status!==404)throw error;try{updated=await api('/conversations/'+id,{method:'PATCH',body:{unread:false,version:c.version}});}catch(conflict){if(conflict.status!==409)throw conflict;updated=(await api('/chat/conversations/'+id+'/live?limit=1')).conversation;}}const local=find('conversations',id);if(local)Object.assign(local,updated);if(activeThreadId()===id)render();} return; }
+    if (action === 'open-conversation') {
+      const thread=find('conversations',id);
+      const destination=thread?.kind==='comment'?'comments':'inbox';
+      const unread=(destination==='comments'?(commentListModel().groupById.get(id)?.conversations||[thread]):[thread])
+        .filter(c=>c?.unread);
+      threadLayout.open(id,destination);
+      closeModal();selectedConversation=id;route=destination;
+      if(location.hash!=='#'+route)location.hash=route;
+      render();
+      const read=new Map();
+      await Promise.all(unread.map(async c=>{
+        const path='/chat/conversations/'+encodeURIComponent(c.id);
+        let updated;
+        try{updated=await api(path+'/read',{method:'POST',body:{}});}
+        catch(error){
+          if(error.status!==404)throw error;
+          try{updated=await api('/conversations/'+encodeURIComponent(c.id),{method:'PATCH',body:{unread:false,version:c.version}});}
+          catch(conflict){if(conflict.status!==409)throw conflict;updated=(await api(path+'/live?limit=1')).conversation;}
+        }
+        read.set(c.id,updated);
+      }));
+      if(read.size){
+        S.conversations=S.conversations.map(c=>read.has(c.id)&&read.get(c.id)?.version>=c.version?{...c,...read.get(c.id)}:c);
+        if(activeThreadId()===id)render();
+      }
+      return;
+    }
     if (action === 'back-inbox') { threadLayout.back(); return; }
     if (action === 'resolve-chat' || action === 'pending-chat') { const c = find('conversations', id); await api(`/conversations/${id}`, { method: 'PATCH', body: { status: action === 'pending-chat' ? 'pending' : c.status === 'resolved' ? 'open' : 'resolved', version: c.version } }); await refresh(); toast('Đã cập nhật hội thoại.'); return; }
     if(action==='comment-library'){await openCommentLibrary();return;}

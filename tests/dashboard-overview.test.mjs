@@ -14,7 +14,7 @@ test('learner cycle boundaries use Vietnam time and preserve dashboard groups, d
  {created_at:'2026-10-15',video_date:''},
  {created_at:'2026-10-16',status:'DELETED',gia_tien:1000},
  {created_at:'2026-09-01',video_date:'',raw_backup:JSON.stringify({last_video_open_time:'2026-10-15T18:00:00Z'})}];
- const s=learnerCycleSummary(customers,[{id_sp:'P',gia_nhap:10}],at);assert.equal(s.from,'2026-10-15');assert.equal(s.to,'2026-11-14');assert.deepEqual(s.stats,{new:1,noPlan:1,consultation:1,deposit:1,active:1,expiring:1,total:6,opened:2,profit:100});
+ const s=learnerCycleSummary(customers,[{id_sp:'P',gia_nhap:10}],at);assert.equal(s.from,'2026-10-15');assert.equal(s.to,'2026-11-14');assert.deepEqual(s.stats,{new:1,noPlan:2,consultation:1,deposit:1,active:1,expiring:1,total:6,opened:2,profit:100});
  assert.equal(learnerCycleSummary([],[],Date.parse('2026-10-14T03:00Z')).from,'2026-09-15');assert.equal(learnerCycleSummary([],[],Date.parse('2026-12-31T18:00Z')).to,'2027-01-14');
 });
 test('system thresholds are explicit and unknown values never report healthy',()=>{

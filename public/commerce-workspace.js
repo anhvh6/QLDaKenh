@@ -14,24 +14,27 @@ const productFields=[
  ['category','Danh mục'],['brand','Thương hiệu'],['price','Giá bán','number',true],['cost','Giá vốn','number'],
  ['stock','Tồn kho','number'],['weight','Khối lượng (g)','number'],['barcode','Mã vạch'],
  ['location','Vị trí'],['length','Dài (cm)','number'],['width','Rộng (cm)','number'],['height','Cao (cm)','number'],
- ['image','URL ảnh','url'],['video','URL video','url'],['tags','Nhãn'],['description','Mô tả','textarea'],['active','Trạng thái','select']
+ ['image','URL ảnh','url'],['video','URL video','url'],['tags','Nhãn'],['description','Mô tả','textarea'],['active','Cho phép bán','select']
 ];
 const inventoryFilters=[['','Mọi mức tồn'],['sellable','Có thể bán'],['low','Sắp hết hàng'],['out','Hết hàng']];
 const sortChoices=[['name','Tên sản phẩm'],['sku','SKU'],['price','Giá tăng dần'],['stock','Khả dụng tăng dần']];
 const pageSize=30;
 let H,user,page=1,filters={};
 const importBatches=new WeakMap();
-const inStock=p=>Number(p.stock||0)-Number(p.reserved||0);
+const inStock=p=>Math.max(0,Number(p.stock||0)-Number(p.reserved||0));
 const physical=p=>(p.productType||'physical')==='physical';
+const categoryOf=p=>String(p.category??'').trim();
+const saleStatus=p=>p.active===false?'false':physical(p)&&inStock(p)===0?'out':'true';
 const nameOf=p=>choices.productType.find(([id])=>id===(p.productType||'physical'))?.[1]||p.productType;
 
 function productRow(p){
+ const status=saleStatus(p);
  const image=/^https?:\/\/[^\s]+$/i.test(p.image||'')?`<img class="commerce-thumb" src="${e(p.image)}" alt="" loading="lazy">`:'—';
  return `<tr><td>${e(p.sku)}</td><td>${button(p.name,'edit',p.id,`aria-label="Sửa ${e(p.name)}"`)}</td><td>${image}</td>
- <td>${e(p.category||'—')}</td><td>${e(nameOf(p))}</td><td>${e(p.barcode||'—')}</td>
+ <td>${e(categoryOf(p)||'Chưa phân loại')}</td><td>${e(nameOf(p))}</td><td>${e(p.barcode||'—')}</td>
  <td>${physical(p)?inStock(p):'Không giới hạn'}</td><td>${physical(p)?Number(p.reserved||0):'—'}</td>
  <td>${physical(p)?Number(p.stock||0):'—'}</td><td>${money(p.price)}</td>
- <td class="commerce-sticky"><span class="badge commerce-status" data-status="${p.active===false?'inactive':'active'}">${p.active===false?'Ngừng bán':'Đang bán'}</span></td></tr>`;
+ <td class="commerce-sticky"><span class="badge commerce-status" data-status="${status==='true'?'active':status==='out'?'out':'inactive'}">${status==='out'?'Hết hàng':choices.active.find(([key])=>key===status)[1]}</span></td></tr>`;
 }
 
 function matchesInventory(p){
@@ -48,9 +51,9 @@ function filteredProducts(){
  const sort=filters.sort||'name';
  return (H.state.products||[]).filter(p=>
   (!query||searchText([p.name,p.sku,p.barcode,p.category,p.description].join(' ')).includes(query))&&
-  (!filters.category||p.category===filters.category)&&
+  (!filters.category||filters.category===(categoryOf(p)?'category:'+categoryOf(p):'uncategorized'))&&
   (!filters.productType||(p.productType||'physical')===filters.productType)&&
-  (!filters.active||String(p.active!==false)===filters.active)&&matchesInventory(p)
+  (!filters.active||saleStatus(p)===filters.active)&&matchesInventory(p)
  ).sort((a,b)=>sort==='stock'?inStock(a)-inStock(b):sort==='price'?a.price-b.price:String(a[sort]||'').localeCompare(String(b[sort]||''),'vi'));
 }
 
@@ -60,7 +63,7 @@ function catalogFilter(key,label,items){
 
 export function productsManagementPage(){
  if(user!==H.state.user?.id){user=H.state.user?.id;page=1;filters={};}
- const categories=[...new Set((H.state.products||[]).map(p=>p.category).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'vi'));
+ const categories=[...new Set((H.state.products||[]).map(categoryOf).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'vi'));
  const rows=filteredProducts();
  const pages=Math.max(1,Math.ceil(rows.length/pageSize));
  page=Math.max(1,Math.min(page,pages));
@@ -70,9 +73,9 @@ export function productsManagementPage(){
  <div class="orders-surface commerce-surface">
   <div class="commerce-tools commerce-filters">
    ${input('search',filters.search,'text','inputmode="search" data-commerce-filter aria-label="Tìm sản phẩm" placeholder="Tìm theo tên, SKU, mã vạch…"')}
-   ${catalogFilter('category','Danh mục',[['','Mọi danh mục'],...categories.map(c=>[c,c])])}
+   ${catalogFilter('category','Danh mục',[['','Mọi danh mục'],...categories.map(c=>['category:'+c,c]),...((H.state.products||[]).some(p=>!categoryOf(p))?[['uncategorized','Chưa phân loại']]:[])])}
    ${catalogFilter('productType','Loại sản phẩm',[['','Mọi loại hàng'],...choices.productType])}
-   ${catalogFilter('active','Trạng thái sản phẩm',[['','Mọi trạng thái'],...choices.active])}
+   ${catalogFilter('active','Trạng thái sản phẩm',[['','Mọi trạng thái'],...choices.active,['out','Hết hàng']])}
    ${catalogFilter('inventory','Mức tồn',inventoryFilters)}
    ${catalogFilter('sort','Sắp xếp',sortChoices)}
   </div>

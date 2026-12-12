@@ -69,3 +69,25 @@ test('the served management and editor entries reference valid patched modules',
   assert.doesNotThrow(()=>parse(script,{ecmaVersion:'latest',sourceType:'module'}));
  }
 });
+
+test('plan status chips include older pending learners and count each in the matching list',()=>{
+ const time=Date.parse('2026-12-12T00:00:00+07:00');
+ const old={created_at:'2026-01-01',status:'ACTIVE'};
+ const rows=[
+  {...old,customer_id:'no-plan'},
+  {...old,customer_id:'consultation',is_consultation:true},
+  {...old,customer_id:'deposit',is_deposit:true},
+  {...old,customer_id:'custom',is_customized:true,start_date:'2026-11-25',end_date:'2027-01-25'},
+  {...old,customer_id:'expiring',video_date:'2026-02-01',start_date:'2026-11-25',end_date:'2026-12-14'}
+ ];
+ const {stats,today}=learnerCycleSummary(rows,[],time);
+ for(const key of ['noPlan','consultation','deposit','active','expiring']){
+  const groups=dashboardGroups(rows,{today,dates:{},filter:key,sortCreated:()=>0});
+  assert.equal(stats[key],1);
+  assert.equal(groups[key].length,stats[key]);
+ }
+ const bySearch=dashboardGroups(rows,{today,dates:{},search:'deposit',sortCreated:()=>0});
+ assert.equal(bySearch.deposit.length,1);
+ assert.equal(bySearch.expiring.length,0);
+ assert.equal(stats.expiring,1);
+});

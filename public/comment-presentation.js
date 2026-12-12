@@ -18,7 +18,7 @@ export function commentAuthorName(person,conversation){
  return id?'Khách #'+(id.length>16?id.slice(0,4)+'…'+id.slice(-8):id):'Người bình luận';
 }
 
-const commentGroupKey=c=>c.externalCommentId?JSON.stringify([c.connectionId,c.externalCommentId]):c.id;
+export const commentGroupKey=c=>c.externalCommentId?JSON.stringify([c.connectionId,c.externalCommentId]):c.id;
 const removedCommentKeys=conversations=>new Set(conversations.filter(c=>c.kind==='comment'&&c.remoteDeleted&&c.externalCommentId).map(commentGroupKey));
 
 export function commentGroups(conversations,customers,channels){
@@ -86,9 +86,10 @@ export function commentPrivateChat(c,channel,conversations){
 }
 export const visibleComment=(S,c)=>c.kind==='comment'&&!c.deletedAt&&!c.remoteDeleted&&conversationConnected(S,c);
 export const commentMatchesTags=(c,tags=[])=>!tags.length||tags.some(t=>(c.tags||[]).includes(t));
-export function unreadCommentCount(S){
- const removed=removedCommentKeys(S.conversations);
- const eligible=S.conversations.filter(c=>visibleComment(S,c)&&c.unread&&!c.ownComment&&c.status!=='resolved');
- return new Set(eligible.map(commentGroupKey).filter(key=>!removed.has(key))).size;
+export function unreadCommentGroups(S){
+ const keys=new Set(S.conversations.filter(c=>visibleComment(S,c)&&c.unread).map(commentGroupKey));
+ return commentGroups(S.conversations.filter(c=>c.kind==='comment'&&keys.has(commentGroupKey(c))),[],S.connections)
+  .filter(group=>matchesCommentGroup(group,'unread','',[],null));
 }
+export const unreadCommentCount=S=>unreadCommentGroups(S).length;
 export function commentLikeState(message,liked){return {...message,liked,likeCount:Math.max(0,Number(message.likeCount||0)+(Number(liked)-Number(!!message.liked)))};}

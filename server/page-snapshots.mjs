@@ -5,14 +5,17 @@ import {scopeCareChats} from './student-care.mjs';
 import {filterDeletedChats} from './chat-delete.mjs';
 import {filterDisconnectedChats} from '../public/chat-connection-state.js';
 import {operationalReportTotals} from '../public/report-model.js';
-import {orderPOSFields} from './order-workspace.mjs';
+import {carrierOrdersState,shippingState} from './shipping.mjs';
+import {orderRoutingState} from './order-routing.mjs';
+import {orderPOSFields,orderWorkspaceState} from './order-workspace.mjs';
 import {contentSnapshot} from './content-snapshot.mjs';
 import {commentSyncSummary} from './comments.mjs';
 import {botState} from './chatbot.mjs';
 import {copyStateSummary} from './copy-state-summary.mjs';
 const permissions=['teams','team_members','channel_teams','settings','learner_source_facts','journeys','staff_handoffs','chat_reminders','study_plans','plan_handoffs'];
 export const contentRevision=()=>kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','customers','conversations','orders','copy_posts','copy_videos','copy_plans','copy_sources',...permissions]);
-export const pageRevision=view=>view==='automation'?kindsRevision(['workflows','tasks','settings']):view==='settings'?kindsRevision(['connections','comment_sync','settings','teams','team_members','channel_teams','ai_connections','chatbots','chatbot_routes','staff_handoffs','templates','assets','customers','conversations','chatbot_runs']):view==='phacdo'?kindsRevision(['customers','conversations','connections',...permissions]):view==='products'?kindsRevision(['products','settings']):view==='reports'?kindsRevision(['publications','contents','copy_plans','copy_plan_items','connections','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]):kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','copy_posts','copy_videos','copy_plans','copy_sources','copy_plan_items','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]);
+const orderKinds=['orders','shipments','products','customers','connections','conversations','journeys'];
+export const pageRevision=view=>view==='orders'?kindsRevision([...orderKinds,'settings','pos_links','pos_accounts','shipping_accounts','carrier_orders','payments','returns']):view==='automation'?kindsRevision(['workflows','tasks','settings']):view==='settings'?kindsRevision(['connections','comment_sync','settings','teams','team_members','channel_teams','ai_connections','chatbots','chatbot_routes','staff_handoffs','templates','assets','customers','conversations','chatbot_runs']):view==='phacdo'?kindsRevision(['customers','conversations','connections',...permissions]):view==='products'?kindsRevision(['products','settings']):view==='reports'?kindsRevision(['publications','contents','copy_plans','copy_plan_items','connections','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]):kindsRevision(['contents','publications','assets','connections','campaigns','products','notifications','copy_posts','copy_videos','copy_plans','copy_sources','copy_plan_items','customers','conversations','orders','shipments','carrier_orders','pos_links','payments','returns',...permissions]);
 function base(user,{revision,providers,users},view){const state={user,providers,snapshotView:view,snapshotRevision:revision,pageCompact:true,settings:get('settings','general')||{name:'Mộc Workspace',timezone:'Asia/Ho_Chi_Minh'},users,mediaFavorites:[],mediaCategories:[],copyPlanCalendar:[],copyPlanSummaries:[],savedPlanSummaries:[],chatPlanSummaries:[],staffHandoffs:[],chatMentions:[],chatbotRuns:[],chatbotConversations:[],aiConnections:[],chatbots:[],chatbotRoutes:[],notificationConversationIds:[],conversationCare:[]};for(const key of [...kinds,...extraKinds])if(key!=='settings')state[key]=[];return state;}
 export function pageSnapshot(view,user,options){
  if(view==='automation'){const state=base(user,options,view);state.workflows=all('workflows');state.tasks=all('tasks');return state;}
@@ -30,6 +33,24 @@ export function pageSnapshot(view,user,options){
   state.customers=state.customers.map(({id,name})=>({id,name}));
   state.plan_handoffs=state.plan_handoffs.map(({id,customerId,status,orderCode,canonicalId,conversationId,source,staffDueAt,lessonStartsAt,deliveryStatus,deliveredAt,fulfillmentIssue,reason})=>({id,customerId,status,orderCode,canonicalId,conversationId,source,staffDueAt,lessonStartsAt,deliveryStatus,deliveredAt,fulfillmentIssue,reason}));
   for(const key of ['connections','conversations','journeys'])state[key]=[];
+  return state;
+ }
+ if(view==='orders'){
+  let state=base(user,options,view);
+  for(const key of [...orderKinds,'payments','returns'])state[key]=all(key,{readonly:true});
+  filterDeletedChats(state);filterDisconnectedChats(state);
+  state=scopeState(state,user);
+  const links=new Set(state.orders.flatMap(order=>[order.conversationId,order.sourceConversationId]).filter(Boolean));
+  state.conversations=state.conversations.filter(c=>links.has(c.id));
+  if(state.conversations.length)state=scopeCareChats(state,user,{includeExceptions:false});
+  state.conversations=state.conversations.filter(c=>!c.careHidden)
+   .map(({id,connectionId,customerId,kind})=>({id,connectionId,customerId,kind}));
+  state.connections=state.connections.map(({id,name,provider,mode,status})=>({id,name,provider,mode,status}));
+  state.orders=orderPOSFields(state.orders);
+  state.carrierOrders=carrierOrdersState(user);
+  state.shippingAccounts=shippingState(user);
+  state.orderWorkspace=orderWorkspaceState(user);
+  state.orderRouting=orderRoutingState();
   return state;
  }
  if(view==='products'){const state=base(user,options,view);state.products=all('products');return state;}

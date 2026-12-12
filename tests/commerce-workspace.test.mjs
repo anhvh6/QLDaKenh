@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,8 @@ import {operationalReportTotals} from '../public/report-model.js';
 const directory=mkdtempSync(join(tmpdir(),'commerce-test-'));
 process.env.DATA_DIR=directory;
 process.env.PLAN_REMOTE_CATALOG='0';
-delete process.env.SUPABASE_URL;
+process.env.SUPABASE_URL='https://mainflow-fixture.invalid';
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 const {all,db,get,put}=await import('../server/store.mjs');
 const {server}=await import('../server/index.mjs');
 const {reply}=await import('../server/domain.mjs');
@@ -208,4 +210,185 @@ test('catalog course → private chat order → full payment → once-only plan 
  assert.equal(get('messages',delivery.deliveryMessageId).conversationId,chat.id);
  assert.equal(all('messages').filter(row=>row.direction==='outgoing'&&row.text.includes(link)).length,1);
  assert.equal(all('journeys').find(row=>row.customerId===customer.id).stage,'DANG_HOC');
+});
+
+test('cold order snapshot, detail and shipping reference share one recorded order',async()=>{
+ const {orderAmounts,orderLinePrice,orderShipments}=await import('../public/order-totals.js');
+ put('customers',{id:'mainflow-recipient',name:'Khách fixture',phone:'0905550011'});
+ put('orders',{id:'mainflow-order',code:'MAIN-FLOW',customerId:'mainflow-recipient',phone:'0905550011',
+  status:'confirmed',paid:10000,items:[{name:'Hàng fixture',quantity:2,unitPrice:30000}]});
+ put('shipments',{id:'mainflow-waybill',orderId:'mainflow-order',carrier:'viettelpost',tracking:'MAIN-NEW',
+  accountId:'fixture-carrier',status:'in_transit',cod:50000});
+ put('carrier_orders',{id:'mainflow-same',reference:'MAIN-FLOW',accountId:'fixture-carrier',tracking:'MAIN-OLD',
+  status:'cancelled',phone:'+84905550011',cod:15000});
+ put('carrier_orders',{id:'mainflow-other',reference:'MAIN-FLOW',accountId:'fixture-carrier',tracking:'MAIN-OTHER',
+  status:'in_transit',phone:'0905550022',cod:15000});
+ put('contents',{id:'mainflow-unrelated',title:'Dữ liệu nội dung',body:'x'.repeat(200000)});
+ assert.equal((await ok('GET','/api/health')).ok,true);
+ const start=performance.now(),state=await ok('GET','/api/state?view=orders');
+ const elapsed=performance.now()-start;
+ assert.equal(state.snapshotView,'orders');
+ assert.equal(state.contents.length,0);
+ assert.equal(state.messages.length,0);
+ const rows=orderGridRows(state).filter(row=>row.code==='MAIN-FLOW');
+ assert.deepEqual(rows.map(row=>row.id),['mainflow-order','mainflow-other']);
+ assert.equal(rows[0].tracking,'MAIN-NEW');
+ assert.equal(rows[0].total,60000);
+ const detail=await ok('GET','/api/orders/mainflow-order/editor');
+ assert.equal(orderLinePrice(detail.order.items[0]),30000);
+ assert.equal(orderAmounts(detail.order,orderShipments(detail.shipments).get(detail.order.id)).total,rows[0].total);
+ const unchanged=await ok('GET','/api/state?view=orders&since='+state.snapshotRevision);
+ assert.equal(unchanged.unchanged,true);
+ const workspace=await ok('GET','/api/state?view=workspace');
+ assert.ok(JSON.stringify(workspace).length-JSON.stringify(state).length>200000);
+ assert.ok(elapsed<12000,'First order snapshot must finish within the browser timeout');
+});
+
+test('unread comment counts and chat counts survive compact navigation and clear on read',async()=>{
+ const {unreadCommentCount}=await import('../public/comment-presentation.js');
+ const {unreadThreadCount}=await import('../public/inbox-model.js');
+ put('connections',{id:'mainflow-social',provider:'facebook',mode:'demo',status:'connected',name:'Kênh fixture'});
+ put('customers',{id:'mainflow-commenter',name:'Người bình luận'});
+ for(const [id,kind,unread] of [['mainflow-chat','message',true],['mainflow-comment','comment',true],
+   ['mainflow-comment-duplicate','comment',true],['mainflow-comment-open','comment',false]]){
+  put('conversations',{id,kind,unread,status:'open',connectionId:'mainflow-social',customerId:'mainflow-commenter',
+   ...(kind==='comment'?{externalCommentId:id==='mainflow-comment-open'?'read-comment':'unread-comment'}:{})});
+ }
+ const plan=await ok('GET','/api/state?view=phacdo');
+ const comments=await ok('GET','/api/state?view=comments');
+ const inbox=await ok('GET','/api/state?view=inbox');
+ assert.equal(plan.unreadNavigation.comments,unreadCommentCount(comments));
+ assert.equal(plan.unreadNavigation.inbox,unreadThreadCount(inbox));
+ assert.equal(plan.unreadNavigation.comments,1);
+ assert.ok(plan.unreadNavigation.inbox>0);
+ assert.deepEqual((await ok('GET','/api/state?view=products')).unreadNavigation,plan.unreadNavigation);
+ for(const id of ['mainflow-comment','mainflow-comment-duplicate','mainflow-chat']){
+  await ok('POST','/api/chat/conversations/'+id+'/read',{});
+ }
+ const updated=await ok('GET','/api/state?view=phacdo&since='+plan.snapshotRevision);
+ assert.equal(updated.unreadNavigation.comments,0);
+ assert.equal(updated.unreadNavigation.inbox,plan.unreadNavigation.inbox-1);
+});
+
+test('plan catalog is served by its collection endpoint and reminder eligibility is explicit',async()=>{
+ put('master_video_tasks',{id:'mainflow-template',Video_date:'01/12/2026',Day:'Ngày 2',Title:'Bài fixture',is_deleted:'0'});
+ put('master_video_tasks',{id:'mainflow-deleted-task',video_date:'2026-12-01',day:1,is_deleted:1});
+ const plan=await ok('GET','/api/plans/catalog');
+ assert.deepEqual(plan.tasks.filter(task=>task.id.startsWith('mainflow-')).map(task=>[task.id,task.video_date,task.day,task.title]),
+  [['mainflow-template','2026-12-01',2,'Bài fixture']]);
+ const end_date=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+ put('customers',{id:'mainflow-expiring',phone:'0905550044',name:'Học viên fixture'});
+ put('learner_source_facts',{id:'mainflow-expiring',status:'ACTIVE',hasEffectivePlan:true,end_date});
+ const missing=await ok('GET','/api/care/learner-reminders');
+ assert.ok(missing.eligibility.chat>=1);
+ put('conversations',{id:'mainflow-renewal-chat',customerId:'mainflow-expiring',connectionId:'mainflow-social',kind:'message'});
+ const ready=await ok('GET','/api/care/learner-reminders');
+ assert.equal(ready.eligibility.chat,missing.eligibility.chat-1);
+ assert.equal(ready.eligibleCount,missing.eligibleCount+1);
+ const reminder=ready.rows.find(row=>row.customerId==='mainflow-expiring');
+ assert.ok(reminder);
+ assert.deepEqual(await ok('POST','/api/care/learner-reminders',{ids:[reminder.id]}),{sent:1,skipped:0,review:0});
+ assert.equal((await ok('GET','/api/care/learner-reminders')).eligibility.reviewed,ready.eligibility.reviewed+1);
+});
+
+test('master plan pagination runs through the server provider client and serves normalized records',async t=>{
+ process.env.PLAN_REMOTE_CATALOG='1';
+ process.env.SUPABASE_SERVICE_ROLE_KEY=randomUUID();
+ t.after(()=>{
+  process.env.PLAN_REMOTE_CATALOG='0';
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+ });
+ const {invalidatePlanCatalog}=await import('../server/supabase.mjs');
+ t.after(invalidatePlanCatalog);
+ const tasks=Array.from({length:502},(_,id)=>({id:'remote-fixture-'+id,Video_date:'01/12/2026',
+  N:1+(id%30),Title:'Bài fixture '+id,is_deleted:id===1?'1':'0',ignoredField:'Internal fixture field'}));
+ const offsets=[];
+ t.mock.method(globalThis,'fetch',async target=>{
+  const url=new URL(target);
+  assert.equal(url.origin,'https://mainflow-fixture.invalid');
+  const offset=Number(url.searchParams.get('offset'));
+  if(url.pathname==='/rest/v1/customers'){
+   return Response.json(offset?[]:[{id:'remote-learner',customer_id:'remote-learner',created_at:'2026-01-01',status:'ACTIVE'}]);
+  }
+  if(url.pathname==='/rest/v1/attendance_logs')return Response.json([{customer_id:'remote-learner'}]);
+  assert.equal(url.pathname,'/rest/v1/master_video_tasks');
+  offsets.push(offset);
+  return Response.json(tasks.slice(offset,offset+Number(url.searchParams.get('limit'))));
+ });
+ const [first,second]=await Promise.all([ok('GET','/api/plans/catalog'),ok('GET','/api/plans/catalog')]);
+ assert.deepEqual(offsets,[0,500,502]);
+ assert.deepEqual(first,second);
+ const remote=first.tasks.filter(task=>task.id.startsWith('remote-fixture-'));
+ assert.equal(remote.length,501);
+ assert.equal(remote.find(task=>task.id==='remote-fixture-501').video_date,'2026-12-01');
+ assert.equal(remote[0].ignoredField,undefined);
+ assert.deepEqual(await ok('GET','/api/overview/learners?scope=management'),{pending:true});
+ let aggregate;
+ for(let attempt=0;attempt<10;attempt++){
+  await new Promise(resolve=>setImmediate(resolve));
+  aggregate=await ok('GET','/api/overview/learners?scope=management');
+  if(!aggregate.pending)break;
+ }
+ assert.equal(aggregate.stats.noPlan,1);
+ assert.equal(aggregate.stats.opened,1);
+ assert.equal(aggregate.stale,false);
+});
+
+test('a second POS record in the same shop cannot create another order for the same code',async()=>{
+ const {applyPosRow}=await import('../server/pancake-pos.mjs');
+ const account={id:'mainflow-pos',shopId:'91',warehouseId:'qa',ownerId:'fixture-owner'};
+ const remote={id:100,shop_id:91,custom_id:'MAIN-POS-CODE',status:0,items:[],bill_full_name:'Khách POS fixture'};
+ await applyPosRow(account,'orders',remote);
+ await applyPosRow(account,'orders',remote);
+ await assert.rejects(applyPosRow(account,'orders',{...remote,id:101,status:1,partner:{extend_code:'MAIN-POS-AWB'}}),{status:409});
+ assert.equal(all('orders').filter(order=>order.code==='MAIN-POS-CODE').length,1);
+});
+
+test('product filters distinguish out of stock, unassigned categories and services',async t=>{
+ const {initCommerce,productsManagementPage}=await import('../public/commerce-workspace.js');
+ const callbacks=new Map();
+ const previous=globalThis.document;
+ globalThis.document={addEventListener:(name,fn)=>callbacks.set(name,fn)};
+ t.after(()=>{if(previous)globalThis.document=previous;else delete globalThis.document;});
+ const products=[
+  {id:'mainflow-out',sku:'SKU-OUT',name:'Hàng hết tồn',stock:2,reserved:2,active:true},
+  {id:'mainflow-course',sku:'SKU-COURSE',name:'Khóa học fixture',productType:'course',stock:0,active:true,category:'Khóa học'},
+  {id:'mainflow-inactive',sku:'SKU-INACTIVE',name:'Hàng ngừng bán',stock:0,active:false,category:'Khác'}
+ ];
+ initCommerce({state:{user:{id:'mainflow-operator'},products},render(){}});
+ let html=productsManagementPage();
+ assert.match(html,/data-status="out">Hết hàng/);
+ assert.match(html,/data-status="active">Đang bán/);
+ assert.match(html,/data-status="inactive">Ngừng bán/);
+ assert.match(html,/<option value="uncategorized">Chưa phân loại<\/option>/);
+ assert.match(html,/<option value="category:Khóa học">Khóa học<\/option>/);
+ const filter=(name,value)=>callbacks.get('change')({target:{matches:()=>true,name,value}});
+ filter('category','uncategorized');
+ html=productsManagementPage();
+ assert.match(html,/SKU-OUT/);
+ assert.doesNotMatch(html,/SKU-COURSE|SKU-INACTIVE/);
+ filter('category','');
+ filter('active','true');
+ html=productsManagementPage();
+ assert.match(html,/SKU-COURSE/);
+ assert.doesNotMatch(html,/SKU-OUT|SKU-INACTIVE/);
+});
+
+test('the order detail editor renders API-backed order and carrier totals consistently',async t=>{
+ const {initOrderEditor,openOrderEditor,openCarrierOrder}=await import('../public/order-detail-editor.js');
+ const state=await ok('GET','/api/state?view=orders');
+ const previous=globalThis.document;
+ globalThis.document={addEventListener(){},querySelector:selector=>selector==='.modal-backdrop'?{}:null};
+ t.after(()=>{if(previous)globalThis.document=previous;else delete globalThis.document;});
+ t.mock.method(globalThis,'setInterval',()=>({}));
+ let html='';
+ initOrderEditor({state,api:path=>ok('GET','/api'+path),modal:(_title,body)=>{html=body;}});
+ await openOrderEditor('mainflow-order');
+ assert.match(html,/data-editor-total>60\.000 ₫/);
+ assert.match(html,/data-editor-due>50\.000 ₫/);
+ assert.match(html,/<td>30\.000 ₫<\/td>/);
+ openCarrierOrder('mainflow-other');
+ assert.match(html,/data-editor-total>15\.000 ₫/);
+ assert.match(html,/data-editor-due>15\.000 ₫/);
+ assert.match(html,/Đơn giá khai báo/);
 });

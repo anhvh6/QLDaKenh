@@ -36,10 +36,15 @@ export function initPlans(host){H=host;document.addEventListener('load',event=>{
   el.disabled=true;
   H.modal('Duyệt nhắc gia hạn','<p role="status">Đang kiểm tra lời nhắc đủ điều kiện…</p>','',true);
   try{
-   const {rows,updatedAt,dailyRenewals}=await H.api('/care/learner-reminders',{signal:AbortSignal.timeout(15000)});
+   const {rows,updatedAt,dailyRenewals,eligibility,eligibleCount,sourceWarning}=await H.api('/care/learner-reminders',{signal:AbortSignal.timeout(15000)});
    if(document.querySelector('#modal-title')?.textContent!=='Duyệt nhắc gia hạn')return;
    const daily=`<p>Gia hạn hôm nay · ${dailyRenewals.count} lượt · ${money(dailyRenewals.amount)} ghi nhận</p>`;
-   H.modal('Duyệt nhắc gia hạn',daily+(rows.length?`<form id="plan-reminder-review"><p>Từ 7 ngày trước đến 7 ngày sau hết hạn. Chọn tối đa 20 lời nhắc. Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p><div class="form-error" role="alert"></div>${rows.map(r=>`<label class="check-label"><input name="reminder" type="checkbox" value="${esc(r.id)}"><span><strong>${esc(r.name)} · ${esc(r.channel)}</strong><br>${esc(r.text)}</span></label>`).join('')}<button class="btn primary" type="submit">Duyệt và gửi</button></form>`:'<p>Chưa có lời nhắc đủ điều kiện gửi.</p>'),'',true);
+   const criteria=`<p><strong>${eligibleCount??rows.length} lời nhắc đủ điều kiện.</strong> Cần phác đồ đang hoạt động, trong vòng 7 ngày trước hoặc sau hạn, số điện thoại duy nhất và đúng một hội thoại riêng đang kết nối.</p>`;
+   const reasonLabels={unlinked:'chưa liên kết hồ sơ',phone:'thiếu hoặc trùng số điện thoại',chat:'thiếu hoặc có nhiều hội thoại phù hợp',reviewed:'đã ghi nhận lượt nhắc'};
+   const exclusions=Object.entries(eligibility||{}).filter(([,count])=>count>0);
+   const reasons=exclusions.length?`<p>Bỏ qua ${exclusions.map(([key,count])=>count+' '+reasonLabels[key]).join(' · ')}.</p>`:'';
+   const sourceStatus=sourceWarning?`<p role="status">${esc(sourceWarning)}</p>`:'';
+   H.modal('Duyệt nhắc gia hạn',daily+criteria+sourceStatus+reasons+(rows.length?`<form id="plan-reminder-review"><p>Chọn tối đa 20 lời nhắc. Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p><div class="form-error" role="alert"></div>${rows.map(r=>`<label class="check-label"><input name="reminder" type="checkbox" value="${esc(r.id)}"><span><strong>${esc(r.name)} · ${esc(r.channel)}</strong><br>${esc(r.text)}</span></label>`).join('')}<button class="btn primary" type="submit">Duyệt và gửi</button></form>`:'<p>Chưa có lời nhắc đủ điều kiện gửi.</p>'),'',true);
   }catch(error){
    if(document.querySelector('#modal-title')?.textContent==='Duyệt nhắc gia hạn')H.modal('Duyệt nhắc gia hạn',`<p class="notice" role="alert">${esc(error.message||'Chưa tải được lời nhắc.')}</p><button class="btn" data-plan="review-reminders">Thử lại</button>`,'',true);
   }finally{el.disabled=false;}

@@ -13,7 +13,7 @@ const matches=(left,right)=>{
  return normalize(left).includes(normalize(right));
 };
 
-export function dashboardGroups(rows,{search,creator,filter,opened,openedIds,from,to,dates,today,cycle,sortCreated}){
+export function dashboardGroups(rows,{search,creator,filter,opened,openedIds,from,to,dates,today,sortCreated}){
  const groups=Object.fromEntries(Object.keys(groupNames).map(key=>[key,[]]));
  const selected=statusFilters[filter];
  for(const row of rows){
@@ -25,7 +25,6 @@ export function dashboardGroups(rows,{search,creator,filter,opened,openedIds,fro
   const status=learnerOverviewStatus(row,today);
   if(created===today&&status!=='deleted'&&(!selected||selected==='newToday'))groups.newToday.push(row);
   if(selected&&status!==selected)continue;
-  if(selected&&cycle&&['consultation','deposit','noPlan'].includes(status)&&!inRange(created,cycle.from,cycle.to))continue;
   const date=status==='deleted'?row.updated_at||row.created_at:['active','notStarted'].includes(status)?row.start_date:row.end_date;
   const range=dates[status];
   if(range&&!inRange(learnerDayKey(date),range.from,range.to))continue;

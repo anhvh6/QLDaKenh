@@ -22,7 +22,13 @@ export function guardAccessRequest(user,path,method,url,input={}){
   return deny();
  }
  if(path==='/api/state'){
-  const view=url.searchParams.get('shell')||url.searchParams.get('view');if(['dashboard','content','comments','inbox','products','reports','phacdo','settings','automation'].includes(view))require('menu.'+view);return;
+  const requested=url.searchParams.get('view'),shell=url.searchParams.get('shell');
+  const view=requested==='workspace'&&['phacdo','settings'].includes(shell)?shell:requested;if(['dashboard','content','comments','inbox','products','orders','reports','phacdo','settings','automation'].includes(view))require('menu.'+view);return;
+ }
+ if(path==='/api/plans/catalog'&&method==='GET'){
+  require('menu.phacdo');
+  if(!hasAccess(user,'plan.view_plan')&&!hasAccess(user,'plan.save_template'))deny();
+  return;
  }
  if(path==='/api/overview/learners'&&url.searchParams.get('scope')==='management'){
   require('menu.phacdo');require('plan.view_students');return;

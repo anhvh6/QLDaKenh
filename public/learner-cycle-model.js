@@ -34,7 +34,7 @@ export function learnerCycleSummary(customers,products,time=Date.now(),attended=
   stats.total++;
   const created=learnerDayKey(c.created_at),inCycle=created>=from&&created<=to;
   if(created===today)stats.new++;
-  if(['active','expiring'].includes(status)||inCycle&&['consultation','deposit','noPlan'].includes(status))stats[status]++;
+  if(Object.hasOwn(stats,status))stats[status]++;
   if(learnerOpenedToday(c,today,attended))stats.opened++;
   if(inCycle){let cost=0,revenue=0;for(const i of (Array.isArray(parsed(c.san_pham))?parsed(c.san_pham):[])){const qty=Number(i.so_luong)||0;if(qty<=0)continue;const p=map.get(String(i.id_sp||'').trim())||map.get('NAME:'+normalize(i.ten_sp));cost+=(Number(i.gia_nhap??p?.gia_nhap)||0)*qty;revenue+=(Number(i.don_gia??i.gia_ban??p?.gia_ban)||0)*qty;}stats.profit+=((Number(c.gia_tien)||0)>0?Number(c.gia_tien):revenue)+(c.is_deposit?Number(c.deposit_amount)||0:0)-cost;}
  }return {stats,from,to,today};

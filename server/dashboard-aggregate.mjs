@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {unreadThreadCount} from '../public/inbox-model.js';
 import {operationalReportTotals} from '../public/report-model.js';
 import {all,db,stateRevision} from './store.mjs';
+import {commentPresentation} from './comment-presentation.mjs';
 import {scopeState} from './taophacdo.mjs';
 import {scopeCareChats} from './student-care.mjs';
 import {filterDeletedChats} from './chat-delete.mjs';
@@ -20,7 +21,7 @@ export function dashboardCountsFor(user){
  state.staffHandoffs=all('staff_handoffs').filter(h=>['owner','manager'].includes(user.role)||h.assignedStaffId===user.id);
  if(user.role==='owner')state.carrierOrders=all('carrier_orders');
  state.messages=dashboardMessages();state.notifications=[];Object.assign(state,copyStateSummary(user.id,all));
- filterDeletedChats(state);filterDisconnectedChats(state);state.orders=orderPOSFields(state.orders);
+ filterDeletedChats(state);filterDisconnectedChats(state);state.conversations=commentPresentation(state.conversations);state.orders=orderPOSFields(state.orders);
  const scoped=scopeCareChats(scopeState(state,user),user),data=dashboardData(scoped);
  // Persist numeric counts only; never names, messages, phone numbers or tokens.
  return {scopeRevision:dashboardScopeRevision(user),counts:{...Object.fromEntries(Object.entries(data).map(([key,rows])=>[key,rows.length])),unreadInbox:unreadThreadCount(scoped)},reports:operationalReportTotals(scoped)};

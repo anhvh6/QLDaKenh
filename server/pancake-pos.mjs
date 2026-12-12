@@ -60,8 +60,17 @@ export async function applyPosRow(a,kind,row,{force=false}={}){
   if(candidates.length>1)fail('Có nhiều hồ sơ trùng '+(kind==='products'?'SKU':'số điện thoại')+'. Cần gộp trước khi đồng bộ.',409);
   current=candidates[0]||null;
  }
+ if(kind==='products'&&current?.category)mapped.category=current.category;
  if(kind==='products'&&current&&row.weight===undefined&&row.product?.weight===undefined)mapped.weight=current.weight;
  if(kind==='orders'){
+  if(!link&&orderCode(row)){
+   const code=orderCode(row);
+   const sameCode=all('orders',{readonly:true}).filter(o=>o.code===code&&!o.deletedAt);
+   const matches=sameCode.filter(o=>!o.posSourceAccountId||o.posSourceAccountId===a.id);
+   const scoped=matches.filter(o=>!o.fulfillmentTarget?.startsWith('pos:')||o.fulfillmentTarget==='pos:'+a.id);
+   if(scoped.length>1||scoped.some(o=>linkFor(a,kind,o.id)))fail('Mã đơn trùng trong shop POS; cần đối soát.',409);
+   current=scoped[0]||null;
+  }
   const items=[];for(const i of row.items||[]){const p=findRemote(a,'products',i.variation_id);if(!p)fail('Chưa đồng bộ sản phẩm của đơn '+rid+'. Chờ lượt đồng bộ sản phẩm.',409);const product=get('products',p.localId);items.push({productId:product.id,name:i.variation_info?.name||product.name,sku:product.sku,quantity:Number(i.quantity||0),price:Number(i.variation_info?.retail_price||0),productType:product.productType||'physical'});}
   let customer=findRemote(a,'customers',row.customer?.customer_id||row.customer?.id),c=customer?get('customers',customer.localId):null;
   if(!c){const matched=matches('customers',normalizePhone(row.bill_phone_number||row.shipping_address?.phone_number));if(matched.length===1)c=matched[0];}
@@ -70,10 +79,11 @@ export async function applyPosRow(a,kind,row,{force=false}={}){
   const status=localStatus(row.status);if(!status)fail('Chưa hỗ trợ trạng thái POS '+row.status+'.',422);
   const subtotal=items.reduce((sum,i)=>sum+i.price*i.quantity,0),total=Math.max(0,subtotal-Number(row.total_discount||0)+Number(row.shipping_fee||0)+Number(row.surcharge||0)),paid=Math.max(0,Number(row.cash||0)+Number(row.transfer_money||0)+['charged_by_card','charged_by_momo','charged_by_vnpay','charged_by_qrpay','charged_by_fundiin','charged_by_kredivo'].reduce((n,k)=>n+Number(row[k]||0),0));
   mapped={...(Number(row.status)===7?{deletedAt:current?.deletedAt||now()}:{}),customerId:c.id,receiverName:row.shipping_address?.full_name||row.bill_full_name||c.name,phone:normalizePhone(row.shipping_address?.phone_number||row.bill_phone_number),email:row.bill_email||'',address:orderAddress(row),items,subtotal,surcharge:Number(row.surcharge||0),discount:Number(row.total_discount||0),shippingFee:Number(row.shipping_fee||0),total,paid,status,paymentStatus:paid>=total?'paid':paid?'partial':'unpaid',requiresShipping:!row.received_at_shop,note:row.note||'',printNote:row.note_print||'',posTracking:row.partner?.order_number_vtp||row.partner?.extend_code||'',posCarrier:row.partner?.partner_name||''};
-  if(!link){const matches=all('orders').filter(o=>orderCode(row)&&o.code===orderCode(row)&&!linkFor(a,kind,o.id));if(matches.length>1)fail('Mã đơn trùng; cần đối soát.',409);current=matches[0]||null;}
  }
  snapshot(a,kind,row);
  if(kind==='products'&&link&&current&&current.posAvailableStock!==trackedStock(a,row)&&!get('pos_jobs',linkId(a,kind,current.id))?.inventory){current=inbound(()=>put('products',{...current,stock:Math.max(0,trackedStock(a,row))+Number(current.reserved||0),posAvailableStock:trackedStock(a,row),posStockUpdatedAt:now()}));}
+ if(kind==='products'&&current&&link&&!current.category&&mapped.category)
+  current=inbound(()=>put('products',{...current,category:mapped.category}));
  if(kind==='orders'&&current&&link&&!force&&printChanged(kind,current,link)){if(String(row.note_print||'')!==String(link.remote?.note_print||'')&&String(row.note_print||'')!==String(current.printNote||'')){job(a,kind,current.id,{state:'conflict',error:'Ghi chú in đã thay đổi ở cả hai bên. Chọn bên cần giữ.'});return {conflict:true};}mapped.printNote=current.printNote||'';}
  if(kind==='orders'&&current){if(current.conversationId)mapped.customerId=current.customerId;mapped.address=equivalentOrderAddress(mapped.address,current.address);}
  if(kind==='customers'&&current)mapped.address=equivalentOrderAddress(mapped.address,current.address);
