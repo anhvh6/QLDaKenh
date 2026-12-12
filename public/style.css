@@ -5648,3 +5648,14 @@ body.comments-route .comment-post-media .without-poster .comment-video-launch>sp
     body.comments-route .comment-detail .chat-compose textarea { min-height: 44px; }
     body.comments-route .comment-toolbar .search-field input { font-size: 16px; }
 }
+
+.tiktok-review { display:grid; gap:12px; min-width:0; }
+.tiktok-review h3 { margin:0; }
+.tiktok-review > button { justify-self:start; }
+.tiktok-destination { display:grid; gap:10px; min-width:0; margin:0; padding:12px; border:1px solid var(--line); border-radius:10px; }
+.tiktok-destination video { display:block; width:min(100%, 340px); max-height:250px; background:#171717; border-radius:8px; }
+.tiktok-destination label:has(input[type="radio"],input[type="checkbox"]) { display:inline-block; }
+.tiktok-destination input[type="checkbox"], .tiktok-destination input[type="radio"] { inline-size:auto; }
+.tiktok-modes,.tiktok-options { display:flex; flex-wrap:wrap; gap:8px 16px; }
+.tiktok-caption { white-space:pre-wrap; overflow-wrap:anywhere; }
+.tiktok-destination [hidden] { display:none; }

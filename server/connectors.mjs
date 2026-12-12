@@ -1,9 +1,11 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {isInvalidGrant} from '../public/connection-errors.js';
 import {checkMetaProcessing} from './meta-processing.mjs';
 import {hashtags,threadsTopic} from '../public/platform-text-rules.js';
 import {replySocial,blueskyInteraction,removeBlueskyLike,mastodonReaction} from './social-replies.mjs';
 import {parseProviderJSON} from './provider-json.mjs';
-import {tiktokPublishBlock,tiktokProviderMessage} from './tiktok-publish-policy.mjs';
+import {tiktokPublishBlock,tiktokProviderMessage,validateTikTokChoice} from './tiktok-publish-policy.mjs';
 import {extraProviders,isExtra,extraProfile,publishExtra,continueMastodon} from './social-extra.mjs';
 import {sendCommentPrivateReply} from './comment-private.mjs';
 import {facebookMessageMedia} from './facebook-media.mjs';
@@ -12,7 +14,7 @@ import { createReadStream, statSync, openAsBlob } from 'node:fs';
 import { basename, join } from 'node:path';
 import { secret, get, all, saveSecret, dataDir } from './store.mjs';
 import { requestProvider } from './ai-provider.mjs';
-import { publicMediaUrl } from './public-media.mjs';
+import { publicMediaUrl,expiringMediaUrl } from './public-media.mjs';
 import { googleRefreshClient } from './google-oauth-client.mjs';
 import { googleAPIError } from './google-api-error.mjs';
 
@@ -26,7 +28,7 @@ export const providers = {
   facebook_personal: { label: 'Facebook cá nhân', publish: false, formats: [], hint: 'Chuẩn bị nội dung, nhắc giờ và xác nhận đường dẫn sau khi đăng trong ứng dụng gốc.' },
   zalo_personal: { label: 'Zalo cá nhân', publish: false, message: true, formats: [], hint: 'Kết nối bằng mã QR. Hỗ trợ nhận/gửi tin nhắn thời gian thực.' },
   zalo: { label: 'Zalo OA', publish: false, message: true, formats: [], hint: 'OA access token để gửi tin tư vấn khi đủ điều kiện; xuất bản dùng hỗ trợ trong bản này.' },
-  tiktok: { label: 'TikTok', publish: true, oauth: true, formats: ['video'], hint: 'Đăng video bằng Content Posting API. Ứng dụng phải được duyệt Direct Post và quyền video.publish.' },
+  tiktok: { label: 'TikTok', publish: true, oauth: true, formats: ['video'], hint: 'Đăng trực tiếp với video.publish hoặc gửi video vào Hộp thư TikTok với video.upload.' },
   youtube: { label: 'YouTube', publish: true, oauth: true, update: true, delete: true, formats: ['video'], hint: 'Tải video lên kênh bằng YouTube Data API. Dự án Google chưa qua kiểm duyệt có thể buộc video ở chế độ riêng tư.' },
   ...extraProviders
 };
@@ -61,7 +63,7 @@ export async function remote(url, options = {}) {
 const json = (body, token) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
 function bloggerContent(p) { const media = p.type === 'text' ? '' : validMediaURL(p.mediaUrl), attachment = p.type === 'image' ? `<p><img src="${escapeHTML(media)}" alt="${escapeHTML(p.title)}"></p>` : p.type === 'video' ? `<p><video controls src="${escapeHTML(media)}"></video></p>` : p.type === 'audio' ? `<p><audio controls src="${escapeHTML(media)}"></audio></p>` : ''; return { media, html: escapeHTML(p.caption).replace(/\n/g, '<br>') + attachment }; }
 function devtoContent(p) { const media = p.type === 'text' ? '' : validMediaURL(p.mediaUrl), attachment = p.type === 'image' ? `\n\n![${p.title}](${media})` : media ? `\n\n[${p.type === 'video' ? 'Xem video' : 'Nghe âm thanh'}](${media})` : ''; return { media, bodyMarkdown: String(p.caption || '') + attachment }; }
-function publicationAsset(p, type = p.type) { const asset = (p.assets || []).map(assetId => get('assets', assetId)).find(item => item?.active !== false && item.type === type); if (!asset) throw new Error(`Không tìm thấy file ${type === 'video' ? 'video' : 'media'} đã đính kèm.`); return asset; }
+function publicationAsset(p, type = p.type) { const asset = (p.assets || []).map(assetId => get('assets', assetId)).find(item => item && item.active !== false && item.type === type); if (!asset) throw new Error(`Không tìm thấy file ${type === 'video' ? 'video' : 'media'} đã đính kèm.`); return asset; }
 function assetFile(asset) { if (!/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(asset.url || '')) throw new Error('Đường dẫn media không hợp lệ.'); const path = join(dataDir, 'uploads', basename(asset.url)); return { path, size: statSync(path).size, mime: asset.mime || 'application/octet-stream' }; }
 const tokenRefreshes = new Map();
 export async function refreshedToken(c, request = remote) {
@@ -110,16 +112,84 @@ async function publishYouTube(c, p) {
   const location = init.headers.get('location'); if (!location) throw new Error('YouTube không trả URL tiếp nhận video.');
   const result = await uploadStream(location, file.path, file.size, file.mime); if (!result.id) throw Object.assign(new Error('YouTube không trả mã video sau khi upload. Cần đối soát trước khi thử lại.'),{unknown:true}); return { externalId: result.id, url: `https://www.youtube.com/watch?v=${result.id}` };
 }
-async function publishTikTok(c, p) {
-  const block=tiktokPublishBlock(c,p.visibility||'public');if(block)throw new Error(block);
-  const token = await refreshedToken(c), asset = publicationAsset(p, 'video'), file = assetFile(asset); if (file.mime !== 'video/mp4' && file.mime !== 'video/quicktime' && file.mime !== 'video/webm') throw new Error('TikTok chỉ nhận file video MP4, MOV hoặc WebM trong luồng này.');
-  const creator = await remote('https://open.tiktokapis.com/v2/post/publish/creator_info/query/', json({}, token)), info = creator.data || {}, privacy = p.visibility === 'private' ? 'SELF_ONLY' : 'PUBLIC_TO_EVERYONE';
-  if (Array.isArray(info.privacy_level_options) && !info.privacy_level_options.includes(privacy)) throw new Error(`Tài khoản TikTok không cho phép quyền hiển thị ${p.visibility === 'private' ? 'Riêng tư' : 'Công khai'}; hãy đổi quyền hiển thị theo tùy chọn của tài khoản.`);
-  const chunkSize = file.size < 5 * 1024 * 1024 ? file.size : Math.min(10 * 1024 * 1024, file.size), total = Math.ceil(file.size / chunkSize);
-  const init = await remote('https://open.tiktokapis.com/v2/post/publish/video/init/', json({ post_info: { title: String(p.caption || p.title || ''), privacy_level: privacy, disable_duet: info.duet_disabled === true, disable_comment: info.comment_disabled === true, disable_stitch: info.stitch_disabled === true, video_cover_timestamp_ms: 1000 }, source_info: { source: 'FILE_UPLOAD', video_size: file.size, chunk_size: chunkSize, total_chunk_count: total } }, token));
-  const uploadUrl = init.data?.upload_url, publishId = init.data?.publish_id; if (!uploadUrl || !publishId) throw new Error('TikTok không trả URL upload hoặc mã xuất bản.');
-  for (let index = 0; index < total; index++) { const start = index * chunkSize, end = Math.min(file.size, start + chunkSize) - 1, length = end - start + 1; let res; try { res = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.mime, 'Content-Length': String(length), 'Content-Range': `bytes ${start}-${end}/${file.size}` }, body: createReadStream(file.path, { start, end }), duplex: 'half', signal: AbortSignal.timeout(10 * 60 * 1000) }); } catch { throw Object.assign(new Error('Không xác định kết quả upload TikTok. Kiểm tra ứng dụng trước khi thử lại.'), { unknown: true }); } if (!res.ok) throw new Error(`TikTok từ chối phần video ${index + 1}/${total} (${res.status}).`); }
-  return { containerId: publishId, processing: true, container: true };
+const tiktokAPI = 'https://open.tiktokapis.com/v2/post/publish/';
+const probeVideo = promisify(execFile);
+
+async function tiktokFileDuration(file) {
+  try {
+    const {stdout} = await probeVideo('ffprobe', ['-v','error','-protocol_whitelist','file','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',file.path], {timeout:15000,maxBuffer:4096});
+    const duration = Number(stdout.trim());
+    if (duration > 0 && Number.isFinite(duration)) return duration;
+  } catch {}
+  throw new Error('Không đọc được thời lượng video TikTok. Kiểm tra file và ffprobe trên máy chủ.');
+}
+
+async function queryTikTokCreator(token, request) {
+  const {data = {}} = await request(tiktokAPI+'creator_info/query/', {...json({},token),readOnly:true});
+  return {
+    nickname:String(data.creator_nickname||''), username:String(data.creator_username||''),
+    avatar:/^https:\/\//i.test(data.creator_avatar_url||'')?data.creator_avatar_url:'',
+    privacy:Array.isArray(data.privacy_level_options)?data.privacy_level_options:[],
+    commentDisabled:data.comment_disabled!==false, duetDisabled:data.duet_disabled!==false,
+    stitchDisabled:data.stitch_disabled!==false, maxDuration:Number(data.max_video_post_duration_sec)||0
+  };
+}
+
+export async function tiktokReviewDetails(c,p,{request=remote,probe=tiktokFileDuration}={}) {
+  const asset=publicationAsset(p,'video'),file=assetFile(asset);
+  const scopes=String(secret(c.id).scope||'').split(/[,\s]+/);
+  const direct=!secret(c.id).scope||scopes.includes('video.publish'), inbox=scopes.includes('video.upload');
+  if (!direct&&!inbox) throw new Error('Kết nối lại TikTok để cấp quyền video.publish hoặc video.upload.');
+  const duration=await probe(file);
+  let creator=null, creatorError='';
+  if(direct){
+    try{creator=await queryTikTokCreator(await refreshedToken(c,request),request);}
+    catch(error){if(!inbox)throw error;creatorError='Hiện chưa đọc được cài đặt đăng trực tiếp từ TikTok.';}
+  }
+  return {assetId:asset.id,assetVersion:asset.version,videoUrl:asset.url,duration,creator,creatorError,inbox,
+    sandbox:String(process.env.TIKTOK_CLIENT_KEY||'').startsWith('sb')};
+}
+
+export async function publishTikTok(c, p, {request=remote,upload=fetch,probe=tiktokFileDuration}={}) {
+  const settings=p.tiktok, draft=settings?.mode==='inbox';
+  const blocked=draft?'':tiktokPublishBlock(c,(settings?settings.privacy==='SELF_ONLY':p.visibility==='private')?'private':'public');
+  if(blocked)throw new Error(blocked);
+  if(!settings)throw new Error('Mở lại bài để xác nhận video và tài khoản TikTok.');
+  const asset=publicationAsset(p,'video'),file=assetFile(asset);
+  const channel=get('connections',c.id);
+  if(!settings||settings.accountId!==c.accountId||settings.authSessionAt!==(c.authSessionAt||'')||asset.id!==settings.assetId||asset.version!==settings.assetVersion||
+     channel?.status!=='connected'||channel.accountId!==c.accountId||channel.authSessionAt!==c.authSessionAt)
+    throw new Error('Mở lại bài để xác nhận video và tài khoản TikTok.');
+  if (!['video/mp4','video/quicktime','video/webm'].includes(file.mime)||!file.size||file.size>4*1024**3)
+    throw new Error('TikTok cần video MP4, MOV hoặc WebM có dung lượng tối đa 4 GB.');
+  const token=await refreshedToken(c,request);
+  const creator=draft?null:await queryTikTokCreator(token,request);
+  const duration=await probe(file);
+  const error=validateTikTokChoice(c,settings,{creator,duration,inbox:String(secret(c.id).scope||'').split(/[,\s]+/).includes('video.upload')});
+  if(error)throw new Error(error);
+  const latest=get('connections',c.id);
+  if(latest?.status!=='connected'||latest.accountId!==c.accountId||latest.authSessionAt!==c.authSessionAt)throw new Error('Tài khoản TikTok đã thay đổi. Mở lại bài để xác nhận.');
+  const chunkSize=Math.min(10*1024**2,file.size), total=Math.floor(file.size/chunkSize);
+  const verifiedOrigin=!draft&&process.env.TIKTOK_VERIFIED_MEDIA_ORIGIN;
+  const source_info=verifiedOrigin
+    ? {source:'PULL_FROM_URL',video_url:expiringMediaUrl(asset,validMediaURL(verifiedOrigin))}
+    : {source:'FILE_UPLOAD',video_size:file.size,chunk_size:chunkSize,total_chunk_count:total};
+  const post_info={title:String(p.caption||''),privacy_level:settings.privacy,
+    disable_comment:!settings.comment,disable_duet:!settings.duet,disable_stitch:!settings.stitch,
+    brand_content_toggle:settings.brandContent,brand_organic_toggle:settings.brandOrganic,is_aigc:settings.aigc};
+  const init=await request(tiktokAPI+(draft?'inbox/':'')+'video/init/',json(draft?{source_info}:{source_info,post_info},token));
+  const uploadUrl=init.data?.upload_url,publishId=init.data?.publish_id;
+  if(!publishId||!verifiedOrigin&&!uploadUrl)throw Object.assign(new Error('TikTok chưa xác nhận mã nhận video. Kiểm tra trước khi thử lại.'),{unknown:true});
+  for(let index=0;!verifiedOrigin&&index<total;index++){
+    const start=index*chunkSize,end=(index===total-1?file.size:start+chunkSize)-1,length=end-start+1;
+    const body=createReadStream(file.path,{start,end});
+    try{
+      const res=await upload(uploadUrl,{method:'PUT',headers:{'Content-Type':file.mime,'Content-Length':String(length),'Content-Range':`bytes ${start}-${end}/${file.size}`},body,duplex:'half',redirect:'error',signal:AbortSignal.timeout(10*60*1000)});
+      if(!res.ok)throw Error('Upload thất bại');
+    }catch{throw Object.assign(new Error('Chưa xác nhận TikTok nhận đủ video. Kiểm tra kết quả trước khi thử lại.'),{unknown:true,containerId:publishId});}
+    finally{body.destroy();}
+  }
+  return {containerId:publishId,processing:true,container:true};
 }
 export function validMediaURL(url) { let u; try { u = new URL(url); } catch { throw new Error('Cần URL HTTPS công khai của media cho kênh này.'); } if (u.protocol !== 'https:' || u.username || u.password || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|\[|0\.)/.test(u.hostname)) throw new Error('Media phải có URL HTTPS công khai.'); return u.href; }
 async function assertPublicMediaURL(url, type) {
@@ -184,13 +254,16 @@ export async function publish(c, p) {
   }
   throw new Error('Chức năng tự động đăng chưa có ở connector này.');
 }
-export async function continuePublish(c, p, beforeMastodonPost) {
+export async function continuePublish(c, p, beforeMastodonPost, request=remote) {
   if(c.provider==='mastodon'&&p.mastodonMedia)return continueMastodon(c,p,remote,beforeMastodonPost);
   if(p.socialVerification)return (await import('./social-publication-check.mjs')).verifySocialPublication(c,p,remote);
   if (c.provider === 'tiktok') {
-    const token = await refreshedToken(c), state = await remote('https://open.tiktokapis.com/v2/post/publish/status/fetch/', json({ publish_id: p.containerId }, token)), data = state.data || {};
-    if (['FAILED', 'PUBLISH_FAILED'].includes(data.status)) throw new Error('TikTok không xuất bản được video: ' + (data.fail_reason || data.status));
-    if (!['PUBLISH_COMPLETE', 'SEND_TO_USER_INBOX'].includes(data.status)) return null;
+    if(p.tiktok&&p.tiktok.accountId!==c.accountId)
+      throw Object.assign(new Error('Kết nối TikTok đã thay đổi. Kiểm tra bài trong tài khoản gốc.'),{unknown:true});
+    const token = await refreshedToken(c,request), state = await request(tiktokAPI+'status/fetch/', {...json({publish_id:p.containerId},token),readOnly:true}), data = state.data || {};
+    if (['FAILED', 'PUBLISH_FAILED'].includes(data.status)) throw Object.assign(new Error('TikTok không xuất bản được video: ' + (data.fail_reason || data.status)),{tiktokTerminal:true});
+    if (data.status==='SEND_TO_USER_INBOX' && p.tiktok?.mode==='inbox') return {waitingForTikTok:true};
+    if (data.status!=='PUBLISH_COMPLETE') return null;
     const externalId = String(data.publicaly_available_post_id?.[0] || data.publicly_available_post_id?.[0] || p.containerId); return { externalId, url: '' };
   }
   const token = secret(c.id).token; const threads = c.provider === 'threads'; const base = threads ? 'https://graph.threads.net/v1.0' : `https://graph.facebook.com/${graphVersion(c)}`;

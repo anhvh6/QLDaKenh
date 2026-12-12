@@ -5,7 +5,7 @@ import {learnerStages} from './learner-progress.js';
 import {sortedTags} from './conversation-tags.js';
 import {initLearnerProfile,showLearnerProfile} from './learner-profile-ui.js';
 let H,stream,streamRoute='',sideTab='profile',cart=[],cartConv=null;
-const stages={MOI:'Khách mới',DA_CALL:'Đã call tư vấn',DONG_TIEN:'Đã đóng đủ tiền',DANG_HOC:'Đang tham gia học',SAP_HET_HAN:'Sắp hết hạn học',DA_XONG:'Đã học xong'};
+const stages={MOI:'Khách mới',DA_CALL:'Đã call tư vấn',DONG_TIEN:'Đã đóng đủ tiền',DANG_HOC:'Đang tham gia học',SAP_HET_HAN:'Sắp hết hạn học',HET_HAN:'Đã hết hạn học',DA_XONG:'Đã học xong'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>Number(v||0).toLocaleString('vi-VN')+' ₫';
 const button=(text,action,id='',cls='')=>`<button type="button" class="btn ${cls}" data-care="${action}" data-id="${esc(id)}">${text}</button>`;

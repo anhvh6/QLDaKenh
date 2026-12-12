@@ -5,8 +5,7 @@ const text=(...values)=>values.find(v=>typeof v==='string'&&v.trim())?.trim()||'
 export const directorySearch=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').toLowerCase();
 export function buildCustomerDirectory(source){
  const customers=new Map(source.customers.filter(c=>!c.mergedInto&&!c.deletedAt&&!c.purgePending).map(c=>[c.id,c]));
- const orders=new Map(),plans=new Set((source.study_plans||[]).map(p=>p.customerId)),facts=new Set((source.learner_source_facts||[]).filter(f=>f.sourceUpdatedAt||f.hasEffectivePlan||f.status).map(f=>f.id));
- for(const h of source.plan_handoffs||[])if(h.customerId)plans.add(h.customerId);
+ const orders=new Map(),commercialOrders=new Set(),plans=new Set((source.study_plans||[]).filter(p=>!p.registrationOnly||p.customer?.video_date||p.customer?.is_customized).map(p=>p.customerId)),facts=new Set((source.learner_source_facts||[]).filter(f=>f.sourceUpdatedAt||f.hasEffectivePlan||f.status).map(f=>f.id));
  const identities=new Map();
  const register=(alias,id)=>{
   if(!alias||!customers.has(id))return;
@@ -21,6 +20,7 @@ export function buildCustomerDirectory(source){
   if(order.deletedAt||order.status==='cancelled')continue;
   const id=customers.has(order.customerId)?order.customerId:identities.get(String(order.customerId));
   if(!id)continue;
+  if(!order.items||order.items.some(i=>i.productType!=='course'))commercialOrders.add(id);
   const summary=orders.get(id)||{count:0,paid:0,total:0},amounts=orderAmounts(order);
   summary.count++;summary.paid+=amounts.paid||0;summary.total+=amounts.total||0;orders.set(id,summary);
  }
@@ -28,7 +28,7 @@ export function buildCustomerDirectory(source){
  const phone=c=>text(c.phone,c.sdt,c.learnerRegistration?.sdt,details.get(c.id)?.sdt),address=c=>text(c.address,c.dia_chi,c.learnerRegistration?.dia_chi,details.get(c.id)?.dia_chi);
  const hasPlan=c=>source.remoteLearnerIds?.has(c.id)||(!(c.learnerDeleted||c.status==='DELETED')&&(c.origin==='taophacdo'||plans.has(c.id)||facts.has(c.id)));
  const deposit=c=>c.is_deposit===true||c.learnerRegistration?.is_deposit===true||Number(c.deposit_amount)>0||Number(c.learnerRegistration?.deposit_amount)>0||['DEPOSIT','PAID'].includes(c.learnerProgress?.stage);
- const eligible=c=>!!(phone(c)||address(c)||orders.has(c.id)||hasPlan(c)||deposit(c));
+ const eligible=c=>!!(phone(c)&&!c.phoneDetectedFrom&&!c.learnerRegistration||address(c)&&!c.learnerRegistration||commercialOrders.has(c.id)||hasPlan(c)||deposit(c)&&!personalIds.has(c.id));
  const statusIds=new Set((source.journeys||[]).filter(j=>j.stage&&!['NEW','MOI'].includes(j.stage)).map(j=>j.customerId));
  const hasStatus=c=>statusIds.has(c.id)||!!(learnerStages[c.learnerProgress?.stage]&&c.learnerProgress.stage!=='NEW');
  const personalIds=new Set(),groupIds=new Set(),contacts=new Map();

@@ -34,3 +34,29 @@ test('platform totals and report use the same destinations and exclude demo or m
   assert.equal(totals.published,totals.platforms.reduce((sum,row)=>sum+row.outcomes.published,0));
   assert.deepEqual(operationalReportTotals(state).outcomes,totals.outcomes);
 });
+
+test('carrier read model groups repeated tracking and one proven replacement while retaining conflicting active shipments',()=>{
+ const base={reference:'MGP10937782328',accountId:'fixture-carrier',phone:'0901234567'};
+ const replaced={...base,tracking:'old-cancelled',status:'cancelled',cod:95000};
+ const active={...base,tracking:'new-active',status:'pickup_pending',carrierUpdatedAt:'2026-12-11',cod:100000};
+ const refreshed={...active,status:'in_transit',carrierUpdatedAt:'2026-12-12'};
+ const independent={...active,tracking:'other-active',cod:160000};
+ assert.deepEqual(unmatchedCarrierOrders([replaced,active,refreshed],[],new Map()),[refreshed]);
+ assert.deepEqual(unmatchedCarrierOrders([active,independent],[],new Map()),[active,independent]);
+ assert.deepEqual(unmatchedCarrierOrders([replaced,{...active,phone:'0909999999'}],[],new Map()).map(r=>r.tracking),['old-cancelled','new-active']);
+ const local={id:'local',code:base.reference,phone:base.phone,posTracking:active.tracking,posDisplay:{tracking:active.tracking}};
+ assert.deepEqual(unmatchedCarrierOrders([active,independent],[local],new Map()),[independent]);
+ assert.deepEqual(unmatchedCarrierOrders([active,independent],[{id:'local',code:base.reference,phone:base.phone}],new Map()),[active,independent]);
+});
+
+test('declared value and provider unit prices do not turn into customer payment',async()=>{
+ const {carrierDeclaredItems,carrierDeclaredValue,orderSubtotal}=await import('../public/order-totals.js');
+ const data={quantity:2,declaredValue:260000,cod:0};
+ const items=carrierDeclaredItems(data);
+ assert.equal(items[0].price,130000);
+ assert.equal(orderSubtotal({items}),carrierDeclaredValue(data));
+ assert.equal(orderAmounts(data).total,null);
+ assert.equal(carrierDeclaredItems({quantity:2})[0].price,null);
+ assert.equal(carrierDeclaredItems({quantity:2,declaredValue:-1})[0].price,null);
+ assert.equal(orderSubtotal({items:carrierDeclaredItems({carrierData:{PRODUCT_DETAIL:[{PRODUCT_QUANTITY:2,PRODUCT_PRICE:120000}]}})}),240000);
+});

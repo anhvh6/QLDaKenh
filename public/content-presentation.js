@@ -14,6 +14,7 @@ export function contentState(content,publications=[]){
  if(jobs.some(p=>['failed','unknown','blocked'].includes(p.status)))return 'failed';
  if(jobs.some(p=>p.status==='awaiting_manual')&&jobs.every(p=>['awaiting_manual','cancelled'].includes(p.status)))return 'awaiting_manual';
  if(jobs.some(p=>['scheduled','dispatching','processing','awaiting_manual'].includes(p.status)))return 'scheduled';
+ if(jobs.some(p=>p.status==='awaiting_tiktok'))return 'awaiting_tiktok';
  if(jobs.length&&jobs.every(p=>p.status==='demo_published'))return 'demo_published';
  if(jobs.length&&jobs.every(p=>['published','manually_confirmed','cancelled'].includes(p.status)))return jobs.every(p=>p.status==='cancelled')?'draft':'published';
  return content.status||'draft';

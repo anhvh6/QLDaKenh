@@ -61,7 +61,7 @@ export function startOAuth(user,connection,req){
   url=`https://accounts.google.com/o/oauth2/v2/auth?${encode({client_id:client.clientId,redirect_uri:redirect,response_type:'code',scope,access_type:'offline',prompt:'consent',include_granted_scopes:'false',state})}`;
  }else{
   if(!redirect.startsWith('https://'))throw Object.assign(new Error('TikTok yêu cầu TIKTOK_REDIRECT_URI hoặc OAUTH_BASE_URL là HTTPS công khai.'),{status:503});
-  url=`https://www.tiktok.com/v2/auth/authorize/?${encode({client_key:env('TIKTOK_CLIENT_KEY'),redirect_uri:redirect,response_type:'code',scope:'user.info.basic,video.publish',state})}`;
+  url=`https://www.tiktok.com/v2/auth/authorize/?${encode({client_key:env('TIKTOK_CLIENT_KEY'),redirect_uri:redirect,response_type:'code',scope:'user.info.basic,video.publish,video.upload',state})}`;
  }
  return {url,redirectUri:redirect};
 }

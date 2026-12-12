@@ -114,3 +114,17 @@ Khách chưa xác nhận đủ tiền vẫn mở được biểu mẫu để so�
 ## Sửa dữ liệu trình tạo phác đồ từ chat (07/10/2026)
 Trình soạn đọc danh mục sản phẩm và bài tập Supabase theo phiên đăng nhập máy chủ, phân trang và cache 60 giây. Nếu nguồn lỗi, hiển thị cảnh báo và bản sao nội bộ. PLAN_REMOTE_CATALOG=0 dùng danh mục nội bộ (cho kiểm thử). Nội dung học viên đã nhập được giữ lại; hồ sơ taophacdo đọc thêm note/chewing/sidebar của đúng customer_id khi chưa có bản lưu workspace. Giá trị mặc định của trình gốc chỉ áp dụng cho phác đồ mới; ưu tiên khóa học, không ghi đè sản phẩm đơn đã có. Master/preview/save dùng cùng nguồn danh mục. Vite adapter chuẩn hóa đường dẫn để tránh hai instance context trên Windows. Liên kết QL Phác đồ reset trình soạn về #phacdo; nút trên portal có CSS tương ứng ở trang cha.
 Kiểm thử: node --test tests/plan-bridge.test.mjs và node scripts/test-plan-chat-ui.mjs. Đã đọc thử catalog production (chỉ đọc), không sửa bảng Supabase. Không cần SQL mới.
+
+## Tư vấn, phác đồ và nhắc gia hạn
+
+Luồng khóa học từ chat cần xác nhận kết quả call trong hội thoại và đối soát đủ tiền trên đơn. Phác đồ tự động bắt đầu lúc 06:00 giờ Việt Nam vào ngày sau mốc muộn hơn giữa nhận đủ tiền và hoàn tất tư vấn. Chat giữ định danh, trao đổi và thông tin đăng ký tạm để nối luồng. Hồ sơ học viên từ chat được đưa vào QL Phác đồ khi gán phác đồ.
+
+- `PLAN_DEFAULT_VIDEO_GROUP` chọn nhóm bài tập chuẩn. `PLAN_DEFAULT_DURATION_DAYS` chọn thời hạn, mặc định 60 ngày. `PLAN_AUTOMATION_USER_ID` chọn tài khoản owner hoặc manager.
+- `PLAN_INSTRUCTIONS_TEXT` là mẫu hướng dẫn đã duyệt và cần chứa `{link}`. `PLAN_EXPIRING_TEXT` và `PLAN_EXPIRED_TEXT` là mẫu nhắc sắp hết hạn và hết hạn. Hai mẫu nhắc hỗ trợ `{end_date}`. Mỗi mốc chỉ gửi một lần theo ngày hết hạn của phác đồ.
+- Tin chỉ tự gửi khi có mẫu tương ứng. Hệ thống dùng hội thoại gốc đã xác minh và áp dụng giới hạn của kênh. Tin gặp lỗi hoặc chưa xác định kết quả được đưa về đối soát. Mốc hết hạn gửi trong ngày đầu sau khi hết hạn.
+
+## Kiểm tra TikTok trước khi gửi
+
+Kết nối OAuth cần `video.upload` cho gửi nháp và `video.publish` cho đăng trực tiếp. Máy chủ dùng `ffprobe` để kiểm tra thời lượng video. Khi dùng kết nối hiện có, cấp lại quyền nếu phần xem trước báo thiếu phạm vi. Chủ kênh hoàn tất nháp trong Hộp thư TikTok. Màn hình xuất bản nhận cấu hình creator từ TikTok và yêu cầu xác nhận trước khi đưa video vào hàng đợi. [Hướng dẫn xuất bản TikTok](https://developers.tiktok.com/docs/en/content-sharing-guidelines)
+
+Để dùng `PULL_FROM_URL` cho Direct Post với video đã nằm trên máy chủ, xác minh origin phục vụ `/public-media/` trong TikTok Developer Portal rồi cấu hình `TIKTOK_VERIFIED_MEDIA_ORIGIN`. Link gửi TikTok có hạn một giờ. Gửi nháp dùng upload chia phần.

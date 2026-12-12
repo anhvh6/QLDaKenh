@@ -85,6 +85,12 @@ export function updateCommentAuthor(channel,item){
   if(c.authorMissing||c.externalUserId!==String(item.from.id))put('conversations',{...c,authorMissing:false,externalUserId:String(item.from.id)});
  });
 }
+db.exec(`CREATE INDEX IF NOT EXISTS idx_published_comment_source
+ ON records(json_extract(data,'$.connectionId'),json_extract(data,'$.externalId'))
+ WHERE kind='publications' AND json_extract(data,'$.status')='published';`);
+const publishedContentForComment=db.prepare(`SELECT json_extract(data,'$.contentId') AS contentId FROM records
+ WHERE kind='publications' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.externalId')=?
+ AND json_extract(data,'$.status')='published' ORDER BY updated_at DESC LIMIT 1`);
 export function upsertComment(channel,item,post={},live=false){
  if(!item.id)return null;
  return transaction(()=>{
@@ -114,7 +120,9 @@ export function upsertComment(channel,item,post={},live=false){
  let knownIdentity=stored(db.prepare("SELECT id,data,version FROM records WHERE kind='identities' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.externalUserId')=? LIMIT 1").get(channel.id,external));
  const name=providedName||(knownIdentity&&get('customers',knownIdentity.customerId)?.name)||existing?.senderName||'Khách từ bình luận';
  let customer=conv&&get('customers',conv.customerId);
- if(!conv){const identity=knownIdentity;customer=identity&&get('customers',identity.customerId);if(!customer){customer=put('customers',{name,avatar:safeUrl(item.from?.picture?.data?.url),phone:'',tags:[],consent:false});knownIdentity=put('identities',{customerId:customer.id,connectionId:channel.id,externalUserId:external});}conv=put('conversations',{customerId:customer.id,connectionId:channel.id,externalUserId:external,externalCommentId:String(item.id),postId:String(post.id||item.root_post?.id||''),postTitle:post.message||post.text||post.caption||'',postCreatedAt:post.created_time||post.timestamp||'',postUrl:safeUrl(post.permalink_url||post.permalink),kind:'comment',mode:'api',status:'open',ownComment:own,tags:[]});}
+ if(!conv){const postId=String(post.id||item.root_post?.id||'');
+ const contentId=postId?publishedContentForComment.get(channel.id,postId)?.contentId:null;
+ const identity=knownIdentity;customer=identity&&get('customers',identity.customerId);if(!customer){customer=put('customers',{name,avatar:safeUrl(item.from?.picture?.data?.url),phone:'',tags:[],consent:false});knownIdentity=put('identities',{customerId:customer.id,connectionId:channel.id,externalUserId:external});}conv=put('conversations',{customerId:customer.id,connectionId:channel.id,externalUserId:external,externalCommentId:String(item.id),postId,...(contentId?{contentId}:{}),postTitle:post.message||post.text||post.caption||'',postCreatedAt:post.created_time||post.timestamp||'',postUrl:safeUrl(post.permalink_url||post.permalink),kind:'comment',mode:'api',status:'open',ownComment:own,tags:[]});}
  const username=item.username||item.from?.username,profile=safeUrl(item.from?.profileUrl||item.from?.url)||(username&&['instagram','threads'].includes(channel.provider)?'https://'+(channel.provider==='instagram'?'www.instagram.com':'www.threads.net')+'/'+encodeURIComponent(username)+'/':'');
  if(!own&&profile&&conv.authorProfileUrl!==profile)conv=put('conversations',{...get('conversations',conv.id),authorProfileUrl:profile});
  const postUrl=safeUrl(post.permalink_url||post.permalink);if(postUrl&&!conv.postUrl)conv=put('conversations',{...get('conversations',conv.id),postUrl,postTitle:post.message||post.text||conv.postTitle||''});

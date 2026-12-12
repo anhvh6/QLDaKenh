@@ -82,9 +82,10 @@ async function update(user,c,input){if(input.customerVersion!==c.version)fail('H
     else{order=get('orders',r.local.lastOrderId);courseIndex=order?.items.findIndex(i=>i.productType==='course')??-1;if(!order||order.status==='cancelled'||courseIndex<0)fail('Không tìm thấy đơn khóa học để cộng tiền gia hạn.');}}
   }else fail('Thao tác không hợp lệ.');
  }
- // Persist the shared learner before advancing Chat progress. No exercise writes here.
+ // Keep chat checkout details in the conversation's local contact until a plan is assigned.
+ const intakeFromChat=input.reviewId||all('conversations',{readonly:true}).some(v=>v.customerId===c.id&&!v.deletedAt&&v.kind!=='comment');
  let registered=null;
- if(registration&&(r.data||['DEPOSIT','PAID'].includes(effectiveStage))){
+ if(registration&&(r.data||!intakeFromChat&&['DEPOSIT','PAID'].includes(effectiveStage))){
   const id=r.data?.customer_id||registrationId(c);
   const saved=await saveLearnerRegistration(id,patch,{expectedUpdatedAt:r.remote?r.data.updated_at:undefined,creatorEmail:user.email,customerId:c.id});
   registered={id,customer:{...(r.data||{status:'ACTIVE',is_customized:false,video_date:null}),...patch,...saved,customer_id:id},remote:!!saved};

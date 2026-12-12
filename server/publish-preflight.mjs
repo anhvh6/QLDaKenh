@@ -1,3 +1,4 @@
+import {reviewedTikTokChoice} from './tiktok-review.mjs';
 import {platformTextIssues} from '../public/platform-text-rules.js';
 import {reupText} from '../public/reup-text.js';
 import {tiktokPublishBlock} from './tiktok-publish-policy.mjs';
@@ -29,14 +30,22 @@ export function publicationPreflight(user, content, input = {}, { prepared = fal
     const variant = content.variants?.[id] || {}, type = variant.type || content.type;
     const {caption,title}=reupText(content,ch.provider,variant);
     reviewed.push({channelId:id,provider:ch.provider,title,caption,type,media:content.sourceCopyId?{sourceCopyId:content.sourceCopyId}:{assets:content.assets||[],mediaUrl:variant.mediaUrl||content.mediaUrl||''}});
-    warnings.push(...reviewPublishText({provider:ch.provider,title,caption,reup:!!(content.sourceCopyId||content.sourceVideoKey||content.sourceURL||content.copyPlanId)}).map(w=>({...w,channelId:id,channel:ch.remoteName||ch.name||providers[ch.provider]?.label||ch.provider})));
+    if(ch.provider!=='tiktok'||input.tiktok?.[id]?.mode!=='inbox')warnings.push(...reviewPublishText({provider:ch.provider,title,caption,reup:!!(content.sourceCopyId||content.sourceVideoKey||content.sourceURL||content.copyPlanId)}).map(w=>({...w,channelId:id,channel:ch.remoteName||ch.name||providers[ch.provider]?.label||ch.provider})));
     const api = ['youtube', 'tiktok'].includes(ch.provider) && ch.status === 'connected' || ch.mode === 'api';
     if (ch.status === 'disconnected' || api && ch.status !== 'connected') add(ch, 'Kênh chưa kết nối thành công.');
     if (!historyBlock&&publications.some(p => p.connectionId === id && ['published', 'demo_published', 'manually_confirmed'].includes(p.status))) add(ch, 'Bài đã đăng trên kênh này. Bỏ chọn kênh để tránh đăng trùng.','publication_history');
-    if (!historyBlock&&publications.some(p => p.connectionId===id&&['dispatching', 'processing', 'awaiting_manual', 'unknown'].includes(p.status))) add(ch, 'Bài đang được xử lý hoặc chờ đối soát; chưa thể đăng lại.','publication_history');
+    if (!historyBlock&&publications.some(p => p.connectionId===id&&['dispatching', 'processing', 'awaiting_tiktok', 'awaiting_manual', 'unknown'].includes(p.status))) add(ch, 'Bài đang được xử lý hoặc chờ đối soát; chưa thể đăng lại.','publication_history');
     if (type !== 'text' && !media.some(m => m.type === type) && !(variant.mediaUrl || content.mediaUrl)) add(ch, `Thiếu media phù hợp với định dạng ${type}.`);
     if (!api) continue;
-    const tiktokBlock=tiktokPublishBlock(ch,variant.visibility||content.visibility||'public');if(tiktokBlock)add(ch,tiktokBlock,'tiktok_public_access');
+    if(ch.provider==='tiktok'&&ch.mode!=='demo'){
+      const tiktok=reviewedTikTokChoice(user,content,ch,input);
+      if(tiktok.error)add(ch,tiktok.error,'tiktok_review');
+      if(!input.tiktok?.[id]){
+        const block=tiktokPublishBlock(ch,variant.visibility||content.visibility||'public');
+        if(block)add(ch,block,'tiktok_public_access');
+      }
+      if(tiktok.settings?.mode==='inbox')continue;
+    }
     const provider = providers[ch.provider];
     if(ch.provider==='bluesky'&&(variant.visibility||input.visibility||content.visibility)==='private')add(ch,'Bluesky không hỗ trợ bài riêng tư. Chọn công khai trước khi đăng.');
     if (!provider?.publish || !provider.formats.includes(type)) add(ch,formatHint(ch.provider,type)||`API của kênh chưa hỗ trợ định dạng ${formatLabels[type]||type}. Chọn định dạng hoặc kênh khác.`,'post_format');

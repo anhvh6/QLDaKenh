@@ -1,3 +1,5 @@
+import {planRenewalTick,recoverPlanRenewals} from './plan-renewal.mjs';
+import {prepareTikTokReview} from './tiktok-review.mjs';
 import {unreadNavigation,unreadRevision} from './unread-navigation.mjs';
 import {planServiceHeaders as planProxyHeaders,planServiceRequest} from './plan-service-request.mjs';
 import {planVideoRoute} from './plan-video.mjs';
@@ -304,6 +306,8 @@ async function dispatch(req, res, url, user, input) {
   if(/^\/api\/users\/[^/]+$/.test(path)&&method==='PATCH')return mutateAccess(user,'lock',path.split('/').pop(),{...input,version:input.version??accessConfig().version});
   if (path === '/api/password' && method === 'POST') { const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id); if (!verify(input.current || '', u.password)) domain.fail('Mật khẩu hiện tại không đúng.'); if ((input.password || '').length < 10) domain.fail('Mật khẩu mới cần ít nhất 10 ký tự.'); db.prepare('UPDATE users SET password=? WHERE id=?').run(hashPassword(input.password), user.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); return { ok: true }; }
   const match = path.match(generic); if (match) { const [, kind, id] = match; if (method === 'POST' && !id) return domain.editRecord(user, kind, null, input); if (method === 'PATCH' && id) return domain.editRecord(user, kind, id, input); if (method === 'DELETE' && id) return domain.deleteRecord(user, kind, id, input); }
+  const tiktokReview=path.match(/^\/api\/contents\/([^/]+)\/tiktok-review$/);
+  if(tiktokReview&&method==='POST')return prepareTikTokReview(user,get('contents',tiktokReview[1]),get('connections',input.channelId),input.version);
   if (path.match(/^\/api\/contents\/[^/]+\/preflight$/) && method === 'POST') { domain.permission(user, 'content'); const content = get('contents', path.split('/')[3]); if (!content) domain.fail('Không tìm thấy nội dung.', 404); if (input.version !== content.version) domain.fail('Nội dung đã thay đổi. Mở lại trước khi đăng.', 409); return publicationPreflight(user, content, input); }
   if (path.match(/^\/api\/contents\/[^/]+\/schedule$/) && method === 'POST') return scheduleCopied(user, path.split('/')[3], {...input,reviewWarnings:true});
   if (path.match(/^\/api\/contents\/[^/]+\/update-published$/) && method === 'POST') return domain.updatePublishedContent(user, path.split('/')[3]);
@@ -398,7 +402,7 @@ export const server = http.createServer(async (req, res) => {
     }
     if (path.startsWith('/plan-ui/') || path.startsWith('/plan-editor/') || path.startsWith('/plan-preview/')) { res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"); } const user = userFor(req);
     if (path === '/api/health') return json(res, { ok: true, service: 'Moc Hub', features:{publicationRecoveryV2:true,safeSocialVerification:true,autoPostComment:true,autoCommentCapabilities:3,thumbnailRefresh:true,completeLearnerDirectory:true,unifiedAccess:true,notificationPermissions:true,qualifiedCustomerDirectory:true,automationIndexedPublications:true,publishingProcessingDiagnostics:true,commentReadBatch:true,serverTiming:true,serverLoadRecovery:true,planLoadingCompact:true,threadsInteractions:true,metaChatNetworkDiagnostics:true,instagramMessageDetails:true,inboxChannelDiagnostics:true,instagramChatRecovery:true,publicationPermalinkRecovery:true,copyCandidateAdmission:true,draftWarningReview:true,pageSnapshots:true,chatMediaRecent:true,driveLibraryFiles:true,contentSourcePreviews:true,mediaCompact:true,publishMediaRecovery:true,composerAdvisoryReview:true,inboxCompact:true,chatRevisionCounters:true,commentsCompact:true,commentContextBackground:true,mediaUsageMetadata:true} });
-    const publicMedia = publicMediaFile(path); if (publicMedia) return serveFile(req, res, publicMedia, false);
+    const publicMedia = ['GET','HEAD'].includes(req.method)&&publicMediaFile(path); if (publicMedia) return serveFile(req, res, publicMedia, false);
     if (path.match(/^\/api\/oauth\/[^/]+\/callback$/)) return await finishOAuth(req, res, url);
     if (path === '/api/drive/callback' && req.method === 'GET') { await completeDriveOAuth(url); res.writeHead(303, { 'Location': '/?drive=connected#settings', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end(); }
     const publicCopyRoute = path.match(/^\/api\/copy\/public-media\/([\w-]+)$/); if (publicCopyRoute && ['GET', 'HEAD'].includes(req.method)) return serveFile(req, res, publicCopyMedia(publicCopyRoute[1], url.searchParams.get('expires'), url.searchParams.get('token')), false);
@@ -475,7 +479,7 @@ function start() {
   backfillCopyHistory();
   for (const run of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...run, status: run.status === 'sending' ? 'unknown' : 'failed', error: run.status === 'sending' ? 'Máy chủ khởi động lại khi đang gửi. Kiểm tra trên kênh trước khi gửi lại.' : 'Chuỗi bị gián đoạn; có thể tiếp tục phần chưa gửi.' });
   zalo.recoverSessions();
-  domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o,{scheduleFulfillment:false}); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
+  recoverPlanRenewals(); domain.recoverJobs(); for (const o of all('orders')) syncPlanHandoff(o,{scheduleFulfillment:false}); for (const r of all('template_runs').filter(r => ['sending', 'pending'].includes(r.status))) put('template_runs', { ...r, status: r.status === 'sending' ? 'unknown' : 'failed', error: 'Máy chủ đã khởi động lại; kiểm tra trước khi tiếp tục.' });
   recoverBotJobs();
   recoverCopyJobs();
   recoverCustomerReminders();
@@ -508,6 +512,7 @@ function start() {
     monitored('trackingNotificationTick',2000,trackingNotificationTick),
     {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
     {name:'Paid plan fulfillment',interval:15000,run:fulfillPaidPlans},
+    {name:'Plan renewal reminders',interval:60000,run:planRenewalTick},
     {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},
     {name:'Learner directory',interval:60000,startNow:true,run:()=>refreshDirectoryLearners()},
     {name:'Learner status',interval:30000,startNow:true,run:refreshLearnerStatuses},

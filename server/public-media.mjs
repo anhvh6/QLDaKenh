@@ -13,10 +13,20 @@ export function publicMediaUrl(asset){
  return `${url.origin}/public-media/${encodeURIComponent(asset.id)}/${signature(asset.id)}`;
 }
 
+export function expiringMediaUrl(asset,origin) {
+ const expires=Date.now()+60*60000;
+ const receipt=signature(JSON.stringify([asset.id,asset.version,expires]));
+ return new URL('/public-media/'+encodeURIComponent(asset.id)+'/'+expires+'/'+receipt,origin).href;
+}
+
 export function publicMediaFile(pathname){
- const match=pathname.match(/^\/public-media\/([^/]+)\/([a-f0-9]{64})$/);if(!match)return null;
- const id=decodeURIComponent(match[1]),expected=signature(id),provided=match[2];
- if(provided.length!==expected.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(expected)))return null;
- const asset=get('assets',id);if(!asset||asset.active===false||!/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(asset.url))return null;
+ const match=pathname.match(/^\/public-media\/([^/]+)\/(?:(\d{13})\/)?([a-f0-9]{64})$/);
+ if(!match)return null;
+ let id;
+ try{id=decodeURIComponent(match[1]);}catch{return null;}
+ const asset=get('assets',id),expires=Number(match[2]);
+ if(!asset||asset.active===false||!/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(asset.url)||match[2]&&expires<=Date.now())return null;
+ const expected=signature(match[2]?JSON.stringify([id,asset.version,expires]):id);
+ if(!timingSafeEqual(Buffer.from(match[3]),Buffer.from(expected)))return null;
  return join(dataDir,'uploads',basename(asset.url));
 }

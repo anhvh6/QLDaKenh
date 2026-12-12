@@ -152,3 +152,26 @@ test('editing connection preserves defaults and retained API token without re-ex
 });
 
 test('POS-routed orders cannot create a direct carrier shipment',async()=>{const o=newOrder();put('orders',{...o,fulfillmentTarget:'pos:other'});let calls=0;await assert.rejects(dispatchShipment(owner,o.id,body(o),async()=>{calls++;}),{status:409});assert.equal(calls,0);});
+
+test('concurrent orders with the same carrier reference send only one create request',async()=>{
+ const a=await shippingRoute('/api/shipping/accounts','POST',{name:'Reference QA',token:'fixture-only',environment:'sandbox',sender:{name:'Kho QA',phone:'0901234568',address:'19 Duy Tân, Hà Nội',inventoryId:'42'}},owner,request);
+ const first=newOrder(),second=put('orders',{...newOrder(),code:first.code});
+ let quoted=0,creates=0,release;
+ const ready=new Promise(resolve=>{release=resolve;});
+ const mock=async(_env,path)=>{
+  if(path==='/v2/order/getPriceAllNlp'){
+   if(++quoted===2)release();
+   await ready;
+   return quoteFixture;
+  }
+  assert.equal(path,'/v2/order/createOrder');
+  creates++;
+  return {ORDER_NUMBER:'PKE-REFERENCE-QA',MONEY_TOTAL:20000};
+ };
+ const results=await Promise.allSettled([first,second].map(o=>dispatchActual(owner,o.id,{
+  accountId:a.id,version:o.version,service:'VCN',weight:500,payment:3,cod:o.total,declaredValue:o.subtotal
+ },mock)));
+ assert.equal(creates,1);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ assert.match(results.find(r=>r.status==='rejected').reason.message,/Mã tham chiếu/);
+});
