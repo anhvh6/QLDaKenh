@@ -22,7 +22,9 @@ const {all,db,get,put}=await import('../server/store.mjs');
 const {server}=await import('../server/index.mjs');
 const {reply}=await import('../server/domain.mjs');
 const {observeCareMessage}=await import('../server/taophacdo.mjs');
+const {consultationTick}=await import('../server/consultation-review.mjs');
 const {fulfillPaidPlans}=await import('../server/plan-fulfillment.mjs');
+const {paidLessonStart}=await import('../server/plan-fulfillment-rules.mjs');
 const serve=server.listeners('request')[0];
 let cookie,csrf;
 async function request(method,url,body){
@@ -176,36 +178,57 @@ test('web-created draft can be edited, filtered, printed, confirmed and cancelle
  assert.deepEqual([get('products',product.id).stock,get('products',product.id).reserved],[5,0]);
 });
 
-test('catalog course → private chat order → full payment → once-only plan delivery',async()=>{
+test('catalog course → private chat order → full payment and consultation → once-only plan delivery',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
  const customer=put('customers',{id:'plan-fixture',name:'Học viên kiểm thử'});
  const connection=put('connections',{id:'plan-chat-fixture',provider:'zalo_personal',mode:'demo',status:'connected'});
  const chat=put('conversations',{id:'course-chat',customerId:customer.id,connectionId:connection.id,externalUserId:'course-chat-user',status:'open',kind:'message',threadType:0});
  const message=put('messages',{conversationId:chat.id,direction:'incoming',text:'SĐT 0901234567'});
  observeCareMessage(chat,message);
+ const due=Date.now()+2*60000;
+ const reminder=await ok('POST','/api/chat/conversations/'+chat.id+'/reminders',{
+  title:'Tư vấn khóa học fixture',dueAt:new Date(due).toISOString()
+ });
  const course=await ok('POST',catalog,{name:'Khóa học kiểm thử',sku:'QA-COURSE',productType:'course',price:500000});
  const order=await ok('POST','/api/orders',{customerId:customer.id,conversationId:chat.id,sourceMessageId:message.id,salesChannel:'online',items:[{productId:course.id,quantity:1}]});
  assert.equal(order.sourceMessageId,message.id);
+ assert.equal(order.items[0].productId,course.id);
  assert.equal(order.requiresShipping,false);
  await ok('POST',orderPath(order.id)+'/action',{action:'confirm',version:order.version});
  await ok('POST',orderPath(order.id)+'/action',{action:'pay',amount:100000,reference:'Cọc fixture khóa học'});
  assert.equal(all('plan_handoffs').some(row=>row.orderId===order.id),false);
  await ok('POST',orderPath(order.id)+'/action',{action:'pay',amount:400000,reference:'Thanh toán đủ fixture khóa học'});
  const handoff=all('plan_handoffs').find(row=>row.orderId===order.id);
- assert.ok(handoff);
+ assert.equal(handoff?.consultationRequired,true);
  const actorId=db.prepare('SELECT id FROM users WHERE role=?').get('owner').id;
- const time=Date.parse(handoff.lessonStartsAt);
  const link='https://example.test/client/commerce-fixture';
  let publications=0;
- const fulfillment={group:'chuẩn',actorId,send:reply,
+ const fulfillment={group:'chuẩn',actorId,send:reply,instructions:'Mở bài học tại {link}.',
   catalog:async()=>({tasks:[{day:1,nhom:'chuẩn',video_date:'2026-12-01'}]}),
-  publish:async profile=>{publications++;return {...profile,updated_at:handoff.lessonStartsAt,link};}
+  publish:async profile=>{publications++;return {...profile,updated_at:new Date().toISOString(),link};}
  };
- await fulfillPaidPlans({...fulfillment,time:time-1});
+ t.mock.timers.setTime(Date.parse(handoff.lessonStartsAt));
+ await fulfillPaidPlans(fulfillment);
  assert.equal(publications,0);
- await fulfillPaidPlans({...fulfillment,time});
- await fulfillPaidPlans({...fulfillment,time:time+15000});
+
+ consultationTick();
+ const review=get('consultation_reviews','consultation:'+reminder.id);
+ assert.equal(review?.status,'open');
+ const confirmed=await ok('POST','/api/chat/consultation-reviews/'+encodeURIComponent(review.id),{
+  version:review.version,answer:'CONSULTED'
+ });
+ const time=Date.parse(paidLessonStart(confirmed.answeredAt).at);
+ t.mock.timers.setTime(time-1);
+ await fulfillPaidPlans(fulfillment);
+ assert.equal(publications,0);
+ t.mock.timers.setTime(time);
+ await fulfillPaidPlans(fulfillment);
+ t.mock.timers.setTime(time+15000);
+ await fulfillPaidPlans(fulfillment);
  assert.equal(publications,1);
  const delivery=get('plan_handoffs',handoff.id);
+ assert.equal(delivery.consultationReminderId,reminder.id);
+ assert.equal(Date.parse(delivery.lessonStartsAt),time);
  assert.equal(delivery.deliveryStatus,'sent',delivery.fulfillmentIssue);
  assert.equal(get('messages',delivery.deliveryMessageId).conversationId,chat.id);
  assert.equal(all('messages').filter(row=>row.direction==='outgoing'&&row.text.includes(link)).length,1);
@@ -388,7 +411,8 @@ test('the order detail editor renders API-backed order and carrier totals consis
  assert.match(html,/data-editor-due>50\.000 ₫/);
  assert.match(html,/<td>30\.000 ₫<\/td>/);
  openCarrierOrder('mainflow-other');
- assert.match(html,/data-editor-total>15\.000 ₫/);
- assert.match(html,/data-editor-due>15\.000 ₫/);
+ assert.match(html,/Thu hộ theo hãng <strong data-editor-total>15\.000 ₫/);
+ assert.match(html,/<dt>COD<\/dt><dd>15\.000 ₫<\/dd>/);
+ assert.doesNotMatch(html,/data-editor-due/);
  assert.match(html,/Đơn giá khai báo/);
 });
