@@ -8,6 +8,7 @@ const {put}=await import('../server/store.mjs');
 const {addressCatalog,resolveOrderAddress,validateOrderAddress}=await import('../server/order-address.mjs');
 const {uniqueArea,locationFromSelection,streetFromAddress}=await import('../server/order-address-model.mjs');
 const {verifiedAddress}=await import('../server/order-address-proof.mjs');
+const {vtpRequest}=await import('../server/viettelpost.mjs');
 const {orderBody}=await import('../server/pancake-model.mjs');
 const {pancakeRequest}=await import('../server/pancake-api.mjs');
 const {createOrder}=await import('../server/domain.mjs');
@@ -58,6 +59,49 @@ test('carrier catalog preserves its own ID namespace and picks ward name, not pr
  const vtp=async(env,path)=>{assert.equal(env,'sandbox');return path.includes('Province')?[{PROVINCE_ID:1,PROVINCE_NAME:'Hà Nội'}]:[{PROVINCE_ID:1,WARDS_ID:9,WARDS_NAME:'Phường Kim Liên'}];};
  const r=await validateOrderAddress({target:'vtp:vtp-test',format:'new',street:'12 phố Huế',provinceId:'1',wardId:'9'},{vtp});assert.equal(r.location.wardName,'Phường Kim Liên');assert.equal(r.location.provider,'vtp');
  const out=orderBody({status:'draft',address:r.location.fullAddress,addressLocation:r.location}, {},[],{id:'vtp-test',shopId:1});assert.equal(out.shipping_address.province_id,undefined);
+});
+test('sandbox ward catalog falls back to the v2 hierarchy and validates the selected ward',async()=>{
+ const target='vtp:sandbox-v2-catalog';
+ put('shipping_accounts',{id:'sandbox-v2-catalog',active:true,status:'connected',environment:'sandbox'});
+ const calls=[];
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async url=>{
+  const {pathname,search,host}=new URL(url);
+  assert.equal(host,'partnerdev.viettelpost.vn');
+  calls.push(pathname+search);
+  if(path.endsWith('listProvinceNew'))return Response.json({data:[{PROVINCE_ID:901,WPROVINCE_NAME:'Hà Nội'}]});
+  if(path.endsWith('listWardsNew'))return new Response('No route', {status:404});
+  const rows=await carrierGeo(env,path);
+  if(path.endsWith('/listWards'))return Response.json({RESULT:rows.map(({WARDS_ID,...row})=>({...row,WARD_ID:WARDS_ID}))});
+  return Response.json(rows);
+ }});
+ assert.equal((await addressCatalog({target},{vtp}))[0].id,'901');
+ const fallback=await addressCatalog({target,level:'ward',provinceId:'901',allowLegacyFallback:true},{vtp});
+ assert.equal(fallback.format,'old');
+ assert.equal(fallback.rows[0].id,p.id);
+ const base={target,format:'old',provinceId:p.id,districtId:d.id,wardId:w.id,street:'12 phố Huế'};
+ assert.deepEqual((await addressCatalog({...base,level:'ward'},{vtp})).map(row=>row.id),[w.id]);
+ const checked=await validateOrderAddress(base,{vtp});
+ assert.equal(checked.location.fullAddress,'12 phố Huế, Phường Kim Liên, Quận Đống Đa, Hà Nội');
+ assert.equal(verifiedAddress({addressProof:checked.proof,requireAddressValidation:'true'},target,checked.location.fullAddress).wardId,w.id);
+ assert.equal((await resolveOrderAddress({target,format:'new',address:checked.location.fullAddress},{vtp})).location.format,'old');
+ assert.deepEqual(calls.slice(0,5),[
+  '/v3/categories/listProvinceNew','/v3/categories/listWardsNew?provinceId=901',
+  '/v2/categories/listProvince','/v2/categories/listWards?districtId='+d.id,'/v2/categories/listDistrict?provinceId='+p.id
+ ]);
+});
+test('sandbox can use v2 when v3 provinces are empty and preserves auth errors',async()=>{
+ put('shipping_accounts',{id:'sandbox-empty-catalog',active:true,status:'connected',environment:'sandbox'});
+ const target='vtp:sandbox-empty-catalog',calls=[];
+ let payload={status:200,data:[]};
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async()=>{
+  calls.push(path);
+  return Response.json(path.endsWith('New')?payload:await carrierGeo(env,path));
+ }});
+ assert.equal((await addressCatalog({target,allowLegacyFallback:true},{vtp})).format,'old');
+ payload={status:401,message:'Token invalid'};
+ await assert.rejects(addressCatalog({target,allowLegacyFallback:true},{vtp}),
+  error=>error.diagnostics.carrierStatus===401&&/Token invalid/.test(error.message));
+ assert.deepEqual(calls,['/v3/categories/listProvinceNew','/v2/categories/listProvince','/v3/categories/listProvinceNew']);
 });
 test('POS order payload sends selected administrative IDs and the street separately',()=>{
  const location=locationFromSelection({target:'pos:demo',format:'old',provinceId:p.id,districtId:d.id,wardId:w.id,street:'12 phố Huế'},[p],[d],[w]);

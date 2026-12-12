@@ -80,7 +80,48 @@ test('NLP price adapter accepts documented RESULT response while creation remain
  for(const value of [{SENDER_ADDRESS:{},RECEIVER_ADDRESS:{},RESULT:rows},{status:200,data:{RESULT:rows}},{status:200,data:rows}])assert.deepEqual(await vtpRequest('production','/v2/order/getPriceAllNlp',{fetcher:async()=>new Response(JSON.stringify(value))}),rows);
  await assert.rejects(vtpRequest('production','/v2/order/createOrderNlp',{fetcher:async()=>new Response(JSON.stringify({RESULT:rows}))}),e=>e.unknown===true);
  await assert.rejects(vtpRequest('production','/v2/order/getPriceAllNlp',{fetcher:async()=>new Response(JSON.stringify({status:400,error:true,message:'Rejected',RESULT:rows}))}),/Rejected/);
- await assert.rejects(vtpRequest('production','/v2/order/getPriceAllNlp',{fetcher:async()=>new Response(JSON.stringify({RESULT:[{MA_DV_CHINH:'SCN',GIA_CUOC:-1}]}))}),/thiếu trạng thái/);
+ await assert.rejects(vtpRequest('production','/v2/order/getPriceAllNlp',{fetcher:async()=>new Response(JSON.stringify({RESULT:[{MA_DV_CHINH:'SCN',GIA_CUOC:-1}]}))}),/thiếu dữ liệu hợp lệ/);
+});
+test('sandbox pricing reads service list and exact price responses with or without envelopes',async()=>{
+ const rows=[{MA_DV_CHINH:'VCN',GIA_CUOC:0},{MA_DV_CHINH:'STK',GIA_CUOC:'20000'}];
+ const send=(path,payload)=>vtpRequest('sandbox','/v2/order/'+path,{
+  fetcher:async url=>{assert.equal(new URL(url).host,'partnerdev.viettelpost.vn');return Response.json(payload);}
+ });
+ for(const path of ['getPriceAllNlp','getPriceAll']){
+  for(const payload of [rows,{RESULT:rows},{data:{RESULT:rows}},{status:'200',data:rows},{RESULT:[],data:{result:rows}}]){
+   assert.deepEqual(await send(path,payload),rows);
+  }
+  assert.deepEqual(await send(path,{RESULT:[],message:'OK'}),[]);
+  await assert.rejects(send(path,{RESULT:[{MA_DV_CHINH:'VCN',GIA_CUOC:null}]}),/thiếu dữ liệu hợp lệ/);
+ }
+ const price={MONEY_TOTAL:0};
+ for(const payload of [price,{RESULT:price},{data:price},{status:200,data:{result:price}}]){
+  assert.deepEqual(await send('getPrice',payload),price);
+ }
+ await assert.rejects(send('getPrice',{status:200,data:{MONEY_TOTAL:''}}),/thiếu dữ liệu hợp lệ/);
+});
+test('sandbox errors preserve endpoint and status while removing credentials',async()=>{
+ const path='/v2/order/getPriceAllNlp';
+ const token='qa+token',password='qa password';
+ const message=['Invalid address',`received ${token}, body ${password}, form qa%2Btoken and qa+password, URL qa%20password, password="echoed password", token=unknown-token, Bearer hidden-bearer, eyJfixture.value`];
+ await assert.rejects(vtpRequest('sandbox',path,{token,body:{PASSWORD:password},fetcher:async()=>Response.json({
+  status:200,data:{status:'422',RESULT:quoteFixture.RESULT,message}
+ })}),error=>{
+  assert.deepEqual({...error.diagnostics,at:null},{endpoint:path,environment:'sandbox',httpStatus:200,carrierStatus:422,at:null});
+  assert.match(error.message,/getPriceAllNlp \(HTTP 200, mã hãng 422\): Invalid address/);
+  return true;
+ });
+ await assert.rejects(vtpRequest('sandbox',path,{token,body:{PASSWORD:password},fetcher:async()=>Response.json({RESULT:[],message:[message[1]]},{status:403})}),error=>{
+  assert.match(error.message,/HTTP 403, mã hãng —/);
+  assert.doesNotMatch(error.message,/qa\+token|qa password|qa%2Btoken|qa\+password|qa%20password|echoed password|unknown-token|hidden-bearer|eyJfixture/);
+  return true;
+ });
+ await assert.rejects(vtpRequest('sandbox',path,{fetcher:async()=>Response.json({message:'Price does not apply to this itinerary!'})}),
+  error=>error.diagnostics.carrierStatus===null&&/Price does not apply/.test(error.message));
+ await assert.rejects(vtpRequest('sandbox',path,{fetcher:async()=>{throw new DOMException('raw upstream URL','TimeoutError');}}),
+  error=>error.timeout&&error.status===504&&error.diagnostics.httpStatus===null&&/getPriceAllNlp.*Hết thời gian/.test(error.message)&&!error.message.includes('raw upstream URL'));
+ await assert.rejects(vtpRequest('sandbox','/v2/order/createOrder',{fetcher:async()=>Response.json({data:{status:200,ORDER_NUMBER:'MOCK'}})}),
+  error=>error.unknown===true&&error.diagnostics.carrierStatus===null);
 });
 test('course-only quick order completion never dispatches to carrier even when account was previously selected',async()=>{
  const {completeOrderShipping}=await import('../public/shipping-ui.js');const o={id:'course-only-qa',requiresShipping:false,status:'draft'};
@@ -198,6 +239,37 @@ test('coded quotes use the carrier service list and calculate the selected servi
  };
  assert.deepEqual(await shippingRoute('/api/shipping/quote','POST',input,owner,mock),quoteFixture.RESULT);
  assert.deepEqual(await shippingRoute('/api/shipping/quote','POST',{...input,exact:true},owner,mock),{fee:30900});
+ assert.deepEqual(calls,[
+  '/v2/order/getPriceAllNlp','/v2/order/getPriceAll',
+  '/v2/order/getPriceAllNlp','/v2/order/getPriceAll','/v2/order/getPrice'
+ ]);
+});
+
+test('sandbox quote falls through an empty or omitted NLP list and prices the selected service',async()=>{
+ assert.equal(account.environment,'sandbox');
+ const input={accountId:account.id,receiverAddress:'12 Nguyễn Trãi, Phường Bến Thành, Quận 1, TP HCM',weight:300,length:10,width:10,height:10};
+ const calls=[];
+ const rows=[{MA_DV_CHINH:'VCN',GIA_CUOC:24000},{MA_DV_CHINH:'STK',GIA_CUOC:20000}];
+ const mock=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async(url,request)=>{
+  calls.push(new URL(url).pathname);
+  const body=JSON.parse(request.body);
+  assert.equal(body.PRODUCT_WEIGHT,300);
+  if(path.endsWith('/getPriceAllNlp')){
+   const data={SENDER_ADDRESS:quoteFixture.SENDER_ADDRESS,RECEIVER_ADDRESS:{PROVINCE_ID:'4',DISTRICT_ID:'5',WARDS_ID:'6'}};
+   return Response.json({data:calls.length===1?{...data,RESULT:[]}:data});
+  }
+  assert.equal(body.SENDER_WARD,3);
+  assert.equal(body.RECEIVER_WARD,6);
+  assert.equal(body.PRODUCT_LENGTH,10);
+  if(path.endsWith('/getPriceAll'))return Response.json({status:200,data:rows});
+  assert.equal(body.NATIONAL_TYPE,1);
+  assert.equal(body.ORDER_SERVICE,'STK');
+  assert.equal(body.ORDER_SERVICE_ADD,'GTT');
+  return Response.json({RESULT:{MONEY_TOTAL:'30900'}});
+ }});
+ const services=await shippingRoute('/api/shipping/quote','POST',input,owner,mock);
+ assert.deepEqual(services,rows);
+ assert.deepEqual(await shippingRoute('/api/shipping/quote','POST',{...input,exact:true,service:services[1].MA_DV_CHINH,additionalServices:'GTT'},owner,mock),{fee:30900});
  assert.deepEqual(calls,[
   '/v2/order/getPriceAllNlp','/v2/order/getPriceAll',
   '/v2/order/getPriceAllNlp','/v2/order/getPriceAll','/v2/order/getPrice'

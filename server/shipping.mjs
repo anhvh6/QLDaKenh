@@ -237,15 +237,18 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
   const result=await request(a.environment,'/v2/order/getPriceAllNlp',{token,fullResponse:true,body:{
    ...parcel,SENDER_ADDRESS:from.address,RECEIVER_ADDRESS:required(input.receiverAddress,'Địa chỉ đầy đủ người nhận',500),TYPE:1
   }});
-  const senderArea=result.SENDER_ADDRESS||result.data?.SENDER_ADDRESS;
-  const receiverArea=result.RECEIVER_ADDRESS||result.data?.RECEIVER_ADDRESS;
-  let services=result.RESULT||result.data?.RESULT||result;
+  const senderArea=result.SENDER_ADDRESS??result.data?.SENDER_ADDRESS;
+  const receiverArea=result.RECEIVER_ADDRESS??result.data?.RECEIVER_ADDRESS;
+  let services=result.RESULT??result.data?.RESULT??result;
+  if(!Array.isArray(services))fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
   const areas={};
   for(const [prefix,area] of [['SENDER',senderArea],['RECEIVER',receiverArea]]){
-   for(const level of ['PROVINCE','DISTRICT','WARD'])areas[prefix+'_'+level]=Number(area?.[level+'_ID']);
+   areas[prefix+'_PROVINCE']=Number(area?.PROVINCE_ID);
+   areas[prefix+'_DISTRICT']=Number(area?.DISTRICT_ID);
+   areas[prefix+'_WARD']=Number(area?.WARD_ID??area?.WARDS_ID);
   }
   const coded=Object.values(areas).every(n=>Number.isSafeInteger(n)&&n>0);
-  if(coded&&input.includeAddress!==true){
+  if(coded&&(input.includeAddress!==true||input.exact===true||!services.length)){
    services=await request(a.environment,'/v2/order/getPriceAll',{token,body:{...parcel,...areas,TYPE:1}});
   }
   if(!Array.isArray(services))fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
