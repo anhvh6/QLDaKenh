@@ -1,65 +1,25 @@
-import {all,audit,db,get,notification,now,put,transaction} from './store.mjs';
+import {all,db,notification,put} from './store.mjs';
 import {reply} from './domain.mjs';
-import {studyPlanStatus} from './plan-access.mjs';
-import {verifiedRecipient} from './plan-fulfillment.mjs';
-import {heldEndDate} from '../public/learner-progress.js';
-
-const dayMs = 86400000;
-const endOfPlan = date => Date.parse(date+'T23:59:59.999+07:00');
-
-function renewalContext(plan) {
- const h=get('plan_handoffs',plan.handoffId), order=get('orders',plan.lastOrderId);
- const customer=get('customers',plan.customerId);
- const conversation=h?.conversationId&&get('conversations',h.conversationId);
- if(!plan.publishedAt||!plan.customer?.end_date||plan.customer.end_date===heldEndDate||
-    !h||h.deliveryStatus!=='sent'||h.status!=='saved_local'||h.orderId!==order?.id||
-    !customer||customer.learnerHold||customer.learnerDeleted||order.deletedAt||
-    !['ACTIVE','1'].includes(String(studyPlanStatus(plan,order)).toUpperCase()))return null;
- const facts=get('learner_source_facts',customer.id);
- if(facts&&(facts.end_date===heldEndDate||
-   facts.end_date&&facts.end_date!==plan.customer.end_date||
-   ['DELETED','INACTIVE','REVOKED'].includes(String(facts.status||'').toUpperCase())))return null;
- return {order,customer,conversation};
-}
+import {deliverLearnerReminder,reminderCandidates,renewalWindow} from './learner-automation.mjs';
 
 let running=false;
 export async function planRenewalTick({
  time=Date.now(),actorId=process.env.PLAN_AUTOMATION_USER_ID,send=reply,
- expiring=process.env.PLAN_EXPIRING_TEXT,expired=process.env.PLAN_EXPIRED_TEXT,
- days=Number(get('settings','chat-names')?.expiringDays||5)
-}={}) {
- if(running)return;
+ expiring=process.env.PLAN_EXPIRING_TEXT,expired=process.env.PLAN_EXPIRED_TEXT,days=renewalWindow({fallback:5,max:30})
+}={}){
+ if(running||(!expiring&&!expired))return;
  const user=actorId&&db.prepare('SELECT id,role FROM users WHERE id=? AND active=1').get(actorId);
  if(!user||!['owner','manager'].includes(user.role)||!Number.isInteger(days)||days<1||days>30)return;
  running=true;
  try{
-  for(const plan of all('study_plans',{readonly:true})){
-   const endDate=plan.customer?.end_date,end=endOfPlan(endDate);
-   if(!Number.isFinite(end)||time<end-days*dayMs||time>end+dayMs)continue;
-   const context=renewalContext(plan);
-   if(!context)continue;
-   const phase=time>end?'expired':'expiring',text=String(phase==='expired'?expired||'':expiring||'').trim().replaceAll('{end_date}',endDate);
+  for(const row of reminderCandidates(user,{time,days})){
+   // Keep the worker's existing expiry cutoff. Manual review uses the full window.
+   const end=Date.parse(row.endDate+'T23:59:59.999+07:00');
+   if(!row.scheduled||!row.canSend||time<end-days*86400000||time>end+86400000)continue;
+   const text=String((row.type==='expired'?expired:expiring)||'').trim().replaceAll('{end_date}',row.endDate);
    if(!text||text.length>1800)continue;
-   const {order,customer,conversation}=context;
-   const id=JSON.stringify([plan.id,endDate,phase]);
-   if(get('plan_renewal_deliveries',id))continue;
-   const verified=verifiedRecipient(order,customer,conversation);
-   put('plan_renewal_deliveries',{id,planId:plan.id,phase,endDate,conversationId:conversation?.id,status:verified?'sending':'review'});
-   if(!verified){notification('Cần xác minh người nhận nhắc gia hạn',customer.name,'students');continue;}
-   try{
-    const message=await send(user,conversation.id,{text,version:conversation.version},{beforeSend(){
-     const current=get('study_plans',plan.id),live=current&&renewalContext(current);
-     if(current?.version!==plan.version||!live||!verifiedRecipient(live.order,live.customer,live.conversation))
-      throw Error('Phác đồ hoặc người nhận đã thay đổi.');
-    }});
-    transaction(()=>{
-     put('plan_renewal_deliveries',{...get('plan_renewal_deliveries',id),status:'sent',messageId:message.id,sentAt:now()});
-     audit('system','plan_renewal_sent',plan.id,{phase,messageId:message.id});
-    });
-   }catch(error){
-    put('plan_renewal_deliveries',{...get('plan_renewal_deliveries',id),status:error.unknown?'unknown':'failed',messageId:error.messageId});
-    notification('Cần kiểm tra tin nhắc gia hạn',customer.name,'students');
-   }
+   if(await deliverLearnerReminder(user,row,{send,time,days,text,scheduledOnly:true})==='review')
+    notification('Cần kiểm tra tin nhắc gia hạn',row.name,'students');
   }
  }finally{running=false;}
 }

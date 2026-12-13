@@ -52,15 +52,19 @@ export function initPlans(host){H=host;window.addEventListener('beforeunload',ev
   const view=++reminderView;
   H.modal('Duyệt nhắc gia hạn','<p role="status">Đang kiểm tra lời nhắc đủ điều kiện…</p>','',true);
   try{
-   const {rows,updatedAt,dailyRenewals,eligibility,eligibleCount,sourceWarning}=await readReminders();
+   const {rows,updatedAt,dailyRenewals,windowDays,eligibleCount,sourceWarning}=await readReminders();
    if(view!==reminderView||document.querySelector('#modal-title')?.textContent!=='Duyệt nhắc gia hạn')return;
    const daily=`<p>Gia hạn hôm nay · ${dailyRenewals.count} lượt · ${money(dailyRenewals.amount)} ghi nhận</p>`;
-   const criteria=`<p><strong>${eligibleCount??rows.length} lời nhắc đủ điều kiện.</strong> Cần phác đồ đang hoạt động, trong vòng 7 ngày trước hoặc sau hạn, số điện thoại duy nhất và đúng một hội thoại riêng đang kết nối.</p>`;
-   const reasonLabels={unlinked:'chưa liên kết hồ sơ',phone:'thiếu hoặc trùng số điện thoại',chat:'thiếu hoặc có nhiều hội thoại phù hợp',reviewed:'đã ghi nhận lượt nhắc'};
-   const exclusions=Object.entries(eligibility||{}).filter(([,count])=>count>0);
-   const reasons=exclusions.length?`<p>Bỏ qua ${exclusions.map(([key,count])=>count+' '+reasonLabels[key]).join(' · ')}.</p>`:'';
+   const criteria=`<p><strong>${eligibleCount} lời nhắc có thể gửi qua chat.</strong> Hiển thị phác đồ trong vòng ${esc(windowDays)} ngày trước hoặc sau hạn.</p>`;
    const sourceStatus=sourceWarning?`<p role="status">${esc(sourceWarning)}</p>`:'';
-   H.modal('Duyệt nhắc gia hạn',daily+criteria+sourceStatus+reasons+(rows.length?`<form id="plan-reminder-review"><p>Chọn tối đa 20 lời nhắc. Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p><div class="form-error" role="alert"></div>${rows.map(r=>`<label class="check-label"><input name="reminder" type="checkbox" value="${esc(r.id)}"><span><strong>${esc(r.name)} · ${esc(r.channel)}</strong><br>${esc(r.text)}</span></label>`).join('')}<button class="btn primary" type="submit">Duyệt và gửi</button></form>`:'<p>Chưa có lời nhắc đủ điều kiện gửi.</p>'),'',true);
+   const entries=rows.map(r=>{
+    const details=`<span><strong>${esc(r.name)}</strong> · ${esc(r.endDate.split('-').reverse().join('/'))}<br>${esc(r.channelName)}${r.channelName?' · ':''}${esc(r.reason)}${r.canSend?`<br>${esc(r.text)}`:''}</span>`;
+    return r.canSend?`<label class="check-label" data-reminder-row><input name="reminder" type="checkbox" value="${esc(r.id)}">${details}</label>`:`<div class="check-label" data-reminder-row>${details}</div>`;
+   }).join('');
+   const controls=eligibleCount?'<p>Chọn tối đa 20 lời nhắc.</p><div class="form-error" role="alert"></div>':'';
+   const send=eligibleCount?'<button class="btn primary" type="submit">Duyệt và gửi</button>':'';
+   H.modal('Duyệt nhắc gia hạn',daily+criteria+sourceStatus+`<p>Cập nhật lúc ${esc(new Date(updatedAt).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}))} (giờ VN).</p>`+
+    (entries?`<form id="plan-reminder-review">${controls}${entries}${send}</form>`:'<p>Chưa có học viên trong cửa sổ nhắc.</p>'),'',true);
   }catch(error){
    if(view===reminderView&&document.querySelector('#modal-title')?.textContent==='Duyệt nhắc gia hạn')H.modal('Duyệt nhắc gia hạn',`<p class="notice" role="alert">${esc(error.message||'Chưa tải được lời nhắc.')}</p><button class="btn" data-plan="review-reminders">Thử lại</button>`,'',true);
   }finally{el.disabled=false;}
@@ -82,17 +86,23 @@ export function initPlans(host){H=host;window.addEventListener('beforeunload',ev
  }
  if(action==='prepare'){fromChat=false;el.disabled=true;const h=await H.api('/plans/prepare',{method:'POST',body:{orderId:id}});selected=h.id;H.closeModal();await H.refresh(false);H.navigate('phacdo');return;}
  if(action==='open'){fromChat=false;selected=id;dirty=false;H.render();return;}
- if(action==='customer'){returnConversation=document.querySelector('#reply-form')?.dataset.id||null;el.disabled=true;const existing=H.state.plan_handoffs.find(h=>h.customerId===id&&h.status==='saved_local');if(existing){selected=existing.id;fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}const orders=H.state.orders.filter(o=>o.customerId===id&&o.total>0&&o.paid>=o.total&&o.status!=='cancelled').sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));if(orders.length){const h=await H.api('/plans/prepare',{method:'POST',body:{orderId:orders[0].id}});selected=h.id;await H.refresh(false);}else selected='draft:'+id;fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}
+ if(action==='customer'){returnConversation=document.querySelector('#reply-form')?.dataset.id||null;el.disabled=true;const existing=H.state.plan_handoffs.find(h=>h.customerId===id&&h.status==='saved_local');if(existing){selected=existing.id;fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}const orders=H.state.orders.filter(o=>o.customerId===id&&o.total>0&&o.paid>=o.total&&o.status!=='cancelled').sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));const chat=H.state.conversations.find(c=>c.id===returnConversation&&c.customerId===id&&c.kind!=='comment'&&Number(c.threadType)!==1);
+ if(orders.length){const h=await H.api('/plans/prepare',{method:'POST',body:{orderId:orders[0].id,conversationId:chat?.id}});selected=h.id;await H.refresh(false);}else{
+  if(chat){const h=await H.api('/plans/prepare',{method:'POST',body:{customerId:id,conversationId:chat.id}});selected=h.id;}
+  else selected='draft:'+id;
+ }fromChat=true;dirty=false;H.closeModal();H.navigate('phacdo');return;}
  if(action==='export'){const data=await H.api('/plans/'+id+'/export');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='phacdo-'+data.customer.customer_id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);H.toast('Đã xuất hồ sơ bàn giao; chưa đồng bộ production.');return;}
  }catch(e){el.disabled=false;H.toast(e.message,true);}},true);
  document.addEventListener('submit',async event=>{
   const form=event.target;
   if(form.id!=='plan-reminder-review')return;
   event.preventDefault();event.stopImmediatePropagation();
+  const button=form.querySelector('button[type=submit]');
+  if(!button||button.disabled)return;
   const ids=new FormData(form).getAll('reminder');
   const status=form.querySelector('.form-error');
   if(!ids.length||ids.length>20){status.textContent='Chọn từ 1 đến 20 lời nhắc.';return;}
-  const button=form.querySelector('button');button.disabled=true;
+  button.disabled=true;
   try{
    const result=await H.api('/care/learner-reminders',{method:'POST',body:{ids}});
    reminderRead=null;H.closeModal();H.toast(`Đã gửi ${result.sent} · Bỏ qua ${result.skipped} · Cần kiểm tra ${result.review}`,result.review>0);
