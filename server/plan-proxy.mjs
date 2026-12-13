@@ -38,7 +38,9 @@ export function planProxyRequest(url, method, input, headers) {
   const writable = policy.write || columns.filter(c => method === 'POST' || !['id','customer_id','created_at'].includes(c));
   const params = new URLSearchParams();
   for (const [name, value] of url.searchParams) {
-    if (params.has(name)) fail();
+    // PostgREST filters may repeat a column (e.g. pending_email=not.is.null
+    // plus pending_email=neq.); each repeat is validated below before append.
+    if (params.has(name) && !columns.includes(name)) fail();
     if (name === 'select') {
       const fields = value.replace(/\s/g, '').split(',');
       const legacyAttendance=table==='customers'&&!write?['raw_backup->video_open_dates','raw_backup->last_video_open_time']:[];
@@ -65,7 +67,7 @@ export function planProxyRequest(url, method, input, headers) {
     if (name === 'columns' && method === 'POST' && value.split(',').every(key => writable.includes(key.replace(/^"|"$/g, '')))) continue;
     if (!columns.includes(name) || !/^(?:eq\.|neq\.|is\.|not\.is\.)[\p{L}\d_.:@+ -]*$/u.test(value)) fail();
     if (write && (method === 'POST' || ![...policy.targets, ...(table === 'customers' ? ['updated_at'] : [])].includes(name) || !value.startsWith('eq.') || !identifier.test(value.slice(3)))) fail();
-    params.set(name, value);
+    params.append(name, value);
   }
 
   if (['PATCH','DELETE'].includes(method) && !policy.targets.some(key => params.has(key))) fail();
