@@ -199,6 +199,11 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
  const outerStatus=statusCode(result?.status),innerStatus=readOnly?statusCode(result?.data?.status):null;
  carrierStatus=outerStatus===null||outerStatus===200?innerStatus??outerStatus:outerStatus;
  let message=carrierMessage(result,token,body);
+ // UpdateOrder can report an already-cancelled order as a business error.
+ if(path==='/v2/order/UpdateOrder'&&method==='POST'&&Number(body?.TYPE)===4&&
+  response.status===200&&carrierStatus===203&&/^đơn hàng đã h(?:ủy|uỷ)[.!]?$/iu.test(message.normalize('NFC'))){
+  return fullResponse?result:result.data;
+ }
  const rejected=!response.ok||isError(result?.error)||(readOnly&&isError(result?.data?.error))||(carrierStatus!==null&&carrierStatus!==200);
  if(category)catalog=readCatalog(result,category);
  if(rejected){
@@ -235,4 +240,4 @@ export function codedQuoteAreas(sender,receiver){
  return Object.values(areas).every(n=>Number.isSafeInteger(n)&&n>0)?areas:null;
 }
 export function providerDate(value){if(typeof value!=='string')return null;if(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/.test(value)){const [d,m,y,h,mi,s]=value.match(/\d+/g);value=`${y}-${m}-${d}T${h}:${mi}:${s}+07:00`;}const ms=Date.parse(value);return Number.isFinite(ms)?new Date(ms).toISOString():null;}
-export function mappedStatus(code){code=Number(code);if([101,201].includes(code))return 'cancelled';if([100,102,103,104].includes(code))return 'pickup_pending';if([105,200,300,400,500,508,509,550].includes(code))return 'in_transit';if(code===501)return 'delivered';if([502,503,515].includes(code))return 'returning';if(code===504)return 'returned';if([505,506,507].includes(code))return 'delivery_failed';return null;}
+export function mappedStatus(code){code=Number(code);if([101,201,203].includes(code))return 'cancelled';if([100,102,103,104].includes(code))return 'pickup_pending';if([105,200,300,400,500,508,509,550].includes(code))return 'in_transit';if(code===501)return 'delivered';if([502,503,515].includes(code))return 'returning';if(code===504)return 'returned';if([505,506,507].includes(code))return 'delivery_failed';return null;}
