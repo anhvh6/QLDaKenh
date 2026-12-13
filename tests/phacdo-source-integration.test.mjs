@@ -138,7 +138,7 @@ test('Overview, Journey and operator share a complete snapshot, with retry and o
  assert.equal(all('learner_renewals').length,1);
  const contact=put('customers',{id:'fixture-chat-contact',name:second.customer_name,planCustomerId:second.customer_id,phone:'0900000001'});
  const channel=put('connections',{id:'fixture-chat-channel',name:'QA',provider:'zalo_personal',mode:'demo',status:'connected'});
- const chat=put('conversations',{id:'fixture-chat',customerId:contact.id,connectionId:channel.id,kind:'message',threadType:0,status:'open'});
+ const chat=put('conversations',{id:'fixture-chat',customerId:contact.id,connectionId:channel.id,kind:'message',threadType:0,status:'open',externalUserId:'fixture-user'});
  const reminders=await learnerAutomationRoute('/api/care/learner-reminders','GET',{},owner);
  assert.equal(reminders.dailyRenewals.count,1);
  assert.deepEqual(reminders.rows.map(row=>[row.conversationId,row.endDate]),[[chat.id,nextWeek]]);

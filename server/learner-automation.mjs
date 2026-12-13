@@ -3,7 +3,7 @@ import {learnerDayKey} from '../public/learner-cycle-model.js';
 import {defaultNameSettings} from '../public/chat-names.js';
 import {all,audit,get,now,put,transaction} from './store.mjs';
 import {fail,permission,reply} from './domain.mjs';
-import {assertChannel,assertCustomer} from './taophacdo.mjs';
+import {assertChannel,assertCustomer,normalizePhone} from './taophacdo.mjs';
 import {calendarDayKey} from '../public/calendar-model.js';
 import {studyPlanStatus} from './plan-access.mjs';
 import {cachedDirectoryLearners,directoryCanonicalLinks,directoryLearnerSource} from './learner-directory-source.mjs';
@@ -20,11 +20,16 @@ export function renewalWindow({fallback=defaultNameSettings.expiringDays,max=90}
 const receiptId=(id,endDate,type,channel)=>JSON.stringify([id,endDate,type,channel]);
 const statusLabels={sent:'Đã gửi',sending:'Đang gửi',unknown:'Chưa rõ kết quả gửi · cần đối soát',failed:'Gửi thất bại · cần kiểm tra',review:'Cần kiểm tra lần gửi trước'};
 
-export function reminderCandidates(user,{time=Date.now(),claimedId=null,days=renewalWindow()}={}){
+export function reminderCandidates(user,{time=Date.now(),claimedId=null,days=renewalWindow(),eligibility=null}={}){
  permission(user,'customers');
  permission(user,'inbox');
  const today=calendarDayKey(new Date(time).toISOString());
  const index=learnerContactIndex(),customers=[...index.customers.values()];
+ const phones=new Map();
+ for(const customer of customers){
+  const phone=normalizePhone(customer.phone);
+  if(phone)phones.set(phone,(phones.get(phone)||0)+1);
+ }
  const planRows=all('study_plans',{readonly:true});
  const plans=new Map(planRows.map(row=>[row.customerId,row]));
  const facts=new Map(all('learner_source_facts',{readonly:true}).map(row=>[row.id,row]));
@@ -32,6 +37,10 @@ export function reminderCandidates(user,{time=Date.now(),claimedId=null,days=ren
  const sourceRows=source?.rows||[];
  const remoteById=new Map(sourceRows.map(row=>[String(row.customer_id),row]));
  const canonicalLinks=directoryCanonicalLinks(customers,planRows,new Set(remoteById.keys()));
+ if(eligibility)eligibility.unlinked=sourceRows.filter(row=>!canonicalLinks.has(String(row.customer_id))&&
+  active(row.status)&&!deletedLearner(row)&&(row.video_date||row.is_customized)&&
+  Number.isInteger((Date.parse(learnerDayKey(row.end_date))-Date.parse(today))/dayMs)&&
+  Math.abs((Date.parse(learnerDayKey(row.end_date))-Date.parse(today))/dayMs)<=days).length;
  const receipts=all('plan_renewal_deliveries',{readonly:true});
  const deliveryById=new Map(receipts.map(row=>[row.id,row]));
  const oldReview=new Map();
@@ -77,8 +86,10 @@ export function reminderCandidates(user,{time=Date.now(),claimedId=null,days=ren
     if(!visibleChat)reason='Bạn chưa có quyền gửi qua hội thoại đã liên kết';
     else {
      channelName='Chat · '+(index.channels.get(chat.connectionId)?.name||'Hội thoại riêng');
+     const phone=normalizePhone(link.target?.phone);
      if(verifiedRecipient(order,link.target,chat)||
-       verifiedRecipient(null,link.target,chat,{explicit:link.explicit||link.fromChat,name})){
+       verifiedRecipient(null,link.target,chat,{explicit:link.explicit||link.fromChat,name,
+        singleChat:true,uniquePhone:!!phone&&phones.get(phone)===1})){
       canSend=true;reason='Sẵn sàng duyệt gửi';
      }else reason='Chưa xác minh được người nhận chat';
     }
@@ -93,6 +104,11 @@ export function reminderCandidates(user,{time=Date.now(),claimedId=null,days=ren
   if(receipt?.status&&key!==claimedId){
    canSend=false;
    if(channel==='chat')reason=statusLabels[receipt.status]||'Đã ghi nhận lượt nhắc';
+  }
+  if(eligibility){
+   if(receipt?.status&&key!==claimedId)eligibility.reviewed++;
+   else if(channel==='none'||reason==='Có nhiều hội thoại riêng · cần xác minh')eligibility.chat++;
+   else if(reason==='Chưa xác minh được người nhận chat')eligibility.phone++;
   }
   const reviewId='renewal:'+createHash('sha256').update(JSON.stringify([
    key,visibleChat?.id,visibleChat?.connectionId,visibleChat?.externalUserId
@@ -140,8 +156,9 @@ export async function learnerAutomationRoute(path,method,input,user){
   const today=calendarDayKey(now());
   const renewed=all('learner_renewals',{readonly:true}).filter(row=>calendarDayKey(row.createdAt)===today);
   const dailyRenewals={count:renewed.length,amount:renewed.reduce((sum,row)=>sum+(Number(row.amount)||0),0)};
-  const windowDays=renewalWindow(),rows=reminderCandidates(user,{days:windowDays});
-  return {rows,windowDays,eligibleCount:rows.filter(row=>row.canSend).length,sourceWarning:source.error||'',updatedAt:now(),dailyRenewals};
+  const windowDays=renewalWindow(),eligibility={unlinked:0,phone:0,chat:0,reviewed:0};
+  const rows=reminderCandidates(user,{days:windowDays,eligibility});
+  return {rows,windowDays,eligibleCount:rows.filter(row=>row.canSend).length,eligibility,sourceWarning:source.error||'',updatedAt:now(),dailyRenewals};
  }
  if(method!=='POST')return undefined;
  if(!Array.isArray(input.ids)||!input.ids.length||input.ids.length>20||input.ids.some(id=>typeof id!=='string'))fail('Chọn từ 1 đến 20 lời nhắc.');
