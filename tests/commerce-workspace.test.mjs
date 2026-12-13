@@ -305,7 +305,7 @@ test('plan catalog is served by its collection endpoint and reminder eligibility
  put('learner_source_facts',{id:'mainflow-expiring',status:'ACTIVE',hasEffectivePlan:true,end_date});
  const missing=await ok('GET','/api/care/learner-reminders');
  assert.ok(missing.eligibility.chat>=1);
- put('conversations',{id:'mainflow-renewal-chat',customerId:'mainflow-expiring',connectionId:'mainflow-social',kind:'message'});
+ put('conversations',{id:'mainflow-renewal-chat',customerId:'mainflow-expiring',connectionId:'mainflow-social',kind:'message',externalUserId:'mainflow-user'});
  const ready=await ok('GET','/api/care/learner-reminders');
  assert.equal(ready.eligibility.chat,missing.eligibility.chat-1);
  assert.equal(ready.eligibleCount,missing.eligibleCount+1);

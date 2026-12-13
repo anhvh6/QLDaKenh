@@ -27,7 +27,10 @@ export function checkPlanRecipient(order, customer, conversation, identities, cu
   if(renewalLink.explicit)return true;
   const learnerName=String(renewalLink.name||'').trim().normalize('NFC').toLocaleLowerCase('vi');
   const nick=String(conversation.title||customer.name||'').trim().normalize('NFC').toLocaleLowerCase('vi');
-  return !!learnerName&&learnerName===nick&&matched.length===1;
+  if(learnerName&&learnerName===nick&&matched.length===1)return true;
+  // Implicit link: the learner has exactly one private chat and a phone
+  // number no other active customer shares (the pre-existing safety gate).
+  return renewalLink.singleChat===true&&renewalLink.uniquePhone===true&&matched.length<=1;
  }
  const phone = planIdentity(customer.phone), orderPhone = planIdentity(order?.phone);
  if (phone && orderPhone && phone !== orderPhone) return false;
