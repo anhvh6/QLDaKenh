@@ -83,7 +83,8 @@ test('QL Phác đồ shares the paginated snapshot across tabs, writes and stale
   assert.equal(upstreamCalls.length,n);
   const reminders=await get('/api/care/learner-reminders');
   assert.equal(reminders.eligibleCount,0);
-  assert.equal(reminders.eligibility.unlinked,2);
+  assert.equal(reminders.rows.length,2);
+  assert.ok(reminders.rows.every(row=>!row.canSend&&row.reason==='Không có đoạn chat — không gửi nhắc'));
  });
 
  await t.test('serves the current page while one expired snapshot refreshes in the background',async()=>{

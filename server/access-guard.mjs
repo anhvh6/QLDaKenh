@@ -30,6 +30,7 @@ export function guardAccessRequest(user,path,method,url,input={}){
   if(!hasAccess(user,'plan.view_plan')&&!hasAccess(user,'plan.save_template'))deny();
   return;
  }
+ if(/^\/api\/plans\/learners\/[^/]+\/contact-link$/.test(path))return;
  if(path==='/api/plans/learners'&&method==='GET'){
   require('menu.phacdo');require('plan.view_students');return;
  }

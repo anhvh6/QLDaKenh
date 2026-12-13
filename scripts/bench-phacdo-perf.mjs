@@ -11,10 +11,12 @@ const catalogPath='/api/plans/catalog';
 const overviewPath='/api/overview/learners?scope=management';
 const day=(time,offset)=>new Date(time+offset*86400000).toISOString().slice(0,10);
 
-export async function createPhacdoFixture(root=process.cwd(),delay=0){
+export async function createPhacdoFixture(root=process.cwd(),delay=0,{
+ setup={name:'Fixture',email:'owner@example.test',password:'PhacdoFixture2026!'},remote=true
+}={}){
  const dataDir=mkdtempSync(join(tmpdir(),'qld-phacdo-fixture-'));
  const upstream='https://phacdo-fixture.example.test';
- const config={DATA_DIR:dataDir,PLAN_REMOTE_CATALOG:'1',SUPABASE_URL:upstream,
+ const config={DATA_DIR:dataDir,PLAN_REMOTE_CATALOG:remote?'1':'0',SUPABASE_URL:upstream,
   SUPABASE_SERVICE_ROLE_KEY:'fixture',SUPABASE_ANON_KEY:'fixture',
   SUPABASE_SYSTEM_EMAIL:'fixture@example.test',SUPABASE_SYSTEM_PASSWORD:'fixture-only'};
  const environment=Object.fromEntries(Object.keys(config).map(key=>[key,process.env[key]]));
@@ -109,13 +111,15 @@ export async function createPhacdoFixture(root=process.cwd(),delay=0){
   await request(req,res);
   await finished;
   const raw=Buffer.concat(chunks);
+  if(responseHeaders['set-cookie']&&responseHeaders['content-type']?.includes('application/json')){
+   cookie=responseHeaders['set-cookie'].split(';')[0];
+   csrf=JSON.parse(raw).csrf;
+  }
   return {status:res.statusCode,headers:responseHeaders,raw,json:()=>JSON.parse(raw)};
  }
- const auth=await call('/api/setup',{method:'POST',body:{name:'Fixture',email:'owner@example.test',password:'PhacdoFixture2026!'}});
+ const auth=await call('/api/setup',{method:'POST',body:setup});
  assert.equal(auth.status,200,auth.raw.toString());
- cookie=auth.headers['set-cookie'].split(';')[0];
- csrf=auth.json().csrf;
- return {call,upstreamCalls,rows,tasks,load,setOffline:value=>{offline=value;},close(){
+ return {call,dataDir,upstreamCalls,rows,tasks,load,setOffline:value=>{offline=value;},close(){
   db.close();
   globalThis.fetch=originalFetch;
   for(const [key,value] of Object.entries(environment)){

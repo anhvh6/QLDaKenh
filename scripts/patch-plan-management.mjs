@@ -285,6 +285,16 @@ import {readPlanCatalogGroups,readPlanAccess,readPlanToolLearners,invalidatePlan
  return code;
 }
 
+function placeLearnerScrollEffect(code){
+ // The roster integration replaces the loading prop with a local binding.
+ // React reads dependency arrays during render, so declare loading first.
+ const early=/,((?:A\.useEffect\(\(\)=>\{if\(!P&&O&&!i\)).*?\},\[P,O,i\]\);)const requestDetail/;
+ const match=code.match(early);
+ if(!match)return code;
+ const detail='const zn=()=>{if(!P)return null;const se=P==="NEW",Oe=j;';
+ return replaceOnce(replaceOnce(code,match[0],';const requestDetail'),detail,match[1]+'\n '+detail);
+}
+
 export function patchPlanBundle(directory){
  const htmlFile=`public/${directory}/index.html`,html=readFileSync(htmlFile,'utf8');
  const match=html.match(/src="(\/[^"]+\/assets\/index-[\w-]+\.js)(?:\?v=[\w-]+)?"/);
@@ -301,6 +311,7 @@ export function patchPlanBundle(directory){
  }
  if(directory==='plan-ui'&&!code.includes('learnerDayKey,learnerOverviewStatus'))code=patchPlanMainFlow(code);
  if(directory==='plan-ui'&&!code.includes('/plan-ui/roster-entry.js'))code=patchPlanRoster(code);
+ if(directory==='plan-ui')code=placeLearnerScrollEffect(code);
  // Repair bundles patched by the earlier roster script: the dashboard spinner
  // still referenced the removed `s` flag and crashed the whole frame.
  if(directory==='plan-ui'&&code.includes('s?g.jsx("div",{className:"flex justify-center py-24"'))code=replaceSection(code,'s?g.jsx("div",{className:"flex justify-center py-24"','g.jsxs("div",{className:"flex flex-col gap-6 px-1",children:[Se.newToday','(!overview.data?planRosterStatus(g,overview):null)||');

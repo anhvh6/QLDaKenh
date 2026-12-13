@@ -1,3 +1,4 @@
+import {learnerContactLinkRoute} from './learner-contact-links.mjs';
 import {planRenewalTick,recoverPlanRenewals} from './plan-renewal.mjs';
 import {prepareTikTokReview} from './tiktok-review.mjs';
 import {unreadNavigation,unreadRevision} from './unread-navigation.mjs';
@@ -174,6 +175,8 @@ async function dispatch(req, res, url, user, input) {
     res.setHeader('Cache-Control','no-store');
     return readPlanRoster(overviewAggregates,url.searchParams,hasAccess(user,'plan.view_financials'));
   }
+  const contactLink = await learnerContactLinkRoute(path,method,input,user,url);
+  if(contactLink!==undefined){res.setHeader('Cache-Control','no-store');return contactLink;}
   const planResult = await planRoute(path, method, input, user, url); if (planResult !== undefined) return planResult;
   const integrated = await supabaseRoute(path, method, input, user); if (integrated !== undefined) return integrated;
   const chatResult = await chatRoute(path, method, input, user, url); if (chatResult !== undefined) return chatResult;

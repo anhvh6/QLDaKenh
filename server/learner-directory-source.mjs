@@ -7,7 +7,7 @@ const aggregates=createAggregateStore(db),key='customer-directory:learners:v2',p
 export const learnerDirectoryTtl=30000;
 let attemptedAt=0,lastError='',pending=null;
 let journeyCache;
-export const learnerDirectoryColumns='id,customer_id,customer_name,sdt,email,dia_chi,status,is_deposit,deposit_amount,is_consultation,start_date,end_date,duration_days,video_date,is_customized,gia_tien,san_pham,created_at,updated_at,ma_vd,trang_thai,trang_thai_gan';
+export const learnerDirectoryColumns='id,customer_id,customer_name,sdt,email,pending_email,dia_chi,status,is_deposit,deposit_amount,is_consultation,start_date,end_date,duration_days,video_date,is_customized,gia_tien,san_pham,created_at,updated_at,ma_vd,trang_thai,trang_thai_gan';
 const backupFields=['video_open_dates','last_video_open_time','creator_email'];
 const storedColumns=[...learnerDirectoryColumns.split(','),...backupFields];
 export const learnerDirectoryId=id=>'learner_'+createHash('sha256').update(String(id)).digest('hex').slice(0,32);

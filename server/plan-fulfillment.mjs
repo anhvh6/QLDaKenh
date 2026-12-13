@@ -17,10 +17,10 @@ function exception(handoff, reason) {
  });
 }
 
-function verifiedRecipient(order, customer, conversation) {
+function verifiedRecipient(order, customer, conversation, renewalLink) {
  const channel=conversation&&get('connections',conversation.connectionId);
  return channel?.status==='connected'&&checkPlanRecipient(order,customer,conversation,
-  all('identities',{readonly:true}),all('customers',{readonly:true}),channel.provider);
+  all('identities',{readonly:true}),all('customers',{readonly:true}),channel.provider,renewalLink);
 }
 
 export {verifiedRecipient};
