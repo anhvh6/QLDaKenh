@@ -123,6 +123,7 @@ export function all(kind,{readonly=false}={}) {
 }
 
 export function get(kind, id) {
+  if (id == null) return null;
   const row = statement('SELECT data, version FROM records WHERE kind=? AND id=?').get(kind, id);
   if (!row) return null;
   return {...JSON.parse(row.data), version: row.version, id};

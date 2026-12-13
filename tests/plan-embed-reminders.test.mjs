@@ -200,5 +200,11 @@ test('Embedded learners and chat-only renewal review use the application routes'
   assert.equal(rowAfterDelete.reason,noChat);
   assert.equal(rowAfterDelete.canSend,false);
   assert.equal(rowAfterDelete.conversationId,undefined);
+
+  // Production plans may lack lastOrderId/handoffId; building candidates must not throw.
+  assert.equal(get('orders',undefined),null);
+  const bare=put('customers',{id:'bare-contact',name:'Bare Plan',planCustomerId:'bare-plan'});
+  put('study_plans',{id:'bare-plan',customerId:bare.id,customer:{...rows[0],customer_id:'bare-plan',customer_name:'Bare Plan'},publishedAt:'2026-11-18'});
+  assert.ok(Array.isArray((await req(reminderPath)).rows));
  });
 });
