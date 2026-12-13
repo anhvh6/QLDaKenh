@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync} from 'node:fs';import {resolve,join} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 mkdirSync('test-data',{recursive:true});process.env.DATA_DIR=mkdtempSync(join(resolve('test-data'),'comments-perf-'));process.env.PLAN_REMOTE_CATALOG='0';
 const {put,get,db,saveSecret}=await import('../server/store.mjs');
 const {commentsSnapshot}=await import('../server/comments-snapshot.mjs');
@@ -33,9 +34,9 @@ test('persisted context returns immediately and coalesces slow background refres
 test('read acknowledgement uses latest record without stale version or lost concurrent fields',async()=>{
  put('conversations',{...get('conversations','ca'),lastMessage:'Arrived during selection',tags:['Keep']});const c=await chatRoute('/api/chat/conversations/ca/read','POST',{},owner);assert.equal(c.unread,false);assert.equal(c.lastMessage,'Arrived during selection');assert.deepEqual(c.tags,['Keep']);const again=await chatRoute('/api/chat/conversations/ca/read','POST',{},owner);assert.equal(again.version,c.version);await assert.rejects(chatRoute('/api/chat/conversations/cb/read','POST',{},staff),/phân công/);
 });
-test('startup repairs the old external-index collision and preserves the separate chat index',()=>{
+test('startup repairs the old external-index collision and preserves the separate chat index',async()=>{
  db.exec("DROP INDEX idx_messages_external;CREATE INDEX idx_messages_external ON records(json_extract(data,'$.conversationId'),json_extract(data,'$.externalId')) WHERE kind='messages'");
- execFileSync(process.execPath,['--input-type=module','-e',"await import('./server/store.mjs')"],{env:process.env,stdio:'pipe'});
+ await promisify(execFile)(process.execPath,['--input-type=module','-e',"await import('./server/store.mjs')"],{env:process.env});
  assert.ok(!db.prepare("SELECT sql FROM sqlite_master WHERE name='idx_messages_external'").get().sql.includes('conversationId'));
  assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE name='idx_messages_conversation_external'").get());
 });

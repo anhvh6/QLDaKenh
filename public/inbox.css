@@ -1544,7 +1544,8 @@ body:has(.inbox-page #reply-form) .care-update-pill {
 .chat-list-title time {
     font-size: 10px;
     color: var(--muted);
-    flex: none;
+    flex: 0 0 auto;
+    min-width: max-content;
     white-space: nowrap
 }
 
@@ -1617,6 +1618,7 @@ body:has(.inbox-page #reply-form) .care-update-pill {
 
 .chat-list-compact .unread-dot {
     position: absolute;
+    top: auto;
     right: 10px;
     bottom: 10px;
     width: 6px;

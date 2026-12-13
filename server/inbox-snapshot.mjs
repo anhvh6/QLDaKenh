@@ -17,13 +17,13 @@ export {inboxKinds} from './inbox-kinds.mjs';
 export const inboxRevision=()=>kindsRevision(inboxKinds);
 // Avoid hydrating publishing history, shipping/POS integrations and every message
 // just to paint a conversation list. Existing permission/care scoping is retained.
-export function inboxSnapshot(user,{revision,providers,users,conversationId}={}){
+export function inboxSnapshot(user,{revision,providers,users,conversationId,listBase=false}={}){
  const state={user,providers,snapshotRevision:revision,snapshotView:'inbox',inboxCompact:true,contentFeatures:{snapshot:true,thumbnails:true}};
  for(const key of [...kinds,...extraKinds,'staffHandoffs','chatMentions','chatbotRuns','chatbotConversations','aiConnections','chatbots','chatbotRoutes','mediaCategories','mediaFavorites','copyPlanCalendar','copyPlanSummaries','savedPlanSummaries','chatPlanSummaries'])state[key]=[];
  const excluded=new Set(['settings','learner_source_facts','study_plans','chatbot_jobs','chatbot_runs','chatbots','chatbot_routes','ai_connections','staff_handoffs','assets','templates','quick_reply_topics','media_categories']);
  for(const key of inboxKinds)if(!excluded.has(key))state[key]=all(key,{readonly:key==='conversations'||key==='notifications'||key==='tags'});
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));state.customers=state.customers.map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
- filterDeletedChats(state);filterDisconnectedChats(state);state.conversations=commentPresentation(state.conversations);
+ filterDeletedChats(state);filterDisconnectedChats(state);if(!listBase)state.conversations=commentPresentation(state.conversations);
  // Bot eligibility still reads its definitions; empty presentation arrays must
  // not masquerade as cached database rows in botState's request-local cache.
  delete state.chatbots;
@@ -38,9 +38,11 @@ export function inboxSnapshot(user,{revision,providers,users,conversationId}={})
  state.orderWorkspace=orderWorkspaceState(user);state.orderRouting=orderRoutingState();state.integrations={};
  if(user.role!=='owner')state.connections=state.connections.map(({accountId,apiVersion,...c})=>c);
  const scoped=scopeCareChats(scopeState(state,user),user,{includeExceptions:false,compactFeed:true});
- const visible=[...scoped.conversations].filter(c=>c.kind!=='comment'&&!c.careHidden),requested=conversationId&&visible.find(c=>c.id===conversationId);
- const first=requested||visible.sort((a,b)=>String(b.lastAt||b.updatedAt).localeCompare(String(a.lastAt||a.updatedAt)))[0];
- if(first){scoped.initialChatWindow={conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])};}
+ if(!listBase){
+  const visible=scoped.conversations.filter(c=>c.kind!=='comment'&&!c.careHidden),requested=conversationId&&visible.find(c=>c.id===conversationId);
+  const first=requested||visible.sort((a,b)=>String(b.lastAt||b.updatedAt).localeCompare(String(a.lastAt||a.updatedAt)))[0];
+  if(first)scoped.initialChatWindow={conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])};
+ }
  // Post previews, comment previews and per-comment care/bot rows are only rendered on the comments page, which loads its own
  // snapshot. Chat keeps the comment rows (kind, unread, connection) for badges and routing; on real data ~1100 of 1750 rows were comments.
  const commentIds=new Set(scoped.conversations.filter(c=>c.kind==='comment').map(c=>c.id));

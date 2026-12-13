@@ -4655,6 +4655,23 @@ details .field {
     overflow: hidden;
     padding: 0
 }
+.list-avatar {
+    position: relative;
+}
+.list-avatar-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+}
+.list-avatar-image.is-loaded {
+    opacity: 1;
+}
+:is(.conversation-list,.comment-post-list)[aria-busy=true] > :is(.conversation-item,.comment-person-card) {
+    opacity: .72;
+}
 
 .comment-author-avatar img {
     width: 100%;

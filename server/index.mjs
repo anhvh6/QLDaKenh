@@ -23,6 +23,7 @@ import {storedMediaUsage} from './media-usage-store.mjs';
 import {commentsSnapshot,commentsRevision} from './comments-snapshot.mjs';
 import {draftPublicComment} from './comment-suggestion.mjs';
 import {inboxSnapshot,inboxRevision} from './inbox-snapshot.mjs';
+import {conversationPage} from './conversation-page.mjs';
 import {contentSnapshot} from './content-snapshot.mjs';
 import {mediaThumbnail} from './media-thumbnail.mjs';
 import {dashboardSnapshot} from './dashboard-snapshot.mjs';
@@ -185,6 +186,30 @@ async function dispatch(req, res, url, user, input) {
     const allowedPages=care.permittedChannels(user),scopeRevision=createHash('sha256').update(JSON.stringify([user.id,user.role,allowedPages?[...allowedPages].sort():null,kindsRevision(['settings','team_members','channel_teams','notification_reads'])])).digest('hex');
     const notificationConversation=snapshotView==='inbox'&&/^[^/?#]{1,300}$/.test(url.searchParams.get('conversation')||'')?url.searchParams.get('conversation'):'';
     const revision = createHash('sha256').update(scopeRevision+':'+unreadRevision()+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
+    const listMode=url.searchParams.get('list');
+    if ((['inbox','comments'].includes(snapshotView)&&listMode==='1')||(snapshotView==='inbox'&&listMode==='directory')){
+      const params=new URLSearchParams(url.searchParams);params.delete('since');params.delete('message');
+      const pageRevision=createHash('sha256').update(revision+':'+params).digest('hex');
+      if(snapshotView==='comments'&&url.searchParams.get('since')===pageRevision)return {unchanged:true,snapshotRevision:pageRevision};
+      const baseKey=user.id+':'+user.role+':'+snapshotView+':list-base';
+      let base=stateCache.get(baseKey,revision);
+      if(!base){
+        const snapshot=snapshotView==='comments'?commentsSnapshot(user,{revision,providers,users}):inboxSnapshot(user,{revision,providers,users,listBase:true});
+        base=stateCache.set(baseKey,revision,scopeAccessState(snapshot,user));
+      }
+      if(params.get('list')==='directory'){
+        const conversations=base.conversations.filter(row=>row.kind!=='comment');
+        const customers=new Set(conversations.map(row=>row.customerId));
+        return {conversations,customers:base.customers.filter(row=>customers.has(row.id)).map(({id,name,phone,sdt,email,avatar,zaloAvatar})=>({id,name,phone,sdt,email,avatar,zaloAvatar}))};
+      }
+      // Scheduled reminders can cross their due time without a database write.
+      const time=Date.now();
+      const snapshotRevision=snapshotView==='inbox'&&base.chat_reminders?.length
+        ?createHash('sha256').update(pageRevision+':'+JSON.stringify(base.chat_reminders.filter(row=>row.status==='pending'&&Date.parse(row.dueAt)>time).map(row=>row.id))).digest('hex')
+        :pageRevision;
+      if(url.searchParams.get('since')===snapshotRevision)return {unchanged:true,snapshotRevision};
+      return {...conversationPage(base,params),user,scopeRevision,snapshotRevision,unreadNavigation:unreadNavigation(user,scopeRevision)};
+    }
     if (url.searchParams.get('since') === revision) return { unchanged: true, snapshotRevision: revision };
     const cached = stateCache.get(cacheKey, revision); if (cached) return { ...cached, user,scopeRevision };
     const remember=state=>stateCache.set(cacheKey,revision,{...scopeAccessState(state,user),scopeRevision,unreadNavigation:unreadNavigation(user,scopeRevision)});

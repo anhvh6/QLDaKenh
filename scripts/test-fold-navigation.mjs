@@ -1,40 +1,99 @@
 import {createRequire} from 'node:module';
-import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {Readable,Writable} from 'node:stream';
+import {tmpdir} from 'node:os';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_PATH || 'C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
 const output=process.env.FOLD_TEST_OUTPUT||resolve('test-results/fold-navigation');
-mkdirSync('test-data',{recursive:true});mkdirSync(output,{recursive:true});
-const dir=mkdtempSync(join(resolve('test-data'),'fold-')),port=process.env.FOLD_TEST_PORT||'4481',base='http://127.0.0.1:'+port;
-const server=spawn(process.execPath,['server/index.mjs'],{env:{...process.env,HOST:'127.0.0.1',PORT:port,DATA_DIR:dir,PLAN_REMOTE_CATALOG:'0'},stdio:'pipe',windowsHide:true});let browser,serverError='';server.stderr.on('data',chunk=>{serverError+=chunk;});
+mkdirSync(output,{recursive:true});
+const dir=mkdtempSync(join(tmpdir(),'fold-navigation-')),base='http://localhost:4481';
+process.env.DATA_DIR=dir;
+process.env.PLAN_REMOTE_CATALOG='0';
+delete process.env.SUPABASE_URL;
+const {db,put}=await import('../server/store.mjs');
+const {server}=await import('../server/index.mjs');
+const {migrateLocal}=await import('../server/taophacdo.mjs');
+const serve=server.listeners('request')[0];
+globalThis.fetch=async()=>{throw Error('External HTTP is disabled in the Fold fixture.');};
+let browser;
+
+async function fixtureRequest(url,{method='GET',headers={},body}={}){
+ const req=Readable.from(body?[Buffer.from(body)]:[]);
+ Object.assign(req,{url,method,headers,socket:{remoteAddress:'fixture'}});
+ const chunks=[],responseHeaders={};
+ const res=new Writable({write(chunk,encoding,done){chunks.push(chunk);done();}});
+ Object.assign(res,{
+  req,statusCode:200,
+  setHeader(name,value){responseHeaders[name.toLowerCase()]=String(value);},
+  getHeader(name){return responseHeaders[name.toLowerCase()];},
+  writeHead(status,values={}){this.statusCode=status;for(const [name,value] of Object.entries(values))this.setHeader(name,value);}
+ });
+ const done=new Promise((resolve,reject)=>res.once('finish',resolve).once('error',reject));
+ await serve(req,res);
+ await done;
+ return {status:res.statusCode,headers:responseHeaders,body:Buffer.concat(chunks)};
+}
+async function interceptFixture(context){
+ await context.route('**/*',async route=>{
+  const request=route.request(),url=new URL(request.url());
+  if(url.origin!==base)return route.abort();
+  // SSE is exercised by the direct integration test, which can keep the response open.
+  if(url.pathname==='/api/events')return route.fulfill({status:204});
+  const headers=await request.allHeaders();
+  headers.host=url.host;
+  delete headers['accept-encoding'];
+  const response=await fixtureRequest(url.pathname+url.search,{method:request.method(),headers,body:request.postDataBuffer()});
+  await route.fulfill(response);
+ });
+}
 try{
- let ready=false;
- for(let i=0;i<250;i++){
-  if(server.exitCode!==null)break;
-  try{ready=(await fetch(base+'/api/health')).ok;if(ready)break;}catch{}
-  await new Promise(resolve=>setTimeout(resolve,100));
- }
- assert.ok(ready,'Fold fixture failed to start. '+serverError);
+ migrateLocal();
+ assert.equal((await fixtureRequest('/api/health')).status,200);
  const assets=JSON.parse(readFileSync('public/app.bundle.meta.json','utf8'));
- const html=await fetch(base+'/').then(response=>response.text());
+ const html=(await fixtureRequest('/')).body.toString();
  assert.ok(html.includes('/app.bundle.js?v='+assets.version));
  for(const [file,digest] of Object.entries(assets.files).filter(([file])=>file==='public/app.bundle.js'||file.startsWith('public/app-chunks/'))){
-  const response=await fetch(base+file.slice('public'.length));
-  assert.ok(response.ok,file);
-  const hash=createHash('sha256').update((await response.text()).replace(/\r\n/g,'\n')).digest('hex');
+  const response=await fixtureRequest(file.slice('public'.length));
+  assert.equal(response.status,200,file);
+  const hash=createHash('sha256').update(response.body.toString().replace(/\r\n/g,'\n')).digest('hex');
   assert.equal(hash,digest,file);
  }
- browser=await chromium.launch({executablePath:process.env.BROWSER_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
- const context=await browser.newContext({viewport:{width:840,height:700},isMobile:true,hasTouch:true});const page=await context.newPage();
- assert.equal((await context.request.post(base+'/api/setup',{data:{name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true}})).status(),200);await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));await page.goto(base);await page.waitForSelector('.sidebar');
- execFileSync(process.execPath,['--input-type=module','-e',`const {put}=await import('./server/store.mjs');put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});put('customers',{id:'fold-customer',name:'Khách QA Fold',tags:[]});put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:false,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:new Date().toISOString()});put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:'${base}/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});put('messages',{id:id+'-msg',conversationId:id,externalId:id+'-ext',direction,status:'demo',text,createdAt:'2026-12-06T08:00:00.000Z'});}put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});for(let n=1;n<=31;n++){const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});}`],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
- execFileSync(process.execPath,['--input-type=module','-e',`
-  const {put}=await import('./server/store.mjs');
-  put('products',{id:'fold-product',sku:'FOLD-SKU',name:'Sản phẩm Fold QA',price:125000,stock:8,reserved:0,active:true});
-  put('orders',{id:'fold-order',code:'FOLD-ORDER',customerId:'fold-customer',salesChannel:'online',status:'draft',paymentStatus:'unpaid',total:125000,paid:0,requiresShipping:true,phone:'0900000000',address:'Địa chỉ Fold QA',items:[{productId:'fold-product',name:'Sản phẩm Fold QA',sku:'FOLD-SKU',quantity:1,price:125000}]});
- `],{env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
+ browser=await chromium.launch({executablePath:process.env.BROWSER_PATH || (process.platform==='win32'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':undefined),headless:true});
+ const context=await browser.newContext({viewport:{width:840,height:700},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+ await interceptFixture(context);
+ const page=await context.newPage();
+ const setup=await fixtureRequest('/api/setup',{method:'POST',body:JSON.stringify({name:'Fold QA',email:'fold@example.test',password:'FoldQATest2026!',demo:true})});
+ assert.equal(setup.status,200);
+ const [cookie]=setup.headers['set-cookie'].split(';'),separator=cookie.indexOf('=');
+ await context.addCookies([{name:cookie.slice(0,separator),value:cookie.slice(separator+1),url:base}]);
+ await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));
+ put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});
+ put('customers',{id:'fold-customer',name:'Khách QA Fold có tên rất dài để kiểm tra cột giờ',avatar:base+'/qa-avatar',tags:[]});
+ put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:true,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:'2026-12-11T04:00:00.000Z'});
+ put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});
+ put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});
+ put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});
+ for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){
+  put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:base+'/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});
+  put('messages',{id:id+'-msg',conversationId:id,externalId:id+'-ext',direction,status:'demo',text,createdAt:'2026-12-06T08:00:00.000Z'});
+ }
+ put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});
+ for(let n=1;n<=31;n++){
+  const day=String(n).padStart(2,'0'),id='fold-scheduled-'+day;
+  put('contents',{id,title:'Lịch QA '+day,channels:['fold-demo'],status:'scheduled'});
+  put('publications',{id:id+'-pub',contentId:id,connectionId:'fold-demo',mode:'assisted',title:'Lịch QA '+day,status:'scheduled',scheduleAt:'2026-12-'+day+'T08:00:00.000Z'});
+ }
+ put('products',{id:'fold-product',sku:'FOLD-SKU',name:'Sản phẩm Fold QA',price:125000,stock:8,reserved:0,active:true});
+ put('orders',{id:'fold-order',code:'FOLD-ORDER',customerId:'fold-customer',salesChannel:'online',status:'draft',paymentStatus:'unpaid',total:125000,paid:0,requiresShipping:true,phone:'0900000000',address:'Địa chỉ Fold QA',items:[{productId:'fold-product',name:'Sản phẩm Fold QA',quantity:1,price:125000}]});
+ for(let i=1;i<=8;i++){
+  const id='fold-topic-'+i;
+  put('quick_reply_topics',{id,name:'Chủ đề trả lời nhanh '+i+' '+('từ rất dài '.repeat(i)),color:'#64786c',sortOrder:i});
+  put('templates',{id:'fold-template-'+i,name:'Mẫu '+i,text:'Trả lời fixture',topicId:id,sortOrder:i});
+ }
+ await page.goto(base);
+ await page.waitForSelector('.sidebar');
  const cases=[];
  for(const [name,width,height]of [['phone',390,844],['fold-open',840,700],['fold-landscape',1100,600]]){
   await page.setViewportSize({width,height});await page.waitForTimeout(300);
@@ -70,10 +129,11 @@ try{
     await page.waitForFunction(()=>document.querySelector('#chat-channel-status')?.textContent.includes('Chưa có kênh'));
     await page.screenshot({path:output+'/'+name+'-channel-status.png'});
     await page.keyboard.press('Escape');
-    await page.locator('.conversation-item').first().click();await page.locator('#reply-form').waitFor();
-    const list=await page.locator('.conversation-list').boundingBox(),chat=await page.locator('.chat').boundingBox(),compose=await page.locator('.chat-compose').boundingBox(),bottom=await page.locator('.mobile-bottom').boundingBox();
+    await page.locator('[data-id=fold-conversation].conversation-item').click();await page.locator('#reply-form').waitFor();
+    const compose=await page.locator('.chat-compose').boundingBox(),bottom=await page.locator('.mobile-bottom').boundingBox();
     assert.equal(await page.locator('.conversation-list').isVisible(),false,'selected list hidden '+name);
     assert.ok(compose.y+compose.height<=bottom.y+2,'composer behind bottom navigation '+name);
+    await checkQuickTopics(page,name);
     if(name==='phone'){
      await page.locator('#reply-form textarea').focus();
      await page.setViewportSize({width,height:height-220});
@@ -95,7 +155,7 @@ try{
   await page.getByText("Không tìm thấy nội dung chứa 'Missing Enterogel QA'",{exact:true}).waitFor();
   cases.push({name,width,height,passed:true});
  }
- const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900}}),desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
+ const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900},serviceWorkers:'block'});await interceptFixture(desktopContext);const desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
  await desktop.waitForSelector('.product-catalog-table');
  await checkCommerceTable(desktop,'products','desktop-1024');
  await desktop.screenshot({path:output+'/desktop-1024-products.png'});
@@ -112,13 +172,15 @@ try{
   await checkComments(desktop,{width,height:900,compact:false,name:'desktop-'+width});
   await desktop.goto(base+'/#inbox');
   await checkChatTime(desktop,'desktop-'+width);
+  await desktop.locator('[data-id=fold-conversation].conversation-item').click();
+  await checkQuickTopics(desktop,'desktop-'+width);
   await desktop.screenshot({path:output+'/desktop-'+width+'-inbox.png'});
   cases.push({name:'desktop-'+width,width,height:900,passed:true});
  }
  await desktop.goto(base+'/#settings');
  await checkMuseSettings(desktop,'desktop-1440',true);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
-}finally{await browser?.close();server.kill();}
+}finally{await browser?.close();db.close();rmSync(dir,{recursive:true,force:true});}
 
 async function checkMuseSettings(page,name,exerciseKeys=false){
  await page.getByRole('button',{name:'Kết nối AI/Muse',exact:true}).click();
@@ -141,14 +203,14 @@ async function checkMuseSettings(page,name,exerciseKeys=false){
   await issued.waitFor();
   const value=await issued.getByLabel('Khóa API').inputValue();
   assert.ok(/^muse_v1_[\w-]{43}$/.test(value),'one-time fixture token shape');
-  assert.equal((await page.request.get(base+'/api/operator/v1/health',{headers:{Authorization:'Bearer '+value}})).status(),200);
+  assert.equal((await fixtureRequest('/api/operator/v1/health',{headers:{authorization:'Bearer '+value}})).status,200);
   await issued.getByRole('button',{name:'Đóng',exact:true}).last().click();
   await panel.getByRole('button',{name:'Xem nhật ký',exact:true}).click();
   await panel.getByText('GET /health',{exact:true}).waitFor();
   await panel.getByRole('button',{name:'Thu hồi',exact:true}).click();
   await page.getByRole('dialog',{name:'Thu hồi khóa Muse'}).getByRole('button',{name:'Thu hồi khóa Muse',exact:true}).click();
   await panel.getByText('Đã thu hồi',{exact:true}).waitFor();
-  assert.equal((await page.request.get(base+'/api/operator/v1/health',{headers:{Authorization:'Bearer '+value}})).status(),401);
+  assert.equal((await fixtureRequest('/api/operator/v1/health',{headers:{authorization:'Bearer '+value}})).status,401);
  }else await dialog.getByRole('button',{name:'Hủy',exact:true}).click();
  await page.screenshot({path:output+'/'+name+'-muse-settings.png'});
 }
@@ -161,8 +223,31 @@ async function checkChatTime(page,name){
  assert.ok(await stamp.evaluate(el=>{
   const time=el.getBoundingClientRect(),row=el.closest('.conversation-item').getBoundingClientRect();
   const list=el.closest('.conversation-list').getBoundingClientRect();
-  return time.width>0&&time.right<=Math.min(row.right,list.right)+1;
+  const dot=el.closest('.conversation-item').querySelector('.unread-dot')?.getBoundingClientRect();
+  return time.width>0&&time.right<=Math.min(row.right,list.right)+1&&(!dot||dot.top>=time.bottom||dot.left>=time.right);
  }),'conversation time clipped '+name);
+ const avatar=row.locator('.list-avatar');
+ assert.ok((await avatar.textContent()).trim(),'avatar initials '+name);
+ assert.equal(await avatar.locator('img').getAttribute('loading'),'lazy');
+ const box=await avatar.boundingBox();
+ assert.deepEqual([box.width,box.height],[40,40],'fixed avatar size '+name);
+}
+
+async function checkQuickTopics(page,name){
+ const strip=page.locator('.chat-topic-strip');
+ await strip.locator('button').last().waitFor({state:'attached'});
+ assert.ok(await strip.evaluate(el=>el.scrollWidth>el.clientWidth),'topics scroll inside composer '+name);
+ assert.ok(await strip.evaluate(el=>{
+  el.scrollLeft=el.scrollWidth;
+  const edge=el.getBoundingClientRect().right;
+  return el.lastElementChild.getBoundingClientRect().right<=edge+1;
+ }),'last topic scrolls fully into view '+name);
+ const toggle=page.locator('[data-topic-expand]');
+ await toggle.click();
+ assert.ok(await strip.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'expanded topics wrap '+name);
+ assert.ok(await page.locator('#reply-form textarea').isVisible(),'composer retains input '+name);
+ await page.screenshot({path:output+'/'+name+'-topics.png'});
+ await toggle.click();
 }
 
 async function checkCommerceTable(page,route,name){
@@ -200,9 +285,11 @@ async function checkComments(page,{width,height,compact,name}){
  assert.match(await list.locator('.comment-list-footer').innerText(),/Hiển thị 1\/1/);
  assert.equal(await own.count(),0,'channel-owned comment hidden by default '+name);
  const search=await page.locator('#page-search').elementHandle();
- await page.locator('#page-search').fill('huyen muop qa');
+ await page.locator('#page-search').fill('khong co binh luan qa');
  const clearSearch=page.getByRole('button',{name:'Xóa tìm kiếm'});
  await clearSearch.waitFor();
+ assert.equal(await customer.count(),0,'clear button and new results paint together '+name);
+ await page.locator('#page-search').fill('huyen muop qa');
  await customer.waitFor();
  await clearSearch.click();
  assert.ok(await search.evaluate(input=>input===document.querySelector('#page-search')),'search field replaced '+name);

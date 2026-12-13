@@ -68,7 +68,7 @@ export function initMessageInteractions(host){H=host;initChatMenuLayout();setInt
    if(action==='cancel-select'){selecting=false;selected.clear();selectionBar();document.querySelectorAll('.message-selecting').forEach(r=>r.classList.remove('message-selecting','message-selected'));}
    if(action==='delete-many'){const items=[...selected].map(id=>H.state.messages.find(m=>m.id===id)).filter(Boolean).map(m=>({id:m.id,version:m.version}));H.modal('Xóa tin nhắn đã chọn',`<p>Xóa ${items.length} tin khỏi lịch sử chung trong hệ thống. Thao tác này không thu hồi tin trên nền tảng.</p><button type="button" class="btn danger" data-message-action="confirm-delete">Xóa tin đã chọn</button>`);}
    if(action==='confirm-delete'){await H.api('/chat/messages/delete',{method:'POST',body:{items:[...selected].map(id=>H.state.messages.find(m=>m.id===id)).filter(Boolean).map(m=>({id:m.id,version:m.version})),confirm:true}});selected.clear();selecting=false;H.closeModal();selectionBar();await H.refresh();}
-   if(action==='forward-many'){openForward(H.state.messages.filter(m=>selected.has(m.id)));}
+   if(action==='forward-many'){await openForward(H.state.messages.filter(m=>selected.has(m.id)));}
   }catch(error){if(action==='recall')void H.refresh().catch(()=>{});H.toast(error.message,true);}finally{button.disabled=false;}
  });
  document.addEventListener('change',event=>{const box=event.target.closest('[data-message-choice]');if(!box)return;if(box.checked){if(selected.size>=100){box.checked=false;H.toast('Chọn tối đa 100 tin.');return;}selected.add(box.dataset.messageChoice);}else selected.delete(box.dataset.messageChoice);selectionBar();});

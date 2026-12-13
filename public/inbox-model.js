@@ -48,12 +48,12 @@ function threadData(S,f){
  if(S.snapshotRevision)threadCache.set(S,data);
  return data;
 }
-export function filterThreads(S,q='',status='all',f=defaultFilters){
+export function filterThreads(S,q='',status='all',f=defaultFilters,matchHistory){
  const {rows,queues,queries}=threadData(S,f),keyword=normalize(q),searching=Boolean(q.trim()),key=JSON.stringify([keyword,searching,status]);
  if(queries.has(key))return queries.get(key);
  const knownTab=inboxTabs.some(([tab])=>tab===status);
  const matching=rows.filter(c=>{
-  if(c.careHidden&&!searching||keyword&&!c.searchText.includes(keyword))return false;
+  if(c.careHidden&&!searching||keyword&&!c.searchText.includes(keyword)&&!matchHistory?.(c,keyword))return false;
   if(status==='unread'&&!c.unread||status==='personal'&&c.threadType===1||status==='group'&&c.threadType!==1||status==='action-needed'&&!queues.action.has(c.id)||status==='scheduled'&&!queues.scheduled.has(c.id)||status==='waiting-reply'&&!c.waitingSince)return false;
   return knownTab||c.status===status;
  });

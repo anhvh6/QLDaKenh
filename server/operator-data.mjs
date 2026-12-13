@@ -158,10 +158,15 @@ export async function readResource(resource, query, id, user, scopes) {
     if (scopes.has('comments:read')) {
       const groups = commentGroups(commentThreads(), rows('customers'), rows('connections').filter(active));
       metrics.pendingComments = groups.filter(group => matchesCommentGroup(group, 'pending', '', [], null)).length;
+      metrics.unreadComments = groups.filter(group => matchesCommentGroup(group, 'unread', '', [], null)).length;
     }
     if (scopes.has('orders:read')) metrics.draftOrders = rows('orders').filter(row => active(row) && row.status === 'draft').length;
     if (scopes.has('content:read')) metrics.scheduledPosts = rows('publications').filter(row => row.status === 'scheduled').length;
-    return {workspace: pick(settings, 'name timezone'), metrics, version: 'v1', time: new Date().toISOString()};
+    return {workspace: pick(settings, 'name timezone'), metrics,
+      ...(scopes.has('comments:read')?{metricDefinitions:{
+        pendingComments:'Chưa trả lời · tất cả kênh đang kết nối trong workspace',
+        unreadComments:'Chưa đọc · tất cả kênh đang kết nối trong workspace'
+      }}:{}), version: 'v1', time: new Date().toISOString()};
   }
   if (resource === 'messages' || resource === 'commentMessages') {
     const conv = conversation(id, resource === 'commentMessages');

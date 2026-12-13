@@ -16,7 +16,7 @@ import {pageSnapshotCache} from './page-snapshot-cache.js';
 const navigationSnapshots=pageSnapshotCache();
 document.addEventListener('workspace-assets-changed',()=>navigationSnapshots.clear());
 import {contentLabel,contentState,contentWarnings,sourcePreviewImage,meaningfulText} from './content-presentation.js';
-import {initThreadLayout,enhanceThreadLayout} from './thread-layout.js';
+import {initThreadLayout,enhanceThreadLayout,compactThreadLayout} from './thread-layout.js';
 import {createNotificationFeed} from './notification-feed.js';
 import {mediaCover,mediaPreview,setMediaThumbnailSupport,setImageThumbnailSupport} from './media-cover.js';
 import {calendarEvents,calendarDayKey,calendarDayPreview} from './calendar-model.js';
@@ -33,7 +33,7 @@ import {commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctComment
 import {calendarEventClass,calendarStateLabel,calendarLegend} from './calendar-presentation.js';
 import {showPublishReview} from './publish-review.js';
 import {enhanceTopicMenus} from './chat-topic-menus.js';
-import {chatTagStyle} from './chat-list-style.js';
+import {chatTagStyle,listAvatarImage} from './chat-list-style.js';
 import {commentProfileURL,commentPrivateChat} from './comment-presentation.js';
 import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
 import {composerType,formatLabels,formatHint} from './composer-format.js';
@@ -73,7 +73,7 @@ import { initCare, carePage, enhanceCare, realtimeConnected } from './care.js';
 initCommentVideo();
 let commentTags=[],commentTagsOpen=false;const commentSending=new Set(),commentPendingMessages=new Map();
 let commentChannels=null,commentSyncLoading=false,commentSyncRows=[],commentSyncAt=0;const commentDrafts=new Map(),commentDraftMedia=new Map(),commentContexts=new Map(),commentContextLoading=new Set(),commentReplyTargets=new Map();
-let S = null, route = location.hash.slice(1) || 'dashboard', filter = location.hash==='#comments'?'pending':'all', query = '', selectedConversation = null, selectedCommentPost = null, calendarDate = vnDate(), modalKind = '', modalRecord = null, draftAssets = [], orderItems = [];
+let S = null, route = location.hash.slice(1) || 'dashboard', filter = location.hash==='#comments'&&!new URLSearchParams(location.search).has('conversation')?'pending':'all', query = '', selectedConversation = null, selectedCommentPost = null, calendarDate = vnDate(), modalKind = '', modalRecord = null, draftAssets = [], orderItems = [];
 const $ = s => document.querySelector(s); const $$ = s => [...document.querySelectorAll(s)];
 const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = v => Number(v || 0).toLocaleString('vi-VN') + ' ₫';
@@ -96,7 +96,7 @@ const badge = status => `<span class="badge ${e(status)}">${e(labels[status] || 
 const social = (provider, large = false) => `<span class="social ${e(provider)} ${large ? 'large' : ''}" title="${e(S?.providers?.[provider]?.label || provider)}">${({ facebook: 'f', facebook_personal: 'f', instagram: '◎', tiktok: '♪', youtube: '▶', threads: '@', zalo: 'Z', zalo_personal: 'Z', x: '𝕏', devto: 'DEV', blogger: 'B', reddit: 'r', mastodon: 'm', tumblr: 't', bluesky: '🦋', meta_business: '∞', google_business: 'G' })[provider] || '•'}</span>`;
 const btn = (text, action, ic = '', cls = '', id = '') => `<button class="btn ${cls}" data-action="${action}" ${id ? `data-id="${e(id)}"` : ''}>${ic ? icon(ic, 16) : ''}${text}</button>`;
 const avatar = (name, color = 'sage') => `<span class="avatar ${color}">${e(initial(name))}</span>`;
-const commentAvatar = (person, color = 'sage') => person?.avatar ? `<span class="avatar ${color} comment-author-avatar"><img src="${e(person.avatar)}" alt="${e(person.name || 'Người bình luận')}" loading="lazy" referrerpolicy="no-referrer"></span>` : avatar(person?.name, color);
+const commentAvatar = (person, color = 'sage') => `<span class="avatar ${color} comment-author-avatar list-avatar">${e(initial(person?.name))}${listAvatarImage(person?.avatar,40)}</span>`;
 const empty = (title, desc, action = '', actionText = 'Tạo mới', ic = 'inbox') => `<div class="empty">${icon(ic, 35)}<h3>${title}</h3><p>${desc}</p>${action ? btn(actionText, action, 'plus', 'primary') : ''}</div>`;
 const field = (label, name, value = '', type = 'text', extra = '') => `<div class="field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${e(value)}" ${extra}></div>`;
 const area = (label, name, value = '', extra = '') => `<div class="field"><label for="f-${name}">${label}</label><textarea id="f-${name}" name="${name}" ${extra}>${e(value)}</textarea></div>`;
@@ -147,20 +147,82 @@ let contentSnapshotSupported=true;
 let mediaSnapshotSupported=true;
 const pageSnapshotsSupported={calendar:true,orders:true,products:true,reports:true,phacdo:true,settings:true,automation:true};
 const stateView=()=>route==='settings'&&['customers','access','team','muse','chatbot'].includes(filter)?'settings':route==='settings'&&filter!=='all'?'workspace':pageSnapshotsSupported[route]?route:route==='media'&&mediaSnapshotSupported?'media':route==='dashboard'?'dashboard':route==='content'&&contentSnapshotSupported?'content':route==='comments'?'comments':route==='inbox'?'inbox':'workspace';
-function stateParams(view,revision=''){const params=new URLSearchParams({view}),deepLink=new URLSearchParams(location.search);if(view==='inbox'&&deepLink.get('conversation')){params.set('conversation',deepLink.get('conversation'));if(deepLink.get('message'))params.set('message',deepLink.get('message'));}if(revision)params.set('since',revision);return params;}
+const pagedConversations=view=>['inbox','comments'].includes(view);
+let conversationCursor='',conversationCursorKey='';
+function listParams(view){
+ const params=new URLSearchParams({view,list:'1',tab:view===route?filter:view==='comments'?commentDefaultFilter:'all'});
+ if(view==='inbox'&&compactThreadLayout())params.set('preview','0');
+ if(view===route&&query.trim())params.set('q',query.trim());
+ if(view==='comments'&&view===route){
+  for(const tag of commentTags)params.append('tag',tag);
+  if(commentChannels!==null){
+   params.set('channels','1');
+   for(const id of commentChannels)params.append('channel',id);
+  }
+ }
+ return params;
+}
+function stateParams(view,revision=''){
+ const params=pagedConversations(view)?listParams(view):new URLSearchParams({view});
+ const deepLink=new URLSearchParams(location.search);
+ if(pagedConversations(view)){
+  if(view===route&&conversationCursor&&conversationCursorKey===String(params))params.set('cursor',conversationCursor);
+  const target=deepLink.get('conversation')||(view===route?selectedConversation:null);
+  if(target)params.set('conversation',target);
+ }
+ if(revision)params.set('since',revision);
+ return params;
+}
+function resetConversationCursor(){conversationCursor='';conversationCursorKey='';}
+async function changeConversationPage(cursor){
+ if(!cursor)return;
+ conversationCursor=cursor;
+ conversationCursorKey=String(listParams(route));
+ await refreshConversationList();
+}
+let listRefreshSequence=0;
+async function refreshConversationList({search=false}={}){
+ const currentRoute=route,sequence=++listRefreshSequence;
+ const input=$('#page-search'),shown=input?.value;
+ const list=$('.comment-post-list,.conversation-list');
+ list?.setAttribute('aria-busy','true');
+ try{
+  const next=await loadState();
+  if(route!==currentRoute||sequence!==listRefreshSequence||search&&shown!==$('#page-search')?.value)return;
+  S=next;
+  const selection=document.activeElement===input?[input.selectionStart,input.selectionEnd]:null;
+  if(list)list.scrollTop=0;
+  commentListPosition=0;
+  if(search&&(route==='comments'&&paintCommentList()||route==='inbox'&&paintInboxList())){
+   paintNavigationUnread();
+   return;
+  }
+  render();
+  if(selection){const nextInput=$('#page-search');nextInput?.focus({preventScroll:true});nextInput?.setSelectionRange(...selection);}
+ }catch(error){if(route===currentRoute&&sequence===listRefreshSequence)toast(error.message,true);}
+ finally{if(sequence===listRefreshSequence)list?.removeAttribute('aria-busy');}
+}
 function adoptNotificationChatWindow(conversationId,data){const conversation=S?.conversations?.find(c=>c.id===conversationId);if(!conversation||!data?.conversation||!Array.isArray(data.messages))return false;Object.assign(conversation,data.conversation);mergeChatWindow(conversationId,data);return true;}
-function cachedChatState(next){if(inboxCacheUser!==next.user.id){inboxWindows.clear();commentContexts.clear();commentPendingMessages.clear();inboxCacheUser=next.user.id;}const seed=next.initialChatWindow;if(seed){
+let inboxCacheScope;
+function cachedChatState(next){if(inboxCacheUser!==next.user.id||inboxCacheScope!==next.scopeRevision){inboxWindows.clear();commentContexts.clear();commentPendingMessages.clear();inboxCacheUser=next.user.id;inboxCacheScope=next.scopeRevision;}const seed=next.initialChatWindow;if(seed){
  const prior=inboxWindows.get(seed.conversationId);
  if(!prior)inboxWindows.set(seed.conversationId,{...seed,full:false});
- else if(seed.conversation&&(!prior.conversation||seed.conversation.version>=prior.conversation.version))prior.conversation=seed.conversation;
+ else if(seed.conversation&&(!prior.conversation||seed.conversation.version>=prior.conversation.version)){
+  prior.conversation=seed.conversation;
+  const merged=new Map(prior.messages.map(message=>[message.id,message]));
+  for(const message of seed.messages)merged.set(message.id,message);
+  prior.messages=[...merged.values()];
+  prior.references=[...new Map([...(prior.references||[]),...(seed.references||[])].map(message=>[message.id,message])).values()];
+  prior.pinned=seed.pinned;
+ }
  }
  for(const c of next.conversations){
   const detail=inboxWindows.get(c.id)?.conversation;
   if(detail?.version!==c.version)continue;
-  if(detail.group)c.group=detail.group;
-  if(detail.platformPins)c.platformPins=detail.platformPins;
+  if(detail.group&&detail.version>=c.version)c.group=detail.group;
+  if(detail.version>=c.version&&detail.platformPins)c.platformPins=detail.platformPins;
   if(c.kind==='comment'&&detail.postMedia)c.postMedia=detail.postMedia;
- }delete next.initialChatWindow;while(inboxWindows.size>12)inboxWindows.delete(inboxWindows.keys().next().value);const allowed=new Set(next.conversations.map(c=>c.id));for(const id of inboxWindows.keys())if(!allowed.has(id))inboxWindows.delete(id);next.messages=[...inboxWindows.values()].flatMap(w=>w.messages).concat([...commentPendingMessages.values()].filter(m=>allowed.has(m.conversationId)));next.quoteMessages=[...inboxWindows.values()].flatMap(w=>w.references||[]);next.pinnedMessages=[...inboxWindows.values()].flatMap(w=>w.pinned||[]);return next;}
+ }delete next.initialChatWindow;while(inboxWindows.size>12)inboxWindows.delete(inboxWindows.keys().next().value);const allowed=new Set(next.conversations.map(c=>c.id));if(!next.conversationPage)for(const id of inboxWindows.keys())if(!allowed.has(id))inboxWindows.delete(id);const windows=[...inboxWindows].filter(([id])=>allowed.has(id)).map(([,window])=>window);next.messages=windows.flatMap(w=>w.messages).concat([...commentPendingMessages.values()].filter(m=>allowed.has(m.conversationId)));next.quoteMessages=windows.flatMap(w=>w.references||[]);next.pinnedMessages=windows.flatMap(w=>w.pinned||[]);return next;}
 function mergeChatWindow(id,data,{full=false,older=false}={}){const old=inboxWindows.get(id),rows=new Map((full?[]:old?.messages||[]).map(m=>[m.id,m]));for(const m of data.messages)rows.set(m.id,m);inboxWindows.delete(id);inboxWindows.set(id,{conversation:data.conversation||old?.conversation,messages:[...rows.values()],references:full?[]:[...new Map([...(old?.references||[]),...(data.references||[])].map(m=>[m.id,m])).values()],pinned:data.pinned||old?.pinned||[],full:full||old?.full,hasMore:full?false:older||!old?data.hasMore:old.hasMore,before:older||!old?data.before:old.before});while(inboxWindows.size>12)inboxWindows.delete(inboxWindows.keys().next().value);if(S.snapshotView!=='full')cachedChatState(S);else S.messages=[...S.messages.filter(m=>m.conversationId!==id),...rows.values()];}
 function chatHistoryControl(id){const w=inboxWindows.get(id);return !w&&S.snapshotView!=='full'?'<p class="help-text" role="status">Đang tải tin nhắn…</p>':w?.hasMore?'<button class="btn small" data-action="older-chat" data-id="'+e(id)+'">Xem tin nhắn cũ</button>':'';}
 function loadFullChat(id){if(!id)return Promise.resolve(false);const key=S.user.id+':'+id;if(!fullChatLoads.has(key))fullChatLoads.set(key,fetchFullChat(id).finally(()=>fullChatLoads.delete(key)));return fullChatLoads.get(key);}
@@ -168,16 +230,58 @@ async function fetchFullChat(id){if(!id||inboxWindows.get(id)?.full)return false
 async function loadOlderChat(id){const w=inboxWindows.get(id);if(!w?.hasMore||olderChatLoading)return;olderChatLoading=true;const userId=S.user.id,chat=$('.chat-messages,.comment-feed-scroll'),height=chat?.scrollHeight||0,top=chat?.scrollTop||0;try{const data=await api('/chat/conversations/'+encodeURIComponent(id)+'/live?limit=60&before='+encodeURIComponent(w.before));if(S.user.id!==userId)return;mergeChatWindow(id,data,{older:true});if($('#reply-form')?.dataset.id===id){render();const next=$('.chat-messages,.comment-feed-scroll');if(next)next.scrollTop=top+next.scrollHeight-height;}}finally{olderChatLoading=false;}}
 let stateLoads = 0, stateRetryAfter = 0, stateFailures = 0;
 const removedConversations = new Set();
-function adoptState(next) { adoptChatResources(next); if (removedConversations.size) { next.conversations = next.conversations.filter(c => !removedConversations.has(c.id)); next.messages = next.messages.filter(m => !removedConversations.has(m.conversationId)); } return next.snapshotView!=='full'&&next.snapshotView!=='content'&&next.snapshotView!=='media'&&!next.pageCompact&&!next.dashboardCompact?cachedChatState(next):next; }
+function adoptState(next) { invalidateChatLists(); adoptChatResources(next); if (removedConversations.size) { next.conversations = next.conversations.filter(c => !removedConversations.has(c.id)); next.messages = next.messages.filter(m => !removedConversations.has(m.conversationId)); } return next.snapshotView!=='full'&&next.snapshotView!=='content'&&next.snapshotView!=='media'&&!next.pageCompact&&!next.dashboardCompact?cachedChatState(next):next; }
 const sharedStateRequest=stateRequests(api);
-const requestState=async(params,userId='')=>{const generation=navigationSnapshots.generation,next=await sharedStateRequest(params,userId);if(Object.hasOwn(pageSnapshotsSupported,params.get('view'))&&!next.unchanged&&next.snapshotView!==params.get('view'))pageSnapshotsSupported[params.get('view')]=false;if(!next.unchanged)navigationSnapshots.put(next,generation);else navigationSnapshots.touch(params.get('view'),S?.user,next.snapshotRevision);if(params.get('view')==='media'&&!next.unchanged&&next.snapshotView!=='media')mediaSnapshotSupported=false;if(!next.unchanged)setImageThumbnailSupport(next.mediaFeatures?.imageThumbnails===true);if(next.mediaFeatures?.snapshot)setMediaThumbnailSupport(true);if(next.contentFeatures?.snapshot){contentSnapshotSupported=true;setMediaThumbnailSupport(true);}else if(params.get('view')==='content'&&!next.unchanged&&next.snapshotView!=='content'){contentSnapshotSupported=false;setMediaThumbnailSupport(false);}return next;};
-let stateRequestSequence=0,stateAcceptedSequence=0;
-// Chat is the heaviest page; fetch its snapshot while the user is still on the landing page so opening it does not wait for the network.
-let inboxPrefetch=null;
-function prefetchInbox(){if(!S?.user||inboxPrefetch||document.hidden||navigator.connection?.saveData||stateView()==='inbox'||!routeAllowed(S.user,'inbox')||navigationSnapshots.has('inbox',S.user))return;inboxPrefetch=requestState(new URLSearchParams({view:'inbox'}),S.user.id).catch(()=>{}).finally(()=>{inboxPrefetch=null;});}
+const snapshotRequestKeys=new WeakMap();
+function snapshotCacheKey(params){
+ if(!pagedConversations(params.get('view')))return params.get('view');
+ const key=new URLSearchParams(params);key.delete('since');return String(key);
+}
+function conversationListKey(key){
+ const params=new URLSearchParams(key);
+ params.delete('conversation');
+ return String(params);
+}
+function listSearchPending(){
+ const search=$('#page-search');
+ return pagedConversations(route)&&search&&(search.value.trim()!==query.trim()||!!$('.comment-post-list[aria-busy],.conversation-list[aria-busy]'));
+}
+const requestState=async(params,userId='')=>{
+ const generation=navigationSnapshots.generation,key=snapshotCacheKey(params),next=await sharedStateRequest(params,userId);
+ if(Object.hasOwn(pageSnapshotsSupported,params.get('view'))&&!next.unchanged&&next.snapshotView!==params.get('view'))pageSnapshotsSupported[params.get('view')]=false;
+ if(!next.unchanged){snapshotRequestKeys.set(next,key);navigationSnapshots.put(next,generation,key);}
+ else navigationSnapshots.touch(key,S?.user,next.snapshotRevision);
+ if(params.get('view')==='media'&&!next.unchanged&&next.snapshotView!=='media')mediaSnapshotSupported=false;
+ if(!next.unchanged)setImageThumbnailSupport(next.mediaFeatures?.imageThumbnails===true);
+ if(next.mediaFeatures?.snapshot)setMediaThumbnailSupport(true);
+ if(next.contentFeatures?.snapshot){contentSnapshotSupported=true;setMediaThumbnailSupport(true);}
+ else if(params.get('view')==='content'&&!next.unchanged&&next.snapshotView!=='content'){contentSnapshotSupported=false;setMediaThumbnailSupport(false);}
+ return next;
+};
+let stateRequestSequence=0,stateAcceptedSequence=0,inboxPrefetch=null;
+let lastListFetch=0;
+function prefetchInbox(){
+ const params=listParams('inbox');
+ if(!S?.user||inboxPrefetch||document.hidden||navigator.connection?.saveData||pagedConversations(stateView())||!routeAllowed(S.user,'inbox')||navigationSnapshots.has(snapshotCacheKey(params),S.user))return;
+ inboxPrefetch=requestState(params,S.user.id).catch(()=>{}).finally(()=>{inboxPrefetch=null;});
+}
 function queueInboxPrefetch(){setTimeout(prefetchInbox,1500);}
 for(const type of ['pointerover','touchstart'])document.addEventListener(type,event=>{if(event.target.closest?.('[data-route=inbox]'))prefetchInbox();},{passive:true});
-async function loadState() { const requestSequence=++stateRequestSequence;const previous = S, userId = S?.user?.id; const view=stateView(),revision=previous?.snapshotRevision&&(previous.snapshotView||'full')===view?previous.snapshotRevision:'';const next=await requestState(stateParams(view,revision),userId);if(stateView()!==view)return loadState();if(requestSequence<stateAcceptedSequence)return S;stateAcceptedSequence=requestSequence; if (next.unchanged) { if (S?.user?.id !== userId) throw Error('Phiên đăng nhập đã thay đổi.'); return S; } return adoptState(next); }
+async function loadState(){
+ const sequence=++stateRequestSequence,userId=S?.user?.id,params=stateParams(stateView()),view=params.get('view'),key=snapshotCacheKey(params);
+ const revision=snapshotRequestKeys.get(S)===key?S?.snapshotRevision:'';
+ if(revision)params.set('since',revision);
+ const next=await requestState(params,userId);
+ if(stateView()!==view)return loadState();
+ if(sequence<stateAcceptedSequence||pagedConversations(view)&&snapshotCacheKey(stateParams(view))!==key)return S;
+ stateAcceptedSequence=sequence;
+ if(pagedConversations(view))lastListFetch=Date.now();
+ if(next.unchanged){
+  if(S?.user?.id!==userId)throw Error('Phiên đăng nhập đã thay đổi.');
+  return S;
+ }
+ return adoptState(next);
+}
 async function refresh(renderNow = true) { stateLoads++; try { S = await loadState(); updateChatNotifications(S.notifications || []); $('#care-updates')?.remove(); if (renderNow) render(); stateFailures = 0; stateRetryAfter = 0; } catch (err) { stateFailures++; stateRetryAfter = Date.now() + Math.min(120000, 15000 * 2 ** Math.min(stateFailures, 3)); throw err; } finally { stateLoads--; } }
 const refreshBackground=backgroundRefresh(async()=>{const previous=S;await refresh(false);if(previous!==S&&pageDataKey(route,previous)!==pageDataKey(route,S))render();},{allowed:()=>!stateLoads&&Date.now()>=stateRetryAfter&&!document.hidden&&!document.querySelector('.modal-backdrop')&&!document.activeElement?.matches('input,textarea,select')});
 let updatingInbox = false, inboxRefreshPending = false, inboxRefreshTimer, inboxPaintDeferred = false;
@@ -212,7 +316,7 @@ async function checkConversationPresence(){
   }
  }catch{}finally{presenceLoading=false;}
 }
-setInterval(() => void checkConversationPresence(), 5000);
+setInterval(() => { if(!realtimeConnected())void checkConversationPresence(); }, 10000);
 async function refreshLiveInbox() {
   const id = activeThreadId(),liveRoute=route,loadKey=S?.user?.id+':'+id; if (!id || !['inbox','comments'].includes(route) || document.hidden || liveInboxLoads.has(loadKey)) return;
   liveInboxLoads.add(loadKey); try {
@@ -227,7 +331,7 @@ async function refreshLiveInbox() {
     if (pinsChanged) syncChatPins();
     if(route==='inbox')enhanceLiveMessages();
     if (window && !statusChanged && JSON.stringify(previous) === JSON.stringify(data.messages) && !liveInboxDeferred) return;
-    if(route==='comments'){if(inboxInteractionActive()){liveInboxDeferred=true;return;}liveInboxDeferred=false;render();return;}
+    if(route==='comments'){if(inboxInteractionActive()||listSearchPending()){liveInboxDeferred=true;return;}liveInboxDeferred=false;render();return;}
     if (inboxInteractionActive()) { syncIncomingWhileInteracting({ ...S, messages: [...S.messages.filter(m => m.conversationId !== id), ...data.messages] }); liveInboxDeferred = true; syncChatPins(); return; }
     liveInboxDeferred = false;
     S.messages = [...S.messages.filter(m => m.conversationId !== id), ...data.messages];
@@ -240,7 +344,7 @@ window.addEventListener('online', () => { if (['inbox','comments'].includes(rout
 function queueInboxRefresh() { inboxRefreshPending = true; clearTimeout(inboxRefreshTimer); inboxRefreshTimer = setTimeout(() => { if (['inbox','comments'].includes(route)) refreshInbox(true).catch(() => { }); }, 500); }
 async function refreshInbox(paintOnly = false) {
   if (!paintOnly) void refreshLiveInbox();
-  if (!paintOnly) void checkConversationPresence();
+  if (listSearchPending()) { queueInboxRefresh(); return; }
   if (paintOnly && inboxInteractionActive()) { queueInboxRefresh(); return; }
   if (updatingInbox || $('.modal-backdrop')) { queueInboxRefresh(); return; } inboxRefreshPending = false; updatingInbox = true; const previousRoute = route;
   try {
@@ -250,7 +354,7 @@ async function refreshInbox(paintOnly = false) {
     if (!form) { S = next; updateChatNotifications(S.notifications || []); render(); return; } const values = [...form.elements].map(el => ({ name: el.name, value: el.value, checked: el.checked }));
     const focus = active?.closest('#reply-form') ? { name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
     const chat = $('.chat-messages,.comment-feed-scroll'), top = chat?.scrollTop || 0, atBottom = !chat || chat.scrollHeight - chat.clientHeight - top < 60;
-    selectedConversation = form.dataset.id; S = next; updateChatNotifications(S.notifications || []); $('#care-updates')?.remove(); render(); const newForm = $('#reply-form'); if (newForm?.dataset.id !== form.dataset.id) return;
+    S = next; updateChatNotifications(S.notifications || []); $('#care-updates')?.remove(); render(); const newForm = $('#reply-form'); if (newForm?.dataset.id !== form.dataset.id) return;
     for (const v of values) { const el = [...(newForm?.elements || [])].find(x => x.name === v.name); if (el) { el.value = v.value; if (el.type === 'checkbox') el.checked = v.checked; } }
     if (focus) { const el = [...(newForm?.elements || [])].find(x => x.name === focus.name); el?.focus({ preventScroll: true }); if (el?.setSelectionRange && focus.start !== null) el.setSelectionRange(focus.start, focus.end); }
     const updated = $('.chat-messages,.comment-feed-scroll'); if (updated && !atBottom) updated.scrollTop = top;
@@ -267,6 +371,7 @@ function navigate(next,keyword='') {
  if(unreadComments)next='comments';
  if(S&&!routeAllowed(S.user,next)){toast('Bạn không có quyền truy cập chức năng này.',true);return;}
  filter=next==='comments'?(unreadComments?'unread':keyword?'all':commentDefaultFilter):'all';query=keyword;routeLoadError=null;
+ clearTimeout(searchTimer);resetConversationCursor();
  if(next!=='inbox'||find('conversations',selectedConversation)?.kind==='comment')selectedConversation=null;
  if(location.hash!=='#'+next)history.pushState(null,'','#'+next);
  route=next;document.body.classList.remove('menu-open');render();
@@ -300,19 +405,36 @@ document.addEventListener('click',event=>{
  });
 },true);
 const navigationUnread=state=>({
- inbox:['inbox','workspace','full'].includes(state.snapshotView||'full')?unreadThreadCount(state):state.unreadNavigation?.inbox||0,
- comments:['comments','workspace','full'].includes(state.snapshotView||'full')?unreadCommentCount(state):state.unreadNavigation?.comments||0
+ inbox:!state.conversationPage&&['inbox','workspace','full'].includes(state.snapshotView||'full')?unreadThreadCount(state):state.unreadNavigation?.inbox||0,
+ comments:!state.conversationPage&&['comments','workspace','full'].includes(state.snapshotView||'full')?unreadCommentCount(state):state.unreadNavigation?.comments||0
 });
 const unreadBadge=(count,label)=>count?`<span class="nav-badge" title="${count} ${label} chưa đọc">${count}</span>`:'';
+function paintNavigationUnread(){
+ const unread=navigationUnread(S);
+ for(const [view,label] of [['inbox','hội thoại'],['comments','bình luận']]){
+  for(const nav of $$('.sidebar [data-route='+view+'],.mobile-bottom [data-route='+view+']')){
+   nav.querySelector('.nav-badge')?.remove();
+   if(unread[view])nav.insertAdjacentHTML('beforeend',unreadBadge(unread[view],label));
+  }
+ }
+}
 function render() {
   const previousMuse = $('#muse-settings');
   const view=stateView();
   let loadingPage=false;
-  if(S?.conversations&&S.snapshotView!==stateView()){
-   const cached=navigationSnapshots.get(stateView(),S.user);if(cached){setImageThumbnailSupport(cached.mediaFeatures?.imageThumbnails===true);S=adoptState(cached);}
-   loadingPage=S.snapshotView!==view;
-   if(loadingPage&&!fullStateLoading&&routeLoadError?.view!==view){
-    fullStateLoading=refresh(false).catch(error=>{routeLoadError={view,message:error.message};}).finally(()=>{fullStateLoading=null;render();});
+  const params=stateParams(view),cacheKey=snapshotCacheKey(params),target=params.get('conversation');
+  const missingTarget=target&&S?.conversationPage&&!find('conversations',target)&&snapshotRequestKeys.get(S)!==cacheKey;
+  const changedList=S?.conversationPage&&conversationListKey(snapshotRequestKeys.get(S))!==conversationListKey(cacheKey);
+  if(S?.conversations&&(S.snapshotView!==view||missingTarget||changedList)){
+   const cached=navigationSnapshots.get(cacheKey,S.user);
+   if(cached){
+    snapshotRequestKeys.set(cached,cacheKey);
+    setImageThumbnailSupport(cached.mediaFeatures?.imageThumbnails===true);S=adoptState(cached);
+   }
+   loadingPage=!cached;
+   if(!fullStateLoading&&routeLoadError?.view!==view){
+    if(cached)queueInboxRefresh();
+    else fullStateLoading=refresh(false).catch(error=>{routeLoadError={view,message:error.message};}).finally(()=>{fullStateLoading=null;render();});
    }
   }
 
@@ -509,14 +631,15 @@ function commentListModel(){
   if(matches.size>=8)matches.delete(matches.keys().next().value);
   matches.set(key,new Map(commentTabs.map(([tab])=>[tab,matching.filter(group=>matchesCommentGroup(group,tab,'',[],null))])));
  }
- const byTab=matches.get(key);
- return {keyword,byTab,people:byTab.get(filter)||byTab.get('all'),selected:byId.get(selectedConversation),groupById:byId};
+ const page=S.conversationPage,byTab=matches.get(key);
+ const people=page?page.ids.map(id=>byId.get(id)).filter(Boolean):byTab.get(filter)||byTab.get('all');
+ return {keyword,byTab,people,selected:byId.get(selectedConversation),groupById:byId};
 }
-const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${byTab.get(tab).length}</span>`]));
+const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${S.conversationPage?.counts?.[tab]??byTab.get(tab).length}</span>`]));
 const commentClearSearch=()=>query?`<button type="button" class="text-btn comment-clear-search" data-action="clear-comment-search" aria-label="Xóa tìm kiếm">${icon('close',16)}</button>`:'';
 function commentListResults({keyword,people,selected}){
  const tagColors=new Map(S.tags.map(tag=>[tag.name,tag.color]));
- const visiblePeople=people.slice(0,commentListLimit);
+ const page=S.conversationPage,visiblePeople=people.slice(0,commentListLimit);
  const cards=visiblePeople.map((group,index)=>{
   const latest=group.latest,channelLabel=commentChannelLabel(group.channel);
   return `<button class="comment-person-card ${selected?.key===group.key?'active':''}" data-action="open-conversation" data-id="${e(latest.id)}" data-comment-group="${e(group.key)}">
@@ -534,8 +657,10 @@ function commentListResults({keyword,people,selected}){
   :empty(commentTags.length||commentChannels!==null?'Không có bình luận khớp bộ lọc':emptyTitles[filter]||'Chưa có bình luận',
    hasFilter?'':'Bình luận sẽ xuất hiện sau khi đồng bộ.');
  return `${cards||`<div class="comment-empty">${emptyList}${hasFilter?'<button class="btn small" data-action="clear-comment-filters">Xóa bộ lọc</button>':''}</div>`}
-   <div class="comment-list-footer"><span>Hiển thị ${visiblePeople.length}/${people.length} bình luận trong tab</span>
-   ${people.length>commentListLimit?'<button class="btn small" data-action="more-comments">Xem thêm bình luận</button>':''}</div>`;
+   <div class="comment-list-footer"><span>Hiển thị ${page?.start?page.start+1+'–'+(page.start+visiblePeople.length):visiblePeople.length}/${page?.total??people.length} bình luận trong tab</span>
+   ${page?.previous?'<button class="btn small" data-action="conversation-page" data-id="previous">Trang trước</button>':''}
+   ${page?.next?'<button class="btn small" data-action="conversation-page" data-id="next">Xem thêm bình luận</button>':''}
+   ${!page&&people.length>commentListLimit?'<button class="btn small" data-action="more-comments">Xem thêm bình luận</button>':''}</div>`;
 }
 function paintCommentList(){
  const list=$('.comment-post-list'),toolbar=list?.querySelector('.comment-toolbar');
@@ -624,25 +749,18 @@ function paintInboxList(){
  const list=$('.inbox-layout .conversation-list');
  if(!list)return false;
  const conversations=inboxThreads(S,query,filter);
- const activeId=find('conversations',selectedConversation)?.id||(window.innerWidth>760?conversations[0]?.id:undefined);
+ const activeId=find('conversations',selectedConversation)?.id||(!compactThreadLayout()?conversations[0]?.id:undefined);
  if(activeId!==$('#reply-form')?.dataset.id)return false;
- list.querySelectorAll(':scope > .conversation-item,:scope > .inbox-empty,:scope > [data-chat=more-threads]').forEach(el=>el.remove());
+ list.querySelectorAll(':scope > .conversation-item,:scope > .inbox-empty,:scope > [data-chat=more-threads],:scope > [data-action=conversation-page]').forEach(el=>el.remove());
  list.insertAdjacentHTML('beforeend',inboxListResults(conversations,activeId));
  list.scrollTop=0;
  enhanceInboxRows();
  enhanceBotRows();
  for(const tab of $$('.inbox-page .toolbar .tab,.inbox-topbar-tools .toolbar .tab'))tab.classList.toggle('active',tab.dataset.id===filter);
- const unread=unreadThreadCount(S);
- for(const nav of document.querySelectorAll('.sidebar [data-route=inbox],.mobile-bottom [data-route=inbox]')){
-  const indicator=nav.querySelector('.nav-badge');
-  if(!unread)indicator?.remove();
-  else if(indicator){indicator.textContent=unread;indicator.title=unread+' hội thoại chưa đọc';}
-  else nav.insertAdjacentHTML('beforeend',unreadBadge(unread,'hội thoại'));
- }
  return true;
 }
 function inboxPage() {
-  const conversations = inboxThreads(S, query, filter); let conv = find('conversations', selectedConversation); if (!conv && window.innerWidth > 760) conv = conversations[0]; const customer = conv ? find('customers', conv.customerId) : null; const ch = conv ? find('connections', conv.connectionId) : null; const messages = conv ? S.messages.filter(m => m.conversationId === conv.id).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)) : [];
+  const conversations = inboxThreads(S, query, filter); let conv = find('conversations', selectedConversation); if (!conv && !compactThreadLayout()) conv = conversations[0]; const customer = conv ? find('customers', conv.customerId) : null; const ch = conv ? find('connections', conv.connectionId) : null; const messages = conv ? S.messages.filter(m => m.conversationId === conv.id).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)) : [];
   return title(route === 'comments' ? 'Bình luận đa kênh' : 'Chat', 'Bình luận → hội thoại → đơn hàng → hành trình học viên.', btn('Tương tác mẫu', 'demo-message', 'plus')) + `<div class="toolbar">${tabs(route === 'inbox' ? inboxTabs : [['all', 'Tất cả'], ['unread', 'Chưa đọc'], ['open', 'Đang mở'], ['pending', 'Đang chờ'], ['resolved', 'Đã xử lý']])}</div><div class="inbox-layout ${selectedConversation ? 'has-selection' : ''}"><div class="conversation-list"><div class="conversation-search">${search('Tìm cuộc trò chuyện…')}</div>${inboxListResults(conversations,conv?.id)}</div><div class="chat">${conv ? `<div class="chat-head"><div class="row"><button class="icon-btn mobile-only" data-action="back-inbox" aria-label="Quay lại">${icon('left', 18)}</button>${avatar(customer?.name)}<div><h3>${e(customer?.name)}</h3><small class="muted">${e(ch?.name)} · ${conv.kind === 'comment' ? 'Bình luận công khai' : 'Tin nhắn riêng'}</small></div></div><div class="row">${btn(conv.status === 'resolved' ? 'Mở lại' : 'Hoàn tất', 'resolve-chat', 'check', 'small', conv.id)}<button class="icon-btn mobile-only" data-action="customer-detail" data-id="${conv.customerId}" aria-label="Thông tin khách">${icon('users', 18)}</button></div></div><div class="chat-messages">${ch?.mode === 'demo' ? '<div class="badge demo" style="align-self:center">Hội thoại mẫu · Không gửi ra ngoài</div>' : ''}${route === 'inbox' ? chatHistoryControl(conv.id)+chatMessages(messages, conv, S) : messages.map(m => `<div class="bubble-wrap ${e(m.direction)}">${(m.attachments || []).map(a => a.type === 'video' ? `<video class="bubble-media" src="${e(a.url)}" controls></video>` : `<img class="bubble-media" src="${e(a.url)}" alt="">`).join('')}${m.text ? `<div class="bubble">${e(m.text)}</div>` : ''}<div class="row" style="gap:8px;align-items:center">${m.direction === 'incoming' && conv.kind === 'comment' ? `<button type="button" class="icon-btn small ${m.liked ? 'active' : ''}" data-action="react-comment" data-id="${m.id}" aria-label="${m.liked ? 'Bỏ thích bình luận' : 'Thích bình luận'}" title="${m.liked ? 'Bỏ thích' : 'Thích bình luận'}">${icon('heart', 14)}</button>` : ''}<small>${time(m.createdAt)} · ${m.direction === 'incoming' ? 'Khách hàng' : e(labels[m.status] || m.status)}${m.error ? ' · ' + e(m.error) : ''}</small></div></div>`).join('')}</div><form class="chat-compose" id="reply-form" data-id="${conv.id}"><div class="row between"><span class="small muted"></span><input type="hidden" name="note"></div>${conv.kind === 'comment' ? `<div id="comment-reply-preview">${commentPreviewHTML()}</div>` : ''}<textarea name="text" placeholder="Viết câu trả lời của bạn…" ${conv.kind === 'comment' ? '' : 'required'} aria-label="Nội dung trả lời"></textarea><div class="row between"><div class="row" style="gap:5px">${conv.kind === 'comment' ? `<button type="button" class="icon-btn" data-action="comment-library" aria-label="Thêm ảnh/video" title="Thêm ảnh/video">${icon('image',18)}</button><input id="comment-upload" type="file" class="hidden" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime">` : ''}<button type="button" class="icon-btn" data-action="reply-templates" data-id="${conv.id}" aria-label="Mẫu trả lời">${icon('note', 18)}</button><button type="button" class="btn small soft" data-action="ai-reply" data-id="${conv.id}">${icon('spark', 15)}Gợi ý AI</button></div><button class="btn primary" type="submit">Gửi ${icon('send', 15)}</button></div></form>` : empty('Chọn một cuộc trò chuyện', 'Xem ngữ cảnh, hỗ trợ khách và lên đơn ngay tại đây.')}</div><aside class="chat-side">${conv ? `<div class="customer-mini">${avatar(customer?.name)}<h3>${e(customer?.name)}</h3><p class="muted small">${e(customer?.phone || 'Chưa có số điện thoại')}</p><div style="margin-top:9px">${(customer?.tags || []).map(t => `<span class="tag">${e(t)}</span>`).join(' ')}</div></div><div class="side-section"><h4>Thông tin khách hàng</h4><p>${e(customer?.email || 'Chưa có email')}</p><p>${e(customer?.address || 'Chưa có địa chỉ')}</p><button class="text-btn" data-action="edit-customer" data-id="${customer?.id}">Chỉnh sửa hồ sơ ${icon('right', 12)}</button></div><div class="side-section"><h4>Đơn hàng</h4>${S.orders.filter(o => o.customerId === customer?.id).map(o => `<p><a href="#orders" data-action="order-detail" data-id="${o.id}">${e(o.code)}</a> · ${money(o.total)}</p>`).join('') || '<p>Chưa có đơn hàng</p>'}${btn('Lên đơn mới', 'new-order', 'plus', 'full soft', customer?.id)}</div><div class="side-section"><h4>Phụ trách</h4><select class="input" id="assignee-select" data-id="${conv.id}"><option value="">Chưa phân công</option>${S.users.filter(u => u.active).map(u => `<option value="${u.id}" ${conv.assignee === u.id ? 'selected' : ''}>${e(u.name)}</option>`).join('')}</select><button class="text-btn" style="margin-top:10px" data-action="pending-chat" data-id="${conv.id}">Chuyển sang đang chờ</button></div>` : ''}</aside></div>`;
 }
 function customersPage() {return title('Khách hàng','',btn('Nhập dữ liệu','import-customers','upload','secondary-head')+btn('Thêm khách hàng','new-customer','plus','primary'))+customerDirectoryHTML();}
@@ -1023,11 +1141,11 @@ function paintCommentDraftMedia(id){
 function chooseUpload() { const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,audio/ogg,audio/mp4'; input.multiple = true; input.onchange = () => uploadFiles([...input.files]); input.click(); }
 async function boot() {
   try {
-    const initialView=stateView(),notificationTarget=initialView==='inbox'?new URLSearchParams(location.search).get('conversation'):'',notificationWindow=notificationTarget?window.__notificationChatWindowPromise:null,initial=await requestState(stateParams(initialView)).then(value=>({value}),error=>({error}));if(initial.error&&![401,403].includes(initial.error.status))throw initial.error;const b=initial.value?.user?{user:initial.value.user}:await api('/bootstrap'); if (b.user) { if(initial.error?.status===403){route='calendar';location.hash='calendar';S=adoptState(await requestState(new URLSearchParams({view:'calendar'})));render();return;}if(initial.error)throw initial.error;S=adoptState(initial.value);const prefetched=window.__notificationChatWindow;if(prefetched?.conversationId===notificationTarget)adoptNotificationChatWindow(notificationTarget,prefetched.data);if(stateView()!==initialView)await refresh();else{updateChatNotifications(S.notifications||[]);render();}if(notificationWindow&&!prefetched)void notificationWindow.then(data=>{if(data&&route==='inbox'&&selectedConversation===notificationTarget&&adoptNotificationChatWindow(notificationTarget,data))render();});document.getElementById('app').dataset.ready='true'; registerTools();queueInboxPrefetch(); const params = new URLSearchParams(location.search); if (params.has('oauth')) { toast(params.get('message') || (params.get('oauth') === 'success' ? 'Đã kết nối tài khoản.' : 'Kết nối thất bại.'), params.get('oauth') !== 'success'); history.replaceState(null, '', location.pathname + location.hash); } return; } $('#app').innerHTML = `<div class="login-screen"><section class="login-story"><div class="brand"><span class="brand-mark">m</span><div class="brand-word">mộc.</div></div><h1>Một nơi cho<br>mọi điều bạn<br>tạo nên.</h1><p>Sáng tạo nội dung, kết nối khách hàng và chăm chút từng đơn hàng. Nhẹ nhàng hơn mỗi ngày.</p><div class="login-art">${thumb({ color: 'sage' })}${thumb({ color: 'sand' })}${thumb({ color: 'peach' })}</div></section><section class="login-form-wrap"><form class="login-form" id="auth-form" data-setup="${b.setup}"><h2>${b.setup ? 'Không gian mới của bạn' : 'Chào mừng trở lại'}</h2><p>${b.setup ? 'Tạo tài khoản chủ hệ thống để bắt đầu.' : 'Đăng nhập để tiếp tục câu chuyện của bạn.'}</p><div class="form-error"></div>${b.setup ? field('Tên của bạn', 'name', '', 'text', 'required autocomplete="name"') + field('Tên workspace', 'workspace', 'Mộc Workspace', 'text', 'required') : ''}${field('Email', 'email', '', 'email', 'required autocomplete="username"')}${field('Mật khẩu' + (b.setup ? ' (tối thiểu 10 ký tự)' : ''), 'password', '', 'password', `required minlength="${b.setup ? 10 : 1}" autocomplete="${b.setup ? 'new-password' : 'current-password'}"`)}${b.setup ? '<label class="check-label"><input name="demo" type="checkbox" checked>Thêm dữ liệu mẫu để trải nghiệm</label><p class="help-text" style="margin-bottom:18px">Kênh mẫu không đăng bài hay gửi tin ra bên ngoài. Bạn có thể bắt đầu với dữ liệu trống bằng cách bỏ chọn.</p>' : ''}<button class="btn primary full" type="submit">${b.setup ? 'Tạo không gian làm việc' : 'Đăng nhập'} ${icon('right', 16)}</button><div class="login-footer"><a href="/terms.html" target="_blank" rel="noopener">Điều khoản sử dụng</a> · <a href="/privacy.html" target="_blank" rel="noopener">Chính sách riêng tư</a></div></form></section></div>`;
+    const initialView=stateView(),notificationTarget=initialView==='inbox'?new URLSearchParams(location.search).get('conversation'):'',notificationWindow=notificationTarget?window.__notificationChatWindowPromise:null,initial=await requestState(stateParams(initialView)).then(value=>({value}),error=>({error}));if(initial.error&&![401,403].includes(initial.error.status))throw initial.error;const b=initial.value?.user?{user:initial.value.user}:await api('/bootstrap'); if (b.user) { if(initial.error?.status===403){route='calendar';location.hash='calendar';S=adoptState(await requestState(new URLSearchParams({view:'calendar'})));render();return;}if(initial.error)throw initial.error;if(pagedConversations(initialView))lastListFetch=Date.now();S=adoptState(initial.value);const prefetched=window.__notificationChatWindow;if(prefetched?.conversationId===notificationTarget)adoptNotificationChatWindow(notificationTarget,prefetched.data);if(stateView()!==initialView)await refresh();else{updateChatNotifications(S.notifications||[]);render();}if(notificationWindow&&!prefetched)void notificationWindow.then(data=>{if(data&&route==='inbox'&&selectedConversation===notificationTarget&&adoptNotificationChatWindow(notificationTarget,data))render();});document.getElementById('app').dataset.ready='true'; registerTools();queueInboxPrefetch(); const params = new URLSearchParams(location.search); if (params.has('oauth')) { toast(params.get('message') || (params.get('oauth') === 'success' ? 'Đã kết nối tài khoản.' : 'Kết nối thất bại.'), params.get('oauth') !== 'success'); history.replaceState(null, '', location.pathname + location.hash); } return; } $('#app').innerHTML = `<div class="login-screen"><section class="login-story"><div class="brand"><span class="brand-mark">m</span><div class="brand-word">mộc.</div></div><h1>Một nơi cho<br>mọi điều bạn<br>tạo nên.</h1><p>Sáng tạo nội dung, kết nối khách hàng và chăm chút từng đơn hàng. Nhẹ nhàng hơn mỗi ngày.</p><div class="login-art">${thumb({ color: 'sage' })}${thumb({ color: 'sand' })}${thumb({ color: 'peach' })}</div></section><section class="login-form-wrap"><form class="login-form" id="auth-form" data-setup="${b.setup}"><h2>${b.setup ? 'Không gian mới của bạn' : 'Chào mừng trở lại'}</h2><p>${b.setup ? 'Tạo tài khoản chủ hệ thống để bắt đầu.' : 'Đăng nhập để tiếp tục câu chuyện của bạn.'}</p><div class="form-error"></div>${b.setup ? field('Tên của bạn', 'name', '', 'text', 'required autocomplete="name"') + field('Tên workspace', 'workspace', 'Mộc Workspace', 'text', 'required') : ''}${field('Email', 'email', '', 'email', 'required autocomplete="username"')}${field('Mật khẩu' + (b.setup ? ' (tối thiểu 10 ký tự)' : ''), 'password', '', 'password', `required minlength="${b.setup ? 10 : 1}" autocomplete="${b.setup ? 'new-password' : 'current-password'}"`)}${b.setup ? '<label class="check-label"><input name="demo" type="checkbox" checked>Thêm dữ liệu mẫu để trải nghiệm</label><p class="help-text" style="margin-bottom:18px">Kênh mẫu không đăng bài hay gửi tin ra bên ngoài. Bạn có thể bắt đầu với dữ liệu trống bằng cách bỏ chọn.</p>' : ''}<button class="btn primary full" type="submit">${b.setup ? 'Tạo không gian làm việc' : 'Đăng nhập'} ${icon('right', 16)}</button><div class="login-footer"><a href="/terms.html" target="_blank" rel="noopener">Điều khoản sử dụng</a> · <a href="/privacy.html" target="_blank" rel="noopener">Chính sách riêng tư</a></div></form></section></div>`;
   } catch (err) { $('#app').innerHTML = empty('Chưa kết nối được máy chủ', e(err.message)) + '<div class="row" style="justify-content:center"><button class="btn primary" data-action="retry-load">Thử tải lại</button></div>'; }
 }
 function registerTools() { if (!document.modelContext?.registerTool) return; try { document.modelContext.registerTool({ name: 'list_local_content', description: 'Read content in the currently authenticated local workspace. Does not publish.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true, untrustedContentHint: true }, execute: async () => { const state=await requestState(new URLSearchParams({view:'workspace'}),S.user.id); return state.contents.map(c => ({ id: c.id, title: c.title, status: contentStatus(c,state) })); } }); } catch { } }
-window.addEventListener('hashchange', () => { routeLoadError=null; route = location.hash.slice(1) || 'dashboard'; filter = route==='comments'&&find('conversations',selectedConversation)?.kind!=='comment'?commentDefaultFilter:'all'; query = ''; render(); });
+window.addEventListener('hashchange', () => { const next=location.hash.slice(1)||'dashboard';if(next!==route){clearTimeout(searchTimer);resetConversationCursor();}routeLoadError=null; route=next; filter = route==='comments'&&find('conversations',selectedConversation)?.kind!=='comment'?commentDefaultFilter:'all'; query = ''; render(); });
 window.addEventListener('online', () => toast('Đã có kết nối mạng.')); window.addEventListener('offline', () => toast('Mất kết nối mạng. Giữ nguyên trang để không mất bản soạn.', true));
 if ('serviceWorker' in navigator){
  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{});
@@ -1146,7 +1264,8 @@ document.addEventListener('click', async event => {
     if (action === 'retry-load') { target.disabled = true; try { await boot(); } finally { target.disabled = false; } return; }
     if (action === 'menu') { document.body.classList.toggle('menu-open'); return; }
     if (action === 'filter') {
-     filter=id;clearTimeout(searchTimer);
+     filter=id;clearTimeout(searchTimer);resetConversationCursor();
+     if(pagedConversations(route)&&S.conversationPage){if(route==='comments')selectedConversation=null;else query='';await refreshConversationList();return;}
      if(route==='comments'){
       const wasSelected=selectedConversation;selectedConversation=null;commentListLimit=150;
       if(!wasSelected&&paintCommentList())return;
@@ -1157,8 +1276,13 @@ document.addEventListener('click', async event => {
      render();return;
     }
     if(action==='clear-comment-search'||action==='clear-comment-filters'){
-     clearTimeout(searchTimer);query='';commentListLimit=150;
+     clearTimeout(searchTimer);query='';commentListLimit=150;resetConversationCursor();
      if(action==='clear-comment-filters'){filter='all';commentTags=[];commentTagsOpen=false;commentChannels=null;const picker=$('#comment-channel-picker');if(picker)picker.open=false;}
+     if(S.conversationPage){
+      const clearingSearch=action==='clear-comment-search',input=$('#page-search');
+      if(clearingSearch&&input){input.value='';input.focus();}
+      await refreshConversationList({search:clearingSearch});return;
+     }
      if(action==='clear-comment-search'){
       const input=$('#page-search');if(input)input.value='';
       if(!paintCommentList())render();
@@ -1260,6 +1384,7 @@ document.addEventListener('click', async event => {
     if (action === 'open-platform') { const urls = { facebook: 'https://www.facebook.com/', facebook_personal: 'https://www.facebook.com/', instagram: 'https://www.instagram.com/', threads: 'https://www.threads.net/', tiktok: 'https://www.tiktok.com/tiktokstudio/upload', youtube: 'https://studio.youtube.com/', zalo: 'https://oa.zalo.me/', zalo_personal: 'https://chat.zalo.me/', x: 'https://x.com/compose/post', reddit: 'https://www.reddit.com/submit', mastodon: 'https://mastodon.social/', tumblr: 'https://www.tumblr.com/', bluesky: 'https://bsky.app/', meta_business: 'https://business.facebook.com/', google_business: 'https://business.google.com/', blogger: 'https://www.blogger.com/', devto: 'https://dev.to/new' }; window.open(urls[id] || 'https://www.facebook.com/', '_blank', 'noopener'); return; }
     if (action === 'retry-publication' || action === 'cancel-publication' || action === 'publish-now') { await api(`/publications/${id}/action`, { method: 'POST', body: { action: action === 'retry-publication' ? 'retry' : action === 'publish-now' ? 'publish_now' : 'cancel' } }); await refresh(); publicationDetail(id); toast(action === 'publish-now' ? 'Đã chuyển tác vụ sang đăng ngay.' : 'Đã cập nhật tác vụ.'); return; }
     if (action === 'delete-remote-publication') { const p = find('publications', id), ch = find('connections', p?.connectionId); if (!p || !ch) return; const unpublish = S.providers[ch.provider]?.deleteMode === 'unpublish'; if (!confirm(unpublish ? `Gỡ bài “${p.title}” khỏi DEV.to công khai và chuyển về bản nháp?` : `Xóa vĩnh viễn bài “${p.title}” trên ${connectionName(ch)}? Thao tác này không thể hoàn tác.`)) return; await api(`/publications/${id}/action`, { method: 'POST', body: { action: 'delete_remote' } }); await refresh(); publicationDetail(id); toast(unpublish ? `Đã gỡ xuất bản bài trên ${connectionName(ch)}.` : `Đã xóa bài trên ${connectionName(ch)}.`); return; }
+    if(action==='conversation-page'){await changeConversationPage(S.conversationPage?.[id]);return;}
     if(action==='more-comments'){commentListLimit+=150;render();return;}
     if(action==='older-chat'){await loadOlderChat(id);return;}
     if(action==='dashboard-order'){await openOrderEditor(id);return;}
@@ -1286,7 +1411,7 @@ document.addEventListener('click', async event => {
       }));
       if(read.size){
         S.conversations=S.conversations.map(c=>read.has(c.id)&&read.get(c.id)?.version>=c.version?{...c,...read.get(c.id)}:c);
-        if(activeThreadId()===id)render();
+        if(S.conversationPage)await refreshInbox(true);else if(activeThreadId()===id)render();
       }
       return;
     }
@@ -1473,12 +1598,12 @@ document.addEventListener('change', async event => {
       if(!value||(kind==='from'?contentLibraryFilters.to&&value>contentLibraryFilters.to:contentLibraryFilters.from&&value<contentLibraryFilters.from)){el.setCustomValidity('Nhập DD/MM/YY hợp lệ, ngày bắt đầu không sau ngày kết thúc.');el.reportValidity();return;}
       el.setCustomValidity('');contentLibraryFilters[kind]=value;render();return;
     }
-    if(el.matches('[data-comment-tag]')){commentListLimit=150;commentTags=[...el.closest('.comment-tag-filter').querySelectorAll('[data-comment-tag]:checked')].map(x=>x.value);commentTagsOpen=true;render();return;}
+    if(el.matches('[data-comment-tag]')){commentListLimit=150;commentTags=[...el.closest('.comment-tag-filter').querySelectorAll('[data-comment-tag]:checked')].map(x=>x.value);commentTagsOpen=true;resetConversationCursor();if(S.conversationPage)await refreshConversationList();else render();return;}
     if(el.id==='comment-library-upload'){for(const file of [...el.files])await uploadCommentAsset(file);closeModal();return;}
     if(el.matches('[data-calendar-channel],[data-calendar-channels-all]')){const picker=el.closest('.calendar-channel-filter');if(el.hasAttribute('data-calendar-channels-all'))picker.querySelectorAll('[data-calendar-channel]').forEach(b=>b.checked=el.checked);const ids=[...picker.querySelectorAll('[data-calendar-channel]:checked')].map(b=>b.dataset.calendarChannel);calendarChannels=ids.length===S.connections.length?null:ids;render();const next=document.querySelector('.calendar-channel-filter');next.open=true;next.querySelector('[data-calendar-channels-all]').indeterminate=calendarChannels!==null&&calendarChannels.length>0;return;}
     if(el.matches('[data-calendar-type],[data-calendar-all]')){const picker=el.closest('.calendar-filter');if(el.hasAttribute('data-calendar-all'))picker.querySelectorAll('[data-calendar-type]').forEach(b=>b.checked=el.checked);calendarSelection=[...picker.querySelectorAll('[data-calendar-type]:checked')].map(b=>b.dataset.calendarType);render();const next=document.querySelector('.calendar-filter');if(next){next.open=true;const all=next.querySelector('[data-calendar-all]');all.indeterminate=calendarSelection.length>0&&calendarSelection.length<4;}return;}
     if (el.id === 'content-upload') { await uploadFiles([...el.files], true); el.value = ''; return; }
-    if(el.matches('[data-comment-channel]')){commentListLimit=150;commentChannels=toggleCommentChannel(commentChannels,availableCommentChannels(S.connections),el.dataset.commentChannel,el.checked);selectedConversation=null;render();return;}
+    if(el.matches('[data-comment-channel]')){commentListLimit=150;commentChannels=toggleCommentChannel(commentChannels,availableCommentChannels(S.connections),el.dataset.commentChannel,el.checked);selectedConversation=null;resetConversationCursor();if(S.conversationPage)await refreshConversationList();else render();return;}
     if (el.id === 'comment-upload') { await uploadCommentAsset(el.files[0]); el.value = ''; return; }
     if (el.name === 'provider' && modalKind === 'connections') { $('#provider-hint').innerHTML = e(S.providers[el.value].hint) + (el.value === 'zalo_personal' ? ` <a href="#" data-action="toggle-zalo-guide" style="color:var(--primary);text-decoration:none" title="Xem hướng dẫn chi tiết">${icon("help", 15)}</a>` : ''); const g = $('#zalo-guide-content'); if (g) g.style.display = 'none'; }
     if (el.name === 'mode' && modalKind === 'connections') $('.api-fields').classList.toggle('hidden', el.value !== 'api');
@@ -1495,11 +1620,16 @@ let searchTimer; document.addEventListener('input', event => {
   const el = event.target;
   if(route==='comments'&&el.matches('#reply-form textarea')){commentDrafts.set(el.form.dataset.id,el.value);updateCommentSend(el.form);}
   if (el.id === 'page-search') {
-   query=el.value;if(route==='comments')commentListLimit=150;
+   if(!pagedConversations(route)||!S.conversationPage)query=el.value;
+   if(route==='comments')commentListLimit=150;
    clearTimeout(searchTimer);
    const searchRoute=route;
    searchTimer=setTimeout(()=>{
     if(searchRoute!==route)return;
+    if(pagedConversations(route)&&S.conversationPage){
+     if(query.trim()===el.value.trim()&&snapshotRequestKeys.get(S)===snapshotCacheKey(stateParams(route)))return;
+     query=el.value;resetConversationCursor();void refreshConversationList({search:true});return;
+    }
     if(route==='comments'&&paintCommentList()||route==='inbox'&&paintInboxList())return;
     render();
     const input=$('#page-search');
@@ -1521,18 +1651,18 @@ document.addEventListener('keydown', event => {
     navigate('content',keyword);
   }
 });
-let backgroundPollAt=0;
-setInterval(async () => { if(realtimeConnected()&&Date.now()-backgroundPollAt<45000)return;if (!S?.conversations || stateLoads || Date.now() < stateRetryAfter || document.hidden || document.body.dataset.mediaUploading || $('.modal') || document.activeElement?.matches('input,textarea,select') ||route==='phacdo')return; backgroundPollAt=Date.now();try { await (route==='inbox'?refreshInbox():refreshBackground()); } catch { } }, 15000);
+let backgroundPollAt=Date.now();
+setInterval(async () => { if(realtimeConnected()&&Date.now()-backgroundPollAt<45000)return;if (!S?.conversations || stateLoads || Date.now() < stateRetryAfter || document.hidden || document.body.dataset.mediaUploading || $('.modal') || document.activeElement?.matches('input,textarea,select') ||route==='phacdo')return; backgroundPollAt=Date.now();try { await (pagedConversations(route)?refreshInbox():refreshBackground()); } catch { } }, 15000);
 initDeviceNotifications({ getS: () => S, api, toast, openSettings: () => { closeModal(); filter = 'notifications'; route = 'settings'; history.replaceState(null, '', '#settings'); document.body.classList.remove('menu-open'); render(); } });
 initQuickReplies({ get state() { return S; }, api, refresh, render, modal, closeModal, toast });
 initConversationTags({ get state() { return S; }, api, refresh, render, modal, closeModal, toast });
 initCustomerDirectory({get state(){return S;},api,refresh,render,modal,closeModal,toast,openConversation:id=>{selectedConversation=id;route='inbox';location.hash='inbox';render();}});
-initCare({ get state() { return S; }, route:()=>route, api, refresh, refreshInbox, syncRealtimeState:()=>{void refreshLiveInbox();queueInboxRefresh();}, refreshBackground, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
+initCare({ get state() { return S; }, route:()=>route, api, refresh, refreshInbox, syncRealtimeState:(event)=>{void refreshLiveInbox();if(event!=='open'||Date.now()-lastListFetch>1200)queueInboxRefresh();}, refreshBackground, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
 initStudentCareSettings({ get state() { return S; }, api, refresh, toast, modal, closeModal });
 initCopy({ get state() { return S; }, api, refresh, render, modal, closeModal, toast, openContent: id => contentModal(id) });
 initCommerce({get state(){return S;},route:()=>route,api,refresh,render,modal,closeModal,toast});
 initShipping({ chatMessages, avatar, get state() { return S; }, route: () => route, api, refresh, render, modal, closeModal, toast, openConversation:id=>{selectedConversation=id;route='inbox';location.hash='inbox';render();} });
-const loadInbox = initInbox({ get state() { return S; }, route: () => route, api, refresh, refreshLiveInbox, loadFullChat, loadChatResources, chatResourcesReady, removeConversations, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
+const loadInbox = initInbox({ get state() { return S; }, route: () => route, api, refresh, refreshLiveInbox, loadFullChat, loadChatResources, chatResourcesReady, removeConversations, reloadFilters:()=>{resetConversationCursor();return refreshConversationList();}, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
 
 initMedia({ get state() { return S; }, api, refresh, render, modal, closeModal, toast, newPost: id => { contentModal(); draftAssets = [id]; syncContentType(find('assets', id)); $('#upload-list').innerHTML = assetPreviews(); $('#preview-media').innerHTML = composerCover({ assets: draftAssets }); }, attachChat: (c, id) => { selectedConversation = c; route = 'inbox'; location.hash = 'inbox'; attachLibraryMedia(c, id); render(); } });
 initBot({ get state() { return S; }, route: () => route, api, refresh, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
@@ -1547,6 +1677,7 @@ boot();
 // Passive notification updates must never open details or replay a backlog of toasts.
 // The bell and device badge remain live; the user opens the notification list explicitly.
 function unreadDeviceConversations(state){
+ if(state.conversationPage)return state.unreadDeviceConversations||0;
  const ids=new Set(state.notificationConversationIds);
  return state.conversations.filter(c=>c.unread&&ids.has(c.id)).length;
 }
@@ -1567,7 +1698,7 @@ setInterval(async()=>{if(!S?.user||pollingNotifications||document.hidden||Date.n
 
 async function enhanceCommentStatus(){
  if(route!=='comments'||commentSyncLoading)return;commentSyncLoading=true;
- try{if(Date.now()-commentSyncAt>5000){commentSyncRows=await api('/comments/status');commentSyncAt=Date.now();}
+ try{if(Date.now()-commentSyncAt>30000){commentSyncRows=await api('/comments/status');commentSyncAt=Date.now();}
  const picker=$('#comment-channel-picker');if(!picker)return;
  const warning=$('.comment-sync-warning'),failed=commentSyncRows.filter(row=>['error','warning'].includes(row.status)&&(commentChannels===null||commentChannels.includes(row.id)));
  if(warning){
@@ -1629,7 +1760,7 @@ async function runCommentAction(action,id,run){
  const key=commentActionKey(action,id);
  commentActionPending.add(key);if(route==='comments')render();
  try{await run();}
- finally{commentActionPending.delete(key);if(route==='comments')render();}
+ finally{commentActionPending.delete(key);if(route==='comments'){render();if(S.conversationPage)queueInboxRefresh();}}
 }
 function updateCommentSend(form=$('#reply-form')){
  if(route!=='comments'||!form)return;
@@ -1669,7 +1800,7 @@ async function sendCommentDraft(form,data){
   }
   toast(err.message,true);
  }
- finally{commentSending.delete(c.id);paintCommentSend();void refreshLiveInbox();}
+ finally{commentSending.delete(c.id);paintCommentSend();void refreshLiveInbox();queueInboxRefresh();}
 }
 const commentLikePending=new Set();let commentReactionSuppress=0,commentReactionHold=null;
 async function toggleCommentLike(id){const m=S.messages.find(m=>m.id===id);if(!m||m.deletedAt||commentLikePending.has(id)||commentBusy('delete-comment',id))return;const before={...m};commentLikePending.add(id);Object.assign(m,commentLikeState(m,!m.liked));render();try{const updated=await api(`/messages/${id}/react`,{method:'POST',body:{like:m.liked}});const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,updated);}catch(err){const current=S.messages.find(x=>x.id===id);if(current)Object.assign(current,before);toast(err.message,true);}finally{commentLikePending.delete(id);render();}}
