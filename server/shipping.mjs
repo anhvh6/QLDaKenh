@@ -23,7 +23,7 @@ export async function importVtpOrder(accountId,tracking,request=vtpRequest){
  const a=account(accountId);if(!/^[-A-Za-z0-9]{1,100}$/.test(tracking))fail('Mã vận đơn không hợp lệ.');
  let p=await request(a.environment,'/v2/order/detail-v2',{token:secret(accountSecret(a.id)).token,method:'GET',query:{o:tracking}});
  if(!p||String(p.ORDER_NUMBER)!==tracking||!p.RECEIVER_FULLNAME)fail('Hãng chưa trả đúng chi tiết vận đơn '+tracking+'.');
- if(!a.inventories?.length||!a.inventories.some(i=>String(i.groupaddressId)===String(p.GROUPADDRESS_ID)))fail('Vận đơn không thuộc kho của tài khoản đang kết nối.');
+ if(!a.inventories?.length||!a.inventories.some(i=>String(i.groupaddressId)===String(p.GROUPADDRESS_ID))){const own=all('shipments').some(s=>s.accountId===a.id&&s.tracking===tracking);if(!own)fail('Vận đơn không thuộc kho của tài khoản đang kết nối.');}
  return transaction(()=>{
   const old=all('carrier_orders').find(o=>o.accountId===a.id&&o.tracking===tracking);
   const at=providerDate(p.ORDER_STATUSDATE),older=old?.carrierUpdatedAt&&at&&at<old.carrierUpdatedAt;
