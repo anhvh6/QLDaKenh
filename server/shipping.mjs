@@ -26,13 +26,25 @@ export async function importVtpOrder(accountId,tracking,request=vtpRequest){
  if(!a.inventories?.length||!a.inventories.some(i=>String(i.groupaddressId)===String(p.GROUPADDRESS_ID))){const own=all('shipments').some(s=>s.accountId===a.id&&s.tracking===tracking);if(!own)fail('Vận đơn không thuộc kho của tài khoản đang kết nối.');}
  return transaction(()=>{
   const old=all('carrier_orders').find(o=>o.accountId===a.id&&o.tracking===tracking);
-  const at=providerDate(p.ORDER_STATUSDATE),older=old?.carrierUpdatedAt&&at&&at<old.carrierUpdatedAt;
+  const linked=all('shipments').find(s=>s.accountId===a.id&&s.tracking===tracking);
+  const at=providerDate(p.ORDER_STATUSDATE),code=Number(p.ORDER_STATUS);
+  const event=at&&Number.isInteger(code)?{id:'detail:'+tracking+':'+at+(code===107?':107':''),occurred_at:at,received_at:now(),status_code:code}:null;
+  const cancelled=old?.status==='cancelled'?old:linked?.status==='cancelled'?linked:null;
+  const current=cancelled||(old?.carrierUpdatedAt&&at&&at<old.carrierUpdatedAt?old:null);
+  const carrierState=current?{
+   status:current.status,carrierStatus:current.carrierStatus,carrierStatusName:current.carrierStatusName,
+   carrierUpdatedAt:current.carrierUpdatedAt,carrierData:current.carrierData
+  }:{
+   status:mappedStatus(code)||'unknown',carrierStatus:code,
+   carrierStatusName:carrierEventName(code,p)||(old?.carrierStatus===code?old.carrierStatusName:''),
+   carrierUpdatedAt:at
+  };
   const dataRestricted=/\*/.test(String(p.RECEIVER_PHONE||'')+String(p.RECEIVER_ADDRESS||''))||Number(p.MONEY_TOTAL)<0;
   // A restricted detail response masks personal fields and uses -1 for amounts.
   p={...p,RECEIVER_PHONE:carrierText(p.RECEIVER_PHONE)||old?.phone||'',RECEIVER_ADDRESS:carrierText(p.RECEIVER_ADDRESS)||old?.address||'',MONEY_COLLECTION:carrierAmount(p.MONEY_COLLECTION)??old?.cod??null,MONEY_TOTAL:carrierAmount(p.MONEY_TOTAL)??old?.fee??null,PRODUCT_PRICE:carrierAmount(p.PRODUCT_PRICE)??old?.declaredValue??null};
-  const row=put('carrier_orders',{...old,id:old?.id||uid('carrier-order'),accountId:a.id,tracking,reference:p.ORDER_REFERENCE||old?.reference||'',source:'viettelpost',receiverName:p.RECEIVER_FULLNAME,phone:p.RECEIVER_PHONE||'',address:p.RECEIVER_ADDRESS||'',productName:p.PRODUCT_NAME||'',quantity:Number(p.PRODUCT_QUANTITY)||0,weight:Number(p.PRODUCT_WEIGHT)||0,declaredValue:carrierAmount(p.PRODUCT_PRICE),cod:carrierAmount(p.MONEY_COLLECTION),fee:carrierAmount(p.MONEY_TOTAL),dataRestricted,service:p.ORDER_SERVICE||'',note:p.ORDER_NOTE||'',createdAt:providerDate(p.ORDER_SYSTEMDATE)||old?.createdAt||now(),carrierStatus:older?old.carrierStatus:Number(p.ORDER_STATUS),status:older?old.status:mappedStatus(p.ORDER_STATUS)||'unknown',carrierUpdatedAt:older?old.carrierUpdatedAt:at,carrierData:older?old.carrierData:p,syncedAt:now()});
-  const linked=all('shipments').find(s=>s.accountId===a.id&&s.tracking===tracking);
-  if(linked&&at&&Number.isInteger(Number(p.ORDER_STATUS)))applyEvent(linked,{id:'detail:'+tracking+':'+at,occurred_at:at,received_at:now(),status_code:Number(p.ORDER_STATUS),payload:JSON.stringify(p)});
+  const history=event&&code===107?withCarrierEvent(old,carrierHistoryEntry(event,p)):old?.history;
+  const row=put('carrier_orders',{...old,id:old?.id||uid('carrier-order'),accountId:a.id,tracking,reference:p.ORDER_REFERENCE||old?.reference||'',source:'viettelpost',receiverName:p.RECEIVER_FULLNAME,phone:p.RECEIVER_PHONE||'',address:p.RECEIVER_ADDRESS||'',productName:p.PRODUCT_NAME||'',quantity:Number(p.PRODUCT_QUANTITY)||0,weight:Number(p.PRODUCT_WEIGHT)||0,declaredValue:carrierAmount(p.PRODUCT_PRICE),cod:carrierAmount(p.MONEY_COLLECTION),fee:carrierAmount(p.MONEY_TOTAL),dataRestricted,service:p.ORDER_SERVICE||'',note:p.ORDER_NOTE||'',createdAt:providerDate(p.ORDER_SYSTEMDATE)||old?.createdAt||now(),carrierData:p,...carrierState,history,syncedAt:now()});
+  if(linked&&event)applyEvent(linked,{...event,payload:JSON.stringify(p)});
   replayEvents(a.id,tracking);return {row:get('carrier_orders',row.id),created:!old};
  });
 }
@@ -152,18 +164,29 @@ export function receiveVtpWebhook(id,headers,payload){
  transaction(()=>{db.prepare('INSERT OR IGNORE INTO shipping_events VALUES(?,?,?,?,?,?,?,?,0)').run(eventId,id,tracking,String(p.ORDER_REFERENCE||'').slice(0,100),Number(p.ORDER_STATUS),date,now(),JSON.stringify(p));const unknown=all('shipments').find(s=>s.accountId===id&&s.reference===p.ORDER_REFERENCE&&s.status==='unknown');if(unknown)recoverShipmentFromWebhook(unknown,tracking);replayEvents(id,tracking);});
  return {status:200,error:false,message:'OK'};
 }
+function carrierEventName(code,p){return p.STATUS_NAME||(code===107?'Đối tác yêu cầu hủy qua API':'');}
+function carrierHistoryEntry(event,p){
+ return {eventId:event.id,at:event.occurred_at,name:carrierEventName(event.status_code,p),carrierStatus:event.status_code,location:p.LOCATION_CURRENTLY||p.LOCALION_CURRENTLY||'',note:p.NOTE||''};
+}
+function withCarrierEvent(record,entry){
+ return [...(record?.history||[]).filter(h=>h.eventId!==entry.eventId),entry];
+}
+function applyCarrierOrderEvent(o,event){
+ const p=JSON.parse(event.payload),entry=carrierHistoryEntry(event,p);
+ const next=mappedStatus(event.status_code),terminal=o.status==='returned'||o.status==='cancelled'||o.status==='delivered'&&!['returning','returned','delivered'].includes(next);
+ const newer=(!o.carrierUpdatedAt||event.occurred_at>=o.carrierUpdatedAt)&&!terminal;
+ put('carrier_orders',{...o,history:withCarrierEvent(o,entry),...(newer?{status:next||o.status,carrierStatus:event.status_code,carrierStatusName:entry.name,carrierUpdatedAt:event.occurred_at,carrierData:{...o.carrierData,...p},location:entry.location}: {})});
+}
 function replayEvents(accountId,tracking){for(const event of db.prepare('SELECT * FROM shipping_events WHERE account_id=? AND tracking=? AND applied=0 ORDER BY occurred_at,received_at').all(accountId,tracking)){
  const s=all('shipments').find(s=>s.accountId===accountId&&s.tracking===tracking),o=all('carrier_orders').find(o=>o.accountId===accountId&&o.tracking===tracking);if(!s&&!o)continue;
  if(s)applyEvent(s,event);
- if(o){const p=JSON.parse(event.payload),h={eventId:event.id,at:event.occurred_at,name:p.STATUS_NAME||'',carrierStatus:event.status_code,location:p.LOCATION_CURRENTLY||p.LOCALION_CURRENTLY||'',note:p.NOTE||''};const history=[...(o.history||[]),h];
-  const next=mappedStatus(event.status_code),terminal=o.status==='returned'||o.status==='cancelled'||o.status==='delivered'&&!['returning','returned','delivered'].includes(next);
-  const newer=(!o.carrierUpdatedAt||event.occurred_at>=o.carrierUpdatedAt)&&!terminal;put('carrier_orders',{...o,history,...(newer?{status:next||o.status,carrierStatus:event.status_code,carrierStatusName:p.STATUS_NAME||'',carrierUpdatedAt:event.occurred_at,carrierData:{...o.carrierData,...p},location:h.location}: {})});}
+ if(o)applyCarrierOrderEvent(o,event);
  db.prepare('UPDATE shipping_events SET applied=1 WHERE id=?').run(event.id);
 }}
-function applyEvent(s,event){const p=JSON.parse(event.payload),at=event.occurred_at,status=mappedStatus(event.status_code),history=[...(s.history||[]).filter(h=>h.eventId!==event.id),{eventId:event.id,at,receivedAt:event.received_at,status:status||s.status,carrierStatus:event.status_code,name:p.STATUS_NAME||'',location:p.LOCATION_CURRENTLY||p.LOCALION_CURRENTLY||'',note:p.NOTE||''}];
+function applyEvent(s,event){const p=JSON.parse(event.payload),at=event.occurred_at,status=mappedStatus(event.status_code),entry=carrierHistoryEntry(event,p),history=withCarrierEvent(s,{...entry,receivedAt:event.received_at,status:status||s.status});
  if(s.carrierUpdatedAt&&at<s.carrierUpdatedAt){put('shipments',{...s,history});return;}
  if(status&&status!==s.status&&(s.status==='returned'||s.status==='cancelled'||(s.status==='delivered'&&!['returning','returned'].includes(status)))){put('shipments',{...s,history});return;}
- let next={...s,history,carrierUpdatedAt:at,carrierStatus:event.status_code,carrierStatusName:p.STATUS_NAME||'',location:p.LOCATION_CURRENTLY||p.LOCALION_CURRENTLY||'',courier:{name:p.EMPLOYEE_NAME||'',phone:p.EMPLOYEE_PHONE||''},expectedDelivery:p.EXPECTED_DELIVERY_DATE||p.EXPECTED_DELIVERY||'',proof:p.POD||null,carrierData:p};
+ let next={...s,history,carrierUpdatedAt:at,carrierStatus:event.status_code,carrierStatusName:entry.name,location:entry.location,courier:{name:p.EMPLOYEE_NAME||'',phone:p.EMPLOYEE_PHONE||''},expectedDelivery:p.EXPECTED_DELIVERY_DATE||p.EXPECTED_DELIVERY||'',proof:p.POD||null,carrierData:p};
  if(p.MONEY_TOTAL!==null&&p.MONEY_TOTAL!==undefined&&Number.isFinite(Number(p.MONEY_TOTAL))&&Number(p.MONEY_TOTAL)>=0)next.fee=Number(p.MONEY_TOTAL);
  if(status&&!(s.status==='returned'||s.status==='cancelled'||(s.status==='delivered'&&!['returning','returned'].includes(status))))next.status=status;put('shipments',next);const o=get('orders',s.orderId);if(!o)return;
  // Carrier delivery events never book a payment or restock returned goods.
@@ -226,7 +249,30 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
    replayEvents(s.accountId,tracking);audit(user.id,'shipping_reconciled',s.id,{tracking,verified:true,verificationSource:input.fileBase64?'carrier-detail-and-owner-export':'carrier-detail'});return get('shipments',s.id);
   });
  }
- const cancel=path.match(/^\/api\/shipping\/shipments\/([^/]+)\/cancel$/);if(cancel&&method==='POST'){const s=get('shipments',cancel[1]);if(!s)fail('Không tìm thấy vận đơn.',404);shippingAccess(user,get('orders',s.orderId));if(s.carrier!=='viettelpost'||s.status!=='pickup_pending'||!s.tracking)fail('Chỉ yêu cầu hủy khi hãng chưa lấy hàng.');if(s.cancelRequestedAt&&now()-s.cancelRequestedAt<60000)fail('Đã yêu cầu hủy. Chờ hãng cập nhật.',409);const a=account(s.accountId);await request(a.environment,'/v2/order/UpdateOrder',{token:secret(accountSecret(a.id)).token,body:{TYPE:4,ORDER_NUMBER:s.tracking,NOTE:required(input.note,'Lý do hủy',300)}});audit(user.id,'shipping_cancel_requested',s.id);return put('shipments',{...get('shipments',s.id),cancelRequestedAt:now()});}
+ const cancel=path.match(/^\/api\/shipping\/shipments\/([^/]+)\/cancel$/);if(cancel&&method==='POST'){
+  const s=get('shipments',cancel[1]);if(!s)fail('Không tìm thấy vận đơn.',404);
+  shippingAccess(user,get('orders',s.orderId));
+  if(s.carrier!=='viettelpost'||s.status!=='pickup_pending'||!s.tracking)fail('Chỉ yêu cầu hủy khi hãng chưa lấy hàng.');
+  if(s.cancelRequestedAt&&now()-s.cancelRequestedAt<60000)fail('Đã yêu cầu hủy. Chờ hãng cập nhật.',409);
+  const a=account(s.accountId),note=required(input.note,'Lý do hủy',300);
+  const response=await request(a.environment,'/v2/order/UpdateOrder',{token:secret(accountSecret(a.id)).token,body:{TYPE:4,ORDER_NUMBER:s.tracking,NOTE:note},fullResponse:true});
+  return transaction(()=>{
+   const receivedAt=now();
+   const current=put('shipments',{...get('shipments',s.id),cancelRequestedAt:receivedAt});
+   audit(user.id,'shipping_cancel_requested',s.id);
+   // The adapter only returns status 203 for a confirmed TYPE 4 cancellation.
+   if(Number(response?.status)===203&&current.status!=='cancelled'){
+    const carrierOrder=all('carrier_orders').find(o=>o.accountId===s.accountId&&o.tracking===s.tracking);
+    // UpdateOrder reports no event time. Keep the last known carrier timestamp if it is ahead of our clock.
+    const at=[receivedAt,current.carrierUpdatedAt,carrierOrder?.carrierUpdatedAt].filter(Boolean).sort().at(-1);
+    const payload={...current.carrierData,ORDER_NUMBER:s.tracking,ORDER_REFERENCE:s.reference,ORDER_STATUS:203,ORDER_STATUSDATE:at,STATUS_NAME:'Đơn hàng đã hủy!',NOTE:note};
+    const event={id:'cancel-ack:'+s.id,occurred_at:at,received_at:receivedAt,status_code:203,payload:JSON.stringify(payload)};
+    applyEvent(current,event);
+    if(carrierOrder&&get('shipments',s.id).status==='cancelled')applyCarrierOrderEvent(carrierOrder,event);
+   }
+   return get('shipments',s.id);
+  });
+ }
  if(path==='/api/shipping/quote'&&method==='POST'&&input.accountId){
   permission(user,'orders');
   const a=account(input.accountId),from=sender(a.sender||{}),token=secret(accountSecret(a.id)).token;

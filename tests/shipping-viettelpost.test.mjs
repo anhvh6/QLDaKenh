@@ -205,36 +205,119 @@ test('definite rejection permits an explicit retry using the same reference',asy
 test('validates address, available COD, revision, and staff access before calling provider',async()=>{const o=newOrder(),noCall=async()=>{throw Error('Should never call');};await assert.rejects(dispatchShipment(owner,o.id,{...body(o),version:999},noCall),/đã thay đổi/);await assert.rejects(dispatchShipment({id:'outsider',role:'support'},o.id,body(o),noCall),/phân công/);assert.equal(get('orders',o.id).status,'draft');});
 test('webhooks authenticate, deduplicate, preserve order chronology and dispatch inventory once',async()=>{const o=newOrder(),s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'events-'+fixtureTracking(o)}));const before=get('products','vtp-product').stock;assert.throws(()=>receiveVtpWebhook(account.id,{}, {...event(s,200),TOKEN:'wrong'}),/xác thực/);const p=event(s,200);receiveVtpWebhook(account.id,{},p);receiveVtpWebhook(account.id,{},p);assert.equal(get('products','vtp-product').stock,before-2);receiveVtpWebhook(account.id,{},event(s,501,'09/10/2026 16:00:00'));assert.equal(get('orders',o.id).status,'delivered');assert.equal(get('orders',o.id).paid,o.total);assert.equal(all('payments').filter(p=>p.orderId===o.id).length,1);receiveVtpWebhook(account.id,{},event(s,300,'09/10/2026 14:00:00'));assert.equal(get('shipments',s.id).status,'delivered');assert.equal(get('products','vtp-product').stock,before-2);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM shipping_events WHERE tracking=?').get(s.tracking).n,3);assert.throws(()=>shipmentAction(owner,s.id,{status:'returned'}),/nhận từ hãng/);});
 test('carrier return waits for staff inspection and does not automatically restock',async()=>{const o=newOrder(),s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'return-'+fixtureTracking(o)}));receiveVtpWebhook(account.id,{},event(s,200));const before=get('products','vtp-product').stock;receiveVtpWebhook(account.id,{},event(s,504,'09/10/2026 17:00:00'));assert.equal(get('orders',o.id).status,'return_pending_check');assert.equal(get('products','vtp-product').stock,before);orderAction(owner,o.id,{action:'return',items:[{productId:'vtp-product',quantity:2,restock:true}],reason:'Đã kiểm hàng'});assert.equal(get('products','vtp-product').stock,before+2);});
-test('Viettel Post cancellation status codes map to cancelled',()=>{
+test('Viettel Post distinguishes a cancellation request from confirmed cancellation',()=>{
+ for(const code of [107,'107'])assert.equal(mappedStatus(code),'pickup_pending');
  for(const code of [101,201,203,'203'])assert.equal(mappedStatus(code),'cancelled');
 });
 
-test('UpdateOrder acknowledges an already-cancelled shipment and webhook 203 releases stock once',async()=>{
+const refreshCancellationStatus=(s,detail)=>shippingRoute('/api/shipping/shipments/'+s.id+'/refresh','POST',{},owner,
+ (env,path,options)=>vtpRequest(env,path,{...options,fetcher:async(href,request)=>{
+  const url=new URL(href);
+  assert.equal(url.pathname,'/v2/order/detail-v2');
+  assert.equal(url.searchParams.get('o'),s.tracking);
+  assert.equal(request.method,'GET');
+  return Response.json({status:200,data:{...detail,GROUPADDRESS_ID:42,RECEIVER_FULLNAME:'Khách QA'}});
+ }}));
+
+test('UpdateOrder 203 confirms cancellation immediately and later 107 events cannot overwrite it',async()=>{
  const o=newOrder();
  const s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'cancel-'+fixtureTracking(o)}));
  const {reserved,stock}=get('products','vtp-product');
+ await refreshCancellationStatus(s,{...event(s,107).DATA,STATUS_NAME:undefined});
  const note='Khách hủy';
- const requested=await shippingRoute('/api/shipping/shipments/'+s.id+'/cancel','POST',{note},owner,
+ const confirmed=await shippingRoute('/api/shipping/shipments/'+s.id+'/cancel','POST',{note},owner,
   (env,path,options)=>vtpRequest(env,path,{...options,fetcher:async(url,{body})=>{
    assert.equal(new URL(url).pathname,'/v2/order/UpdateOrder');
    assert.deepEqual(JSON.parse(body),{TYPE:4,ORDER_NUMBER:s.tracking,NOTE:note});
    return Response.json({status:203,error:true,message:'Đơn hàng đã hủy!'.normalize('NFD')});
   }}));
- assert.ok(requested.cancelRequestedAt);
- assert.equal(requested.status,'pickup_pending');
- assert.equal(get('orders',o.id).status,'confirmed');
- assert.equal(get('products','vtp-product').reserved,reserved);
+ assert.ok(confirmed.cancelRequestedAt);
+ assert.equal(confirmed.status,'cancelled');
+ assert.equal(confirmed.carrierStatus,203);
+ assert.equal(confirmed.history.at(-1).name,'Đơn hàng đã hủy!');
+ assert.equal(get('orders',o.id).status,'cancelled');
+ assert.equal(get('orders',o.id).shippingState,'cancelled');
+ assert.equal(get('products','vtp-product').reserved,reserved-2);
+ assert.equal(all('carrier_orders').find(row=>row.tracking===s.tracking).status,'cancelled');
 
- const cancelled=event(s,203);
+ const later=new Date(Date.parse(confirmed.carrierUpdatedAt)+1000).toISOString();
+ receiveVtpWebhook(account.id,{},event(s,107,later));
+ await refreshCancellationStatus(s,{...event(s,107,later).DATA,STATUS_NAME:undefined});
+ assert.equal(get('shipments',s.id).carrierStatusName,'Đơn hàng đã hủy!');
+ assert.equal(get('shipments',s.id).carrierUpdatedAt,confirmed.carrierUpdatedAt);
+ const carrierOrder=all('carrier_orders').find(row=>row.tracking===s.tracking);
+ assert.equal(carrierOrder.status,'cancelled');
+ assert.equal(carrierOrder.carrierStatus,203);
+ const cancelled=event(s,203,later);
  receiveVtpWebhook(account.id,{},cancelled);
  receiveVtpWebhook(account.id,{},cancelled);
- receiveVtpWebhook(account.id,{},event(s,200,'09/10/2026 16:00:00'));
  assert.equal(get('shipments',s.id).status,'cancelled');
  assert.equal(get('shipments',s.id).carrierStatus,203);
  assert.equal(get('orders',o.id).status,'cancelled');
  assert.equal(get('orders',o.id).shippingState,'cancelled');
  assert.equal(get('products','vtp-product').reserved,reserved-2);
  assert.equal(get('products','vtp-product').stock,stock);
+ assert.equal(all('stock').filter(row=>row.type==='release'&&row.orderId===o.id).length,1);
+});
+
+test('a normal UpdateOrder 200 waits through status 107 until webhook 101 or 201 confirms cancellation',async()=>{
+ for(const code of [101,201]){
+  const o=newOrder();
+  const s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'pending-cancel-'+fixtureTracking(o)}));
+  const {reserved,stock}=get('products','vtp-product');
+  const requested=await shippingRoute('/api/shipping/shipments/'+s.id+'/cancel','POST',{note:'Khách hủy'},owner,
+   (env,path,options)=>vtpRequest(env,path,{...options,fetcher:async()=>Response.json({
+    status:200,error:false,message:'OK',data:{status:203}
+   })}));
+  assert.ok(requested.cancelRequestedAt);
+  assert.equal(requested.status,'pickup_pending');
+  assert.equal(get('orders',o.id).status,'confirmed');
+  assert.equal(get('products','vtp-product').reserved,reserved);
+
+  const pending=event(s,107);
+  pending.DATA.STATUS_NAME='Đối tác yêu cầu hủy qua API';
+  pending.DATA.NOTE='Đối tác hủy đơn';
+  const refreshed=await refreshCancellationStatus(s,{...pending.DATA,STATUS_NAME:undefined});
+  assert.equal(refreshed.status,'pickup_pending');
+  assert.equal(refreshed.carrierStatus,107);
+  assert.equal(refreshed.carrierStatusName,pending.DATA.STATUS_NAME);
+  assert.equal(refreshed.carrierUpdatedAt,providerDate(pending.DATA.ORDER_STATUSDATE));
+  assert.equal(refreshed.history.at(-1).name,pending.DATA.STATUS_NAME);
+  assert.equal(refreshed.history.at(-1).note,pending.DATA.NOTE);
+  const carrierOrder=all('carrier_orders').find(row=>row.tracking===s.tracking);
+  assert.equal(carrierOrder.status,'pickup_pending');
+  assert.equal(carrierOrder.carrierStatusName,pending.DATA.STATUS_NAME);
+  assert.equal(carrierOrder.history.at(-1).name,pending.DATA.STATUS_NAME);
+
+  pending.DATA.ORDER_STATUSDATE='09/10/2026 15:01:00';
+  receiveVtpWebhook(account.id,{},pending);
+  const webhookShipment=get('shipments',s.id);
+  assert.equal(webhookShipment.status,'pickup_pending');
+  assert.equal(webhookShipment.carrierUpdatedAt,providerDate(pending.DATA.ORDER_STATUSDATE));
+  assert.equal(webhookShipment.history.at(-1).name,pending.DATA.STATUS_NAME);
+  assert.equal(get('orders',o.id).shippingState,'pickup_pending');
+  assert.equal(get('products','vtp-product').reserved,reserved);
+
+  receiveVtpWebhook(account.id,{},event(s,code,'09/10/2026 15:02:00'));
+  assert.equal(get('shipments',s.id).status,'cancelled');
+  assert.equal(get('shipments',s.id).carrierStatus,code);
+  assert.equal(get('orders',o.id).status,'cancelled');
+  assert.equal(get('products','vtp-product').reserved,reserved-2);
+  assert.equal(get('products','vtp-product').stock,stock);
+ }
+});
+
+test('UpdateOrder 203 respects shipment delivery recorded while awaiting a response',async()=>{
+ const o=newOrder();
+ const s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'cancel-race-'+fixtureTracking(o)}));
+ const delivered=await shippingRoute('/api/shipping/shipments/'+s.id+'/cancel','POST',{note:'Khách hủy'},owner,
+  (env,path,options)=>vtpRequest(env,path,{...options,fetcher:async()=>{
+   receiveVtpWebhook(account.id,{},event(s,501));
+   return Response.json({status:203,error:true,message:'Đơn hàng đã hủy!'});
+  }}));
+ assert.equal(delivered.status,'delivered');
+ assert.equal(delivered.carrierStatus,501);
+ assert.equal(get('orders',o.id).status,'delivered');
 });
 
 test('refresh applies carrier detail 203 to the shipment and order only once',async()=>{
@@ -297,7 +380,7 @@ test('pending early callback is replayed after create response supplies tracking
 test('HTTP adapter rejects cross-host endpoints, business errors and ambiguous gateway results',async()=>{await assert.rejects(vtpRequest('evil','/v2/user/Login'),/không hợp lệ/);await assert.rejects(vtpRequest('production','/v2/user/Login',{fetcher:async()=>new Response(JSON.stringify({status:400,error:true,message:'Bad login'}),{status:200})}),/Bad login/);await assert.rejects(vtpRequest('production','/v2/user/Login',{fetcher:async()=>new Response('not json',{status:502})}),e=>e.unknown===true);assert.equal(providerDate('09/10/2026 15:00:00'),'2026-10-09T08:00:00.000Z');});
 test('late authenticated webhook recovers an ambiguous request using the scoped reference',async()=>{const o=newOrder();await assert.rejects(dispatchShipment(owner,o.id,body(o),async()=>{throw Object.assign(Error('Timeout'),{unknown:true});}));const s=all('shipments').find(s=>s.orderId===o.id);receiveVtpWebhook(account.id,{},event({...s,tracking:'recovered-'+fixtureTracking(o)},105));assert.equal(get('shipments',s.id).tracking,'recovered-'+fixtureTracking(o));assert.equal(get('shipments',s.id).status,'in_transit');assert.equal(db.prepare('SELECT state FROM shipping_requests WHERE id=?').get(s.requestId).state,'accepted');});
 test('account login exchanges a partner token for the owner token and never stores passwords',async()=>{let step=0;const a=await shippingRoute('/api/shipping/accounts','POST',{name:'Shop token QA',username:'partner-qa',password:'secret-partner',ownerUsername:'shop-qa',ownerPassword:'secret-shop'},owner,async(env,path,options)=>{step++;if(path.endsWith('/Login'))return {token:'short-token'};if(path.endsWith('/ownerconnect')){assert.equal(options.token,'short-token');assert.equal(options.body.USERNAME,'shop-qa');return {token:'long-token'};}return [];});assert.equal(step,3);assert.equal(secret('carrier:'+a.id).token,'long-token');assert.ok(!JSON.stringify(secret('carrier:'+a.id)).includes('secret-shop'));});
-test('official COD types and return status mapping prevent unintended collection',async()=>{const o=newOrder();assert.equal(mappedStatus(502),'returning');assert.equal(mappedStatus(515),'returning');assert.equal(mappedStatus(550),'in_transit');assert.equal(mappedStatus(107),null);const s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'print-'+fixtureTracking(o)}));const r=await shippingRoute('/api/shipping/shipments/'+s.id+'/label','POST',{},owner,async(env,path,options)=>{assert.equal(path,'/v2/order/printing-code');assert.deepEqual(options.body.ORDER_ARRAY,[s.tracking]);assert.equal(options.fullResponse,true);return {message:'abcdefghijklmnopqrstuvwxyz123456='};});assert.equal(new URL(r.url).hostname,'dev-release-print.viettelpost.vn');});
+test('official COD types and return status mapping prevent unintended collection',async()=>{const o=newOrder();assert.equal(mappedStatus(502),'returning');assert.equal(mappedStatus(515),'returning');assert.equal(mappedStatus(550),'in_transit');const s=await dispatchShipment(owner,o.id,body(o),async()=>({ORDER_NUMBER:'print-'+fixtureTracking(o)}));const r=await shippingRoute('/api/shipping/shipments/'+s.id+'/label','POST',{},owner,async(env,path,options)=>{assert.equal(path,'/v2/order/printing-code');assert.deepEqual(options.body.ORDER_ARRAY,[s.tracking]);assert.equal(options.fullResponse,true);return {message:'abcdefghijklmnopqrstuvwxyz123456='};});assert.equal(new URL(r.url).hostname,'dev-release-print.viettelpost.vn');});
 
 test('editing connection preserves defaults and retained API token without re-exchanging it',async()=>{
  const created=await shippingRoute('/api/shipping/accounts','POST',{name:'Retain settings QA',authMode:'website-token',token:'website-source'},owner,async(env,path)=>path.endsWith('/LoginVTP')?{token:'retained-api-token'}:[]);
