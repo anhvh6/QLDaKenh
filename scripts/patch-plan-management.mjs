@@ -301,6 +301,9 @@ export function patchPlanBundle(directory){
  }
  if(directory==='plan-ui'&&!code.includes('learnerDayKey,learnerOverviewStatus'))code=patchPlanMainFlow(code);
  if(directory==='plan-ui'&&!code.includes('/plan-ui/roster-entry.js'))code=patchPlanRoster(code);
+ // Repair bundles patched by the earlier roster script: the dashboard spinner
+ // still referenced the removed `s` flag and crashed the whole frame.
+ if(directory==='plan-ui'&&code.includes('s?g.jsx("div",{className:"flex justify-center py-24"'))code=replaceSection(code,'s?g.jsx("div",{className:"flex justify-center py-24"','g.jsxs("div",{className:"flex flex-col gap-6 px-1",children:[Se.newToday','(!overview.data?planRosterStatus(g,overview):null)||');
  if(code!==original)writeFileSync(asset,code);
  const version=createHash('sha256').update(code).update(readFileSync('public/plan-ui/management-model.js')).update(readFileSync('public/learner-cycle-model.js')).update(readFileSync('public/plan-ui/roster-entry.js')).update(readFileSync('public/plan-ui/roster-model.js')).digest('hex').slice(0,12);
  writeFileSync(htmlFile,html.replace(match[0],`src="${match[1]}?v=${version}"`).replace(/<script type="module" src="\.\/overview-entry\.js"><\/script>/,''));
