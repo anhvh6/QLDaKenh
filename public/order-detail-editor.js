@@ -13,6 +13,13 @@ const money=v=>v==null?'—':Number(v).toLocaleString('vi-VN')+' ₫';
 const date=v=>v&&Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}):'Chưa có';
 const input=(label,name,value='',type='text',extra='')=>`<label>${label}<input class="input" name="${name}" type="${type}" value="${e(value)}" ${extra}></label>`;
 
+function statusMessageResult(message){
+ const labels={queued:'Đang chờ gửi tự động.',sending:'Đang gửi…',sent:'Đã gửi cho khách.',
+  failed:'Gửi thất bại.',skipped:'Đã bỏ qua.',simulated:'Đã ghi nhận gửi giả lập.'};
+ const label=labels[message.state];
+ return label?`<p role="status">${label}${message.error?' '+e(message.error):''}</p>`:'';
+}
+
 async function reviewOrderMessages(id){
  const path='/orders/'+encodeURIComponent(id)+'/status-messages';
  const {messages,channel,canSimulate}=await H.api(path);
@@ -22,8 +29,8 @@ async function reviewOrderMessages(id){
   <div class="form-error" role="alert"></div>
   ${latest?`<p>Người nhận <strong>${e(latest.recipient)}</strong>${channel?' · '+e(channel):''}</p>
     <label>${e(latest.label)}<textarea class="input" rows="4" readonly>${e(latest.text)}</textarea></label>
-    ${latest.state==='simulated'?'<p role="status">Đã ghi nhận gửi giả lập.</p>':''}
-    ${history.map(message=>`<details><summary>${e(message.label)} · ${date(message.createdAt)}</summary><p>${e(message.text)}</p>${message.state==='simulated'?'<p>Đã ghi nhận gửi giả lập.</p>':''}</details>`).join('')}`:
+    ${statusMessageResult(latest)}
+    ${history.map(message=>`<details><summary>${e(message.label)} · ${date(message.createdAt)}</summary><p>${e(message.text)}</p>${statusMessageResult(message)}</details>`).join('')}`:
     '<p>Chưa có tin theo trạng thái cho đơn này.</p>'}
   <div class="row wrap"><button type="button" class="btn" data-order-editor="related" data-id="${e(id)}">Quay lại đơn</button>
   ${approve?'<button type="submit" class="btn primary">Duyệt gửi giả lập</button>':''}</div>

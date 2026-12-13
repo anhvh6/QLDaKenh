@@ -18,9 +18,10 @@ process.env.DATA_DIR=directory;
 process.env.PLAN_REMOTE_CATALOG='0';
 process.env.SUPABASE_URL='https://mainflow-fixture.invalid';
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-const {all,db,get,put}=await import('../server/store.mjs');
+const {all,db,get,put,saveSecret,transaction}=await import('../server/store.mjs');
 const {server}=await import('../server/index.mjs');
-const {reply}=await import('../server/domain.mjs');
+const {orderAction,reply}=await import('../server/domain.mjs');
+const {orderStatusMessageTick,recoverOrderStatusMessages}=await import('../server/order-status-messages.mjs');
 const {observeCareMessage}=await import('../server/taophacdo.mjs');
 const {consultationTick}=await import('../server/consultation-review.mjs');
 const {fulfillPaidPlans}=await import('../server/plan-fulfillment.mjs');
@@ -415,4 +416,112 @@ test('the order detail editor renders API-backed order and carrier totals consis
  assert.match(html,/<dt>COD<\/dt><dd>15\.000 ₫<\/dd>/);
  assert.doesNotMatch(html,/data-editor-due/);
  assert.match(html,/Đơn giá khai báo/);
+});
+
+test('linked order and shipment statuses send through the real chat flow with a mocked channel',async t=>{
+ const channel=put('connections',{id:'order-live',provider:'facebook',mode:'api',status:'connected',accountId:'fixture-page'});
+ saveSecret(channel.id,{token:'fixture-token'});
+ const customer=put('customers',{id:'order-live-customer',name:'Khách nhận QA',phone:'0900000000',address:'Địa chỉ QA'});
+ const chat=put('conversations',{id:'order-live-chat',kind:'message',customerId:customer.id,connectionId:channel.id,
+  externalUserId:'fixture-recipient',lastInboundAt:new Date().toISOString(),assignee:'assigned-staff',unread:true});
+ const product=put('products',{id:'order-live-product',name:'Hàng QA',sku:'ORDER-QA',price:50000,stock:10,reserved:0});
+ const requests=[];
+ let channelError=false;
+ t.mock.method(globalThis,'fetch',async (url,options)=>{
+  assert.equal(new URL(url).pathname.split('/').slice(-2).join('/'),'fixture-page/messages');
+  const payload=JSON.parse(options.body);
+  requests.push(payload);
+  if(channelError)return Response.json({error:{code:10,message:'Từ chối quyền nhắn tin'}},{status:403});
+  return Response.json({message_id:'fixture-message-'+requests.length});
+ });
+ const create=conversationId=>ok('POST','/api/orders',{customerId:customer.id,conversationId,items:[{productId:product.id,quantity:1}]});
+ const act=(order,action)=>ok('POST',orderPath(order.id)+'/action',{action});
+ const drafts=async order=>(await ok('GET',orderPath(order.id)+'/status-messages')).messages;
+
+ const order=await create(chat.id);
+ const confirmed=await act(order,'confirm');
+ assert.equal(confirmed.status,'confirmed');
+ assert.equal(requests.length,0);
+ await Promise.all([orderStatusMessageTick(),orderStatusMessageTick()]);
+ assert.deepEqual(requests.map(request=>request.recipient.id),['fixture-recipient','fixture-recipient']);
+ const [confirmation,creation]=await drafts(order);
+ assert.deepEqual([confirmation.state,creation.state],['sent','sent']);
+ assert.deepEqual([confirmation.stage,creation.stage],['confirmed','created']);
+ assert.match(requests[1].message.text,/Chào Khách nhận QA, Shop đã xác nhận đơn/);
+ const message=get('messages',confirmation.messageId);
+ assert.equal(message.conversationId,chat.id);
+ assert.equal(message.externalId,'fixture-message-2');
+ assert.equal(message.orderId,order.id);
+ assert.equal(get('conversations',chat.id).assignee,'assigned-staff');
+ assert.equal(get('conversations',chat.id).unread,true);
+
+ const recordedAsSending=put('order_status_messages',{...confirmation,state:'sending',messageId:null});
+ recoverOrderStatusMessages();
+ assert.equal(get('order_status_messages',recordedAsSending.id).messageId,message.id);
+ assert.equal(get('order_status_messages',recordedAsSending.id).state,'sent');
+
+ const shipment=await ok('POST',orderPath(order.id)+'/shipments',{tracking:'QA-TRACK'});
+ channelError=true;
+ const shipmentPath='/api/shipments/'+shipment.id+'/action';
+ assert.equal((await ok('POST',shipmentPath,{status:'in_transit'})).status,'in_transit');
+ await orderStatusMessageTick();
+ const [failed]=await drafts(order);
+ assert.equal(failed.stage,'in_transit');
+ assert.equal(failed.state,'failed');
+ assert.match(failed.error,/Từ chối quyền nhắn tin/);
+ assert.equal(get('conversations',chat.id).sending,false);
+ assert.equal((await request('POST',shipmentPath,{status:'in_transit'})).status,400);
+ await orderStatusMessageTick();
+ assert.equal((await drafts(order)).length,3);
+ assert.equal(requests.length,3);
+
+ const queued=await create(chat.id);
+ const settings=get('settings','general');
+ const saveToggle=(enabled,version)=>ok('PATCH','/api/records/settings/general',{orderStatusAutoSend:enabled,version});
+ const disabled=await saveToggle(false,settings.version);
+ const whileOff=await create(chat.id);
+ await saveToggle(true,disabled.version);
+ await orderStatusMessageTick();
+ assert.equal((await drafts(queued))[0].state,'skipped');
+ assert.equal((await drafts(whileOff))[0].state,'skipped');
+ assert.equal(requests.length,3);
+
+ const rebound=await create(chat.id);
+ put('conversations',{...get('conversations',chat.id),externalUserId:'different-recipient'});
+ await orderStatusMessageTick();
+ assert.equal((await drafts(rebound))[0].state,'failed');
+ assert.equal(requests.length,3);
+
+ const paused=await saveToggle(false,get('settings','general').version);
+ const restricted=await create(chat.id);
+ await saveToggle(true,paused.version);
+ const staff={id:'order-staff',role:'support'};
+ db.prepare('INSERT INTO users(id,email,name,role,password) VALUES(?,?,?,?,?)')
+  .run(staff.id,'order-staff@example.test','Staff QA',staff.role,'fixture');
+ assert.throws(()=>transaction(()=>{
+  orderAction(staff,restricted.id,{action:'confirm'});
+  throw Error('rollback fixture');
+ }),/rollback fixture/);
+ assert.equal((await drafts(restricted)).length,1);
+ orderAction(staff,restricted.id,{action:'confirm'});
+ await orderStatusMessageTick();
+ const [unauthorized]=await drafts(restricted);
+ assert.equal(unauthorized.state,'failed');
+ assert.match(unauthorized.error,/chưa được phân công/);
+ assert.equal(requests.length,3);
+
+ const unsupported=put('connections',{id:'order-no-dm',provider:'youtube',mode:'api',status:'connected'});
+ const noDmChat=put('conversations',{kind:'message',customerId:customer.id,connectionId:unsupported.id,externalUserId:'no-dm'});
+ const noDmOrder=await create(noDmChat.id);
+ const demo=put('connections',{id:'order-demo',provider:'facebook',mode:'demo',status:'connected'});
+ const demoChat=put('conversations',{kind:'message',customerId:customer.id,connectionId:demo.id});
+ const demoOrder=await create(demoChat.id);
+ await orderStatusMessageTick();
+ assert.equal((await drafts(noDmOrder))[0].state,'skipped');
+ const [preview]=await drafts(demoOrder);
+ assert.equal(preview.state,'pending_review');
+ const simulated=await ok('POST',orderPath(demoOrder.id)+'/status-messages',{id:preview.id,version:preview.version,approved:true});
+ assert.equal(simulated.state,'simulated');
+ assert.equal(get('messages',simulated.messageId).conversationId,demoChat.id);
+ assert.equal(requests.length,3);
 });

@@ -5676,3 +5676,42 @@ body.comments-route .comment-post-media .without-poster .comment-video-launch>sp
 .tiktok-modes,.tiktok-options { display:flex; flex-wrap:wrap; gap:8px 16px; }
 .tiktok-caption { white-space:pre-wrap; overflow-wrap:anywhere; }
 .tiktok-destination [hidden] { display:none; }
+
+.order-status-setting {
+    gap: 16px;
+    padding: 16px;
+    border-top: 1px solid var(--line);
+}
+.order-status-setting p { margin: 4px 0 0; }
+.order-status-switch {
+    display: grid;
+    flex: none;
+    align-items: center;
+    width: 44px;
+    min-height: 40px;
+    position: relative;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+.order-status-switch::before {
+    content: "";
+    position: absolute;
+    inset: 8px 0;
+    border-radius: 12px;
+    background: var(--muted);
+}
+.order-status-switch[aria-checked="true"]::before { background: var(--green); }
+.order-status-switch span {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--panel);
+}
+.order-status-switch[aria-checked="true"] span { transform: translateX(20px); }
+.order-status-switch:disabled { opacity: .6; cursor: wait; }
+@media (prefers-reduced-motion: no-preference) {
+    .order-status-switch span { transition: transform 150ms ease; }
+}
