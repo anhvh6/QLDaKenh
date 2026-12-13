@@ -28,3 +28,9 @@ test('proxy writes require an allowed method, fields and target',()=>{
   assert.throws(()=>proxy('rest/v1/master_video_tasks?video_date=neq.2026-12-11','DELETE'),{status:403});
   assert.throws(()=>proxy('rest/v1/customers?id=eq.1','DELETE'),{status:403});
 });
+
+test('repeated filter column (pending_email not null and not empty) is allowed', () => {
+  const url = new URL('https://x/api/proxy/supabase/rest/v1/customers?select=customer_id,customer_name,email,pending_email,updated_at&pending_email=not.is.null&pending_email=neq.');
+  const out = planProxyRequest(url, 'GET', null, {});
+  assert.deepEqual(out.params.getAll('pending_email'), ['not.is.null', 'neq.']);
+});

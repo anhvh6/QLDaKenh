@@ -1,13 +1,15 @@
 import {planServiceRequest} from './plan-service-request.mjs';
 import {deletedLearner} from '../public/learner-progress.js';
 import {createHash} from 'node:crypto';
-import {db,getSupabaseHeaders,SUPABASE_URL,all,get,put} from './store.mjs';
+import {db,getSupabaseHeaders,SUPABASE_URL,all,get,put,kindsRevision} from './store.mjs';
 import {createAggregateStore} from './overview-cache.mjs';
-const aggregates=createAggregateStore(db),key='customer-directory:learners:v1';
+const aggregates=createAggregateStore(db),key='customer-directory:learners:v2',previousKey='customer-directory:learners:v1';
+export const learnerDirectoryTtl=30000;
 let attemptedAt=0,lastError='',pending=null;
-export const learnerDirectoryColumns='id,customer_id,customer_name,sdt,email,dia_chi,status,is_deposit,deposit_amount,is_consultation,start_date,end_date,duration_days,video_date,is_customized,gia_tien,san_pham,created_at,updated_at';
-const attendanceColumns='raw_backup->video_open_dates,raw_backup->last_video_open_time';
-const storedColumns=[...learnerDirectoryColumns.split(','),'video_open_dates','last_video_open_time'];
+let journeyCache;
+export const learnerDirectoryColumns='id,customer_id,customer_name,sdt,email,dia_chi,status,is_deposit,deposit_amount,is_consultation,start_date,end_date,duration_days,video_date,is_customized,gia_tien,san_pham,created_at,updated_at,ma_vd,trang_thai,trang_thai_gan';
+const backupFields=['video_open_dates','last_video_open_time','creator_email'];
+const storedColumns=[...learnerDirectoryColumns.split(','),...backupFields];
 export const learnerDirectoryId=id=>'learner_'+createHash('sha256').update(String(id)).digest('hex').slice(0,32);
 export async function readAllDirectoryLearners(readPage){
  const rows=[],ids=new Set();let offset=0;
@@ -21,7 +23,7 @@ export async function readAllDirectoryLearners(readPage){
  throw Error('Chưa đọc hết nguồn học viên; không thay thế dữ liệu đầy đủ.');
 }
 async function sourcePages(){
- const select=learnerDirectoryColumns+','+attendanceColumns,order='customer_id.asc,id.asc';
+ const select=[learnerDirectoryColumns,...backupFields.map(field=>'raw_backup->'+field)].join(','),order='customer_id.asc,id.asc';
  if(process.env.SUPABASE_SERVICE_ROLE_KEY){
   const request=planServiceRequest();
   return (offset,limit)=>request('customers',{select,order,offset,limit});
@@ -34,10 +36,19 @@ async function sourcePages(){
   return response.json();
  };
 }
-export function cachedDirectoryLearners(){return aggregates.read(key);}
-export async function refreshDirectoryLearners({readPage,force=false,minInterval=60000}={}){
+export function cachedDirectoryLearners(){
+ const current=aggregates.read(key);
+ if(current)return current;
+ const previous=aggregates.read(previousKey);
+ return previous&&{...previous,stale:true,refreshFailed:!!lastError};
+}
+export async function refreshDirectoryLearners({readPage,force=false,minInterval=learnerDirectoryTtl}={}){
  if(process.env.PLAN_REMOTE_CATALOG==='0'&&!readPage)return null;
- if(pending)return pending;
+ if(pending){
+  if(!force)return pending;
+  await pending;
+  return refreshDirectoryLearners({readPage,force,minInterval});
+ }
  if(!force&&Date.now()-attemptedAt<minInterval)return cachedDirectoryLearners();
  attemptedAt=Date.now();
  pending=aggregates.refresh(key,async()=>{
@@ -80,10 +91,14 @@ export function materializeDirectoryLearner(user,id){
 export async function journeyLearnerSource(user){
  if(!['owner','manager'].includes(user.role))return null;
  const source=await directoryLearnerSource();
- const merged=mergeDirectoryLearners({customers:all('customers',{readonly:true}),study_plans:all('study_plans',{readonly:true})},source.rows);
- const fields=['id','customer_id','name','phone','origin','status','is_deposit','deposit_amount','is_consultation','start_date','end_date','video_date','is_customized','learnerHold','learnerDeleted'];
- const learners=merged.customers.filter(c=>merged.remoteLearnerIds.has(c.id)||c.learnerDeleted&&c.status==='DELETED')
-  .map(c=>Object.fromEntries(fields.filter(key=>c[key]!==undefined).map(key=>[key,c[key]])));
- return {learners,ready:source.ready,disabled:!!source.disabled,learnerCount:source.ready?source.learnerCount:null,
+ const revision=[source.updatedAt,kindsRevision(['customers','study_plans'])].join('|');
+ if(journeyCache?.revision!==revision){
+  const merged=mergeDirectoryLearners({customers:all('customers',{readonly:true}),study_plans:all('study_plans',{readonly:true})},source.rows);
+  const fields=['id','customer_id','name','phone','origin','status','is_deposit','deposit_amount','is_consultation','start_date','end_date','video_date','is_customized','learnerHold','learnerDeleted'];
+  const learners=merged.customers.filter(c=>merged.remoteLearnerIds.has(c.id)||c.learnerDeleted&&c.status==='DELETED')
+   .map(c=>Object.fromEntries(fields.filter(key=>c[key]!==undefined).map(key=>[key,c[key]])));
+  journeyCache={revision,learners};
+ }
+ return {learners:journeyCache.learners,ready:source.ready,disabled:!!source.disabled,learnerCount:source.ready?source.learnerCount:null,
   updatedAt:source.updatedAt||null,error:source.error||'',stale:!!source.stale};
 }

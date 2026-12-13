@@ -4,8 +4,17 @@ export function createAggregateStore(db,{now=Date.now}={}){
   aggregate_key TEXT PRIMARY KEY,payload TEXT NOT NULL,computed_at INTEGER NOT NULL,
   source_revision TEXT NOT NULL,last_error TEXT,last_attempt_at INTEGER NOT NULL
  );`);
- const running=new Map();
- const read=key=>{const r=db.prepare('SELECT * FROM dashboard_aggregates WHERE aggregate_key=?').get(key);return r&&r.computed_at?{...JSON.parse(r.payload),updatedAt:r.computed_at,sourceRevision:r.source_revision,stale:now()-r.computed_at>120000,refreshFailed:!!r.last_error}:null;};
+ const running=new Map(),parsed=new Map();
+ const read=key=>{
+  const r=db.prepare('SELECT * FROM dashboard_aggregates WHERE aggregate_key=?').get(key);
+  if(!r?.computed_at)return null;
+  let entry=parsed.get(key);
+  if(entry?.payload!==r.payload){
+   entry={payload:r.payload,data:JSON.parse(r.payload)};
+   parsed.set(key,entry);
+  }
+  return {...entry.data,updatedAt:r.computed_at,sourceRevision:r.source_revision,stale:now()-r.computed_at>120000,refreshFailed:!!r.last_error};
+ };
  async function refresh(key,compute,{revision='',minInterval=60000}={}){
   if(running.has(key))return running.get(key);
   const prior=db.prepare('SELECT computed_at,source_revision FROM dashboard_aggregates WHERE aggregate_key=?').get(key);

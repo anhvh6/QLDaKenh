@@ -11,7 +11,7 @@ import {db,all,get,put,secret,saveSecret,transaction,audit,now,uid} from './stor
 import {permission,fail,required,number,orderAction} from './domain.mjs';
 import {assertCustomer} from './taophacdo.mjs';
 import {recordOrderStatusMessage} from './order-status-messages.mjs';
-import {vtpRequest,providerDate,mappedStatus} from './viettelpost.mjs';
+import {vtpRequest,providerDate,mappedStatus,codedQuoteAreas,normalizeQuoteServices} from './viettelpost.mjs';
 db.exec(readFileSync(new URL('../docs/shipping-storage.sqlite.sql',import.meta.url),'utf8'));
 db.prepare("UPDATE shipping_requests SET state='unknown',error='Máy chủ khởi động lại. Kiểm tra trên Viettel Post trước khi gửi lại.' WHERE state='sending'").run();
 for(const s of all('shipments').filter(s=>s.carrier==='viettelpost'&&s.status==='creating'))put('shipments',{...s,status:'unknown',error:'Chưa rõ kết quả gửi. Kiểm tra trên Viettel Post.'});
@@ -94,7 +94,9 @@ export async function dispatchShipment(user,id,input,request=vtpRequest){
   transaction(()=>{
    const ref=db.prepare('SELECT order_id,state FROM shipping_requests WHERE account_id=? AND reference=?').get(a.id,o.code);
    if(ref&&(ref.order_id!==id||['sending','unknown','accepted'].includes(ref.state)))fail('Mã tham chiếu đã được sử dụng. Kiểm tra vận đơn trước khi gửi.',409);
-   if(o.status==='draft'){put('orders',{...o,receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS});orderAction(user,id,{action:'confirm'});}put('orders',{...get('orders',id),receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS,fulfillmentTarget:'vtp:'+a.id,shippingAccountId:a.id,shippingService:payload.ORDER_SERVICE,shippingOptions:{declaredValue:payload.PRODUCT_PRICE,additionalServices:payload.ORDER_SERVICE_ADD,note:payload.ORDER_NOTE},shippingState:'sending',parcel:{weight:payload.PRODUCT_WEIGHT,length:payload.PRODUCT_LENGTH,width:payload.PRODUCT_WIDTH,height:payload.PRODUCT_HEIGHT}});
+   if(o.status==='draft'){put('orders',{...o,receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS});orderAction(user,id,{action:'confirm'});}
+   const addressLocation=location||(o.addressLocation?.fullAddress===payload.RECEIVER_ADDRESS&&o.addressLocation.target==='vtp:'+a.id?o.addressLocation:null);
+   put('orders',{...get('orders',id),receiverName:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS,addressLocation,fulfillmentTarget:'vtp:'+a.id,shippingAccountId:a.id,shippingService:payload.ORDER_SERVICE,shippingOptions:{declaredValue:payload.PRODUCT_PRICE,additionalServices:payload.ORDER_SERVICE_ADD,note:payload.ORDER_NOTE},shippingState:'sending',parcel:{weight:payload.PRODUCT_WEIGHT,length:payload.PRODUCT_LENGTH,width:payload.PRODUCT_WIDTH,height:payload.PRODUCT_HEIGHT}});
    requestId=uid('shipping-request');const existing=db.prepare('SELECT id FROM shipping_requests WHERE account_id=? AND reference=?').get(a.id,o.code);if(existing)requestId=existing.id;
    db.prepare('INSERT OR REPLACE INTO shipping_requests(id,order_id,account_id,reference,state,payload,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(requestId,id,a.id,o.code,'sending',JSON.stringify(payload),now(),now());
    s=put('shipments',{orderId:id,carrier:'viettelpost',carrierName:'Viettel Post',accountId:a.id,environment:a.environment,reference:o.code,requestId,requestEndpoint:'/v2/order/createOrder',status:'creating',cod:payload.MONEY_COLLECTION,fee:0,settlement:'expected',parcel:get('orders',id).parcel,receiver:{name:payload.RECEIVER_FULLNAME,phone:payload.RECEIVER_PHONE,address:payload.RECEIVER_ADDRESS},sender:a.sender,service:payload.ORDER_SERVICE,payment:payload.ORDER_PAYMENT,history:[{status:'creating',at:now(),actor:user.id}]});});
@@ -239,21 +241,15 @@ export async function shippingRoute(path,method,input,user,request=vtpRequest){
   }});
   const senderArea=result.SENDER_ADDRESS??result.data?.SENDER_ADDRESS;
   const receiverArea=result.RECEIVER_ADDRESS??result.data?.RECEIVER_ADDRESS;
-  let services=result.RESULT??result.data?.RESULT??result;
-  if(!Array.isArray(services))fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
-  const areas={};
-  for(const [prefix,area] of [['SENDER',senderArea],['RECEIVER',receiverArea]]){
-   areas[prefix+'_PROVINCE']=Number(area?.PROVINCE_ID);
-   areas[prefix+'_DISTRICT']=Number(area?.DISTRICT_ID);
-   areas[prefix+'_WARD']=Number(area?.WARD_ID??area?.WARDS_ID);
+  let services=normalizeQuoteServices(result);
+  if(!services)fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
+  const areas=codedQuoteAreas(senderArea,receiverArea);
+  if(areas&&(input.includeAddress!==true||input.exact===true||!services.length)){
+   services=normalizeQuoteServices(await request(a.environment,'/v2/order/getPriceAll',{token,body:{...parcel,...areas,TYPE:1}}));
   }
-  const coded=Object.values(areas).every(n=>Number.isSafeInteger(n)&&n>0);
-  if(coded&&(input.includeAddress!==true||input.exact===true||!services.length)){
-   services=await request(a.environment,'/v2/order/getPriceAll',{token,body:{...parcel,...areas,TYPE:1}});
-  }
-  if(!Array.isArray(services))fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
+  if(!services)fail('Hãng chưa trả danh sách dịch vụ hợp lệ.');
   if(input.exact===true){
-   if(!coded)fail('Báo giá theo mã yêu cầu địa chỉ ba cấp. Dùng mức cước trong danh sách dịch vụ cho địa chỉ hai cấp.');
+   if(!areas)fail('Báo giá theo mã yêu cầu địa chỉ ba cấp. Dùng mức cước trong danh sách dịch vụ cho địa chỉ hai cấp.');
    const service=required(input.service,'Dịch vụ Viettel Post',50);
    if(!services.some(row=>row.MA_DV_CHINH===service))fail('Dịch vụ không còn khả dụng cho địa chỉ đã chọn.');
    const extra=String(input.additionalServices||'').trim();

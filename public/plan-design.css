@@ -64,3 +64,32 @@
  .plan-learner-dialog > :last-child { max-height: 36dvh; overflow: auto; }
  .plan-learner-dialog .line-input { font-size: 16px; }
 }
+
+.plan-roster-skeleton {
+ display: grid;
+ grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+ gap: 12px;
+ padding: 12px;
+}
+.plan-roster-skeleton > div {
+ display: grid;
+ gap: 12px;
+ min-height: 88px;
+ padding: 16px;
+ border-radius: 12px;
+ background: var(--surface, #fff);
+}
+.plan-roster-skeleton span {
+ width: 60%;
+ height: 12px;
+ border-radius: 6px;
+ background: currentColor;
+ opacity: .08;
+}
+.plan-roster-skeleton span + span { width: 36%; }
+.plan-page-progress {
+ grid-column: 1 / -1;
+ display: block;
+ width: 100%;
+ height: 3px;
+}

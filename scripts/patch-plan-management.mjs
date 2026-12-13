@@ -177,6 +177,114 @@ function patchPlanMainFlow(code){
  return code;
 }
 
+function patchPlanRoster(code){
+ const edit=(before,after)=>{code=replaceOnce(code,before,after);};
+ const section=(start,end,after)=>{code=replaceSection(code,start,end,after);};
+ edit("import {usePlanOverview} from '/plan-ui/overview-entry.js';",`import {usePlanPage,planFrameReady,planRosterStatus,createRemotePlanCards,invalidatePlanPages} from '/plan-ui/roster-entry.js';
+import {planProductsByKey,planLearnerFinance,planUnassigned,planLearnerColor} from '/plan-ui/roster-model.js';
+import {readPlanCatalogGroups,readPlanAccess,readPlanToolLearners,invalidatePlanCatalogReads,readPlanDetail,readPlanProducts} from '/plan-ui/management-model.js';`);
+ section('function r_(t){','function RE(t){','const r_=planUnassigned,Cv=planProductsByKey,wd=planLearnerFinance;');
+ section('Nw=(t,e,n)=>','ope=(t,e,n)=>','Nw=(t,e,n)=>planLearnerColor(t,wd(t,e,n).cost),');
+ section('getVideoGroups:async()=>{','getPlan:async(t,e,n)=>','getVideoGroups:readPlanCatalogGroups,');
+ edit('const rows=await readMasterCatalog();','const rows=await readMasterCatalog(qt(value));');
+ edit('return await yn.saveVideoGroupTasks(r,i),!0','return await yn.saveVideoGroupTasks(r,i),invalidatePlanCatalogReads(),!0');
+ edit('return await yn.deleteVideoGroupTasks(e),!0','return await yn.deleteVideoGroupTasks(e),invalidatePlanCatalogReads(),!0');
+ edit('deleteVideoTask:async t=>(await yn.deleteVideoTask(t),!0)','deleteVideoTask:async t=>(await yn.deleteVideoTask(t),invalidatePlanCatalogReads(),!0)');
+ // Keep direct, scoped detail reads for editing, copying a private link and restoring.
+ edit('const n=(await yn.getCustomers()).find(r=>r.customer_id===t);return n&&await yn.upsertCustomer', 'const n=await yn.getCustomerById(t);return n&&await yn.upsertCustomer');
+ edit('(await yn.getCustomers()).find(a=>a.customer_id===t)','await yn.getCustomerById(t)');
+ for(const action of ['DN={assignCourseVideos',',unassignCourseVideos']){
+  const start=action+':async t=>{try{const n=';
+  edit(start+'(await yn.getCustomers()).find(u=>u.customer_id===t)',start+'await yn.getCustomerById(t)');
+ }
+ section('return e?(console.warn("getPendingEmailRequests','},async verifySelfApprovalCode','if(e)throw e;return (t||[]).map(n=>({customer_id:n.customer_id,customer_name:n.customer_name,email:n.email,pending_email:n.pending_email,created_at:n.updated_at}))');
+ edit('Mt.getPendingDeviceRequests(),Mt.getPendingEmailRequests()','readPlanDetail("approval-devices",Mt.getPendingDeviceRequests),readPlanDetail("approval-emails",Mt.getPendingEmailRequests)');
+
+ edit('const Te=()=>fetch("/api/access/me",{credentials:"same-origin",cache:"no-store"}).then(async et=>{if(!et.ok)throw Error("Phiên đăng nhập không hợp lệ");return et.json()})','const Te=()=>readPlanAccess()');
+ edit('J=He,F([]),K([]),a({user:et.user})','J=He,invalidatePlanPages(),F([]),K([]),a({user:et.user})');
+ edit('ie&&(a(null),u(!1),x(!1))','ie&&(invalidatePlanPages(),a(null),u(!1),x(!1))');
+ edit('if(!["dashboard","management","analytics"].includes(e)&&!ie){Z(!1);return}','if(e!=="analytics"){Z(!1);return}');
+ edit('const Te=await Mt.getCustomers();if(activeSession.current!==s)return;','const Te=await readPlanToolLearners(Mt.getCustomers);if(activeSession.current!==s)return;');
+ edit('if(!s)return;let ie=!0;const J=()=>n0.getProducts()', 'if(!s||!["dashboard","management","analytics","plan-editor"].includes(e))return;let ie=!0;const J=()=>readPlanProducts(n0.getProducts)');
+ edit('window.removeEventListener("focus",J)}},[s,e]);const Pe=', 'window.removeEventListener("focus",J)}},[s,["dashboard","management","analytics","plan-editor"].includes(e)]);A.useEffect(()=>{if(!v&&(!s||!["dashboard","management","analytics","video-groups"].includes(e)))planFrameReady();},[s,v,e]);const Pe=');
+ edit('const be=j.findIndex(He=>He.customer_id===ie.customer_id)===-1;', 'const be=!ie.customer_id;');
+ edit('const $e=await Mt.upsertCustomer(He,J);return F','const $e=await Mt.upsertCustomer(He,J);invalidatePlanPages();sourceLoaded.current=null;return F');
+ edit('try{await Mt.deleteCustomer(ie)}catch','try{await Mt.deleteCustomer(ie);invalidatePlanPages();sourceLoaded.current=null}catch');
+ const shell='children:[s&&planWorkspaceNav(g,e,Ue,S),';
+ edit(shell,shell+'e==="analytics"&&(!X||z)&&g.jsx(PlanReady,{}),');
+ edit('z&&["dashboard","management","analytics"].includes(e)', 'z&&e==="analytics"');
+ edit('z&&!j.length&&["dashboard","management","analytics"].includes(e)','z&&!j.length&&e==="analytics"');
+ edit('X&&j.length===0&&["dashboard","management","analytics"].includes(e)','X&&j.length===0&&e==="analytics"');
+
+ // Dashboard counters and group slices come from the same server snapshot.
+ edit('filterStatus:n,customers:r,products:i,loading:s,onRefresh:a','filterStatus:n,products:i,onRefresh:a');
+ edit('const p=B=>h?h(B):!0,[v,x]','const [r,loadToolRows]=A.useState([]),p=B=>h?h(B):!0,[v,x]');
+ edit('await Mt.toggleCustomerPin(B,!de),a()', 'await Mt.toggleCustomerPin(B,!de)');
+ section('today=learnerDayKey(Date.now()),',' ,ze=(B,H)=>',`query={view:"dashboard",search:v,creator:D,filter:j,opened:N?"1":"",from:S,to:T,
+  ...Object.fromEntries(Object.entries(k).flatMap(([key,value])=>[[key+"From",value.from],[key+"To",value.to]]))},
+ overview=usePlanPage(A,query,{notifyFrame:true}),retryOverview=overview.retry,
+ shown=overview.data||overview.previous?.data,Ge=shown?.stats||{},ht=Ge.opened,
+ listKey=JSON.stringify(query),Se=shown?.groups||{},
+ tt=!!v.trim(),PlanCards=remotePlanCards
+`);
+ edit(' ,ze=(B,H)=>{const ye', ` ,ze=async(B,H)=>{try{if(H?.customer_id)H=await readPlanDetail(H.customer_id,Mt.getCustomerById)||H;}catch{K("Chưa tải được link phác đồ.");return}const ye`);
+ edit('Ge.profit;return g.jsxs(Dc','Ge.profit;A.useEffect(()=>{if(ee||qe)readPlanToolLearners(Mt.getCustomers).then(loadToolRows).catch(error=>K(error.message));},[ee,qe]);if(!shown)return planRosterStatus(g,overview,true);return g.jsxs(Dc');
+ section('s?g.jsx("div",{className:"flex justify-center py-24"', 'g.jsxs("div",{className:"flex flex-col gap-6 px-1",children:[Se.newToday', '(!overview.data?planRosterStatus(g,overview):null)||');
+ edit('children:overview.pending&&!ht?"…":ht','children:ht');
+ edit('overview.data?.stale||overview.data?.refreshFailed||overview.data?.attendanceWarning','overview.data?.stale||overview.data?.attendanceWarning');
+ for(const key of ['newToday','noPlan','deposit','consultation','expiring','active','notStarted','expired','deleted']){
+  code=code.replace(new RegExp('Se\\.'+key+'\\.length','g'),'Se.'+key+'.count');
+  edit('rows:Se.'+key+',render:', 'initial:Se.'+key+',query,group:'+JSON.stringify(key)+',render:');
+ }
+ edit('Se[name].length>0','Se[name].count>0');
+ edit('count:Se[name].length','count:Se[name].count');
+ edit('rows:Se[name],label,render:', 'initial:Se[name],query,group:name,label,render:');
+ edit('Object.values(Se).every(rows=>!rows.length)','Object.values(Se).every(group=>!group.count)');
+ edit('Object.values(Se).every(group=>!group.count)&&!s&&','Object.values(Se).every(group=>!group.count)&&');
+ edit('onRefresh:()=>Re(!0),onUpsert:Pe','onRefresh:invalidatePlanPages,onUpsert:Pe');
+
+ // The table gets server-side search, counts, sort and page boundaries.
+ edit('customerId:e,customers:n,products:r,loading:i,onUpsert:s', 'customerId:e,products:r,onUpsert:s');
+ edit('const l=se=>o?o(se):!0,[d,h]', 'const [n,loadToolRows]=A.useState([]),l=se=>o?o(se):!0,[d,h]');
+ section('A.useEffect(()=>{if(e&&!i)', 'const be=se=>{F({...se})', '');
+ section('const be=se=>{F({...se})','const et=()=>',`const requestDetail=A.useRef(0),closeDetail=()=>{requestDetail.current++;D(null);K(!1);};
+ const be=async se=>{
+  const request=++requestDetail.current;
+  try{
+   const row=await readPlanDetail(se.customer_id,Mt.getCustomerById);
+   if(request!==requestDetail.current)return;
+   if(!row)throw Error("Không tìm thấy hồ sơ học viên.");
+   F({...row});D(row.customer_id);U(row.customer_id);K(!1);
+  }catch(error){if(request===requestDetail.current){D(null);Z(error.message);}}
+ };
+ A.useEffect(()=>{if(e)void be({customer_id:e});return ()=>{requestDetail.current++;};},[e]);
+ A.useEffect(()=>{if(d||z)readPlanToolLearners(Mt.getCustomers).then(loadToolRows).catch(error=>Z(error.message));},[d,z]);
+ `);
+ edit('},[e]),const requestDetail','},[e]);const requestDetail');
+ edit('He=(se,Oe,Je)=>{se.stopPropagation();const Ae=Oe[Je];', 'He=async(se,Oe,Je)=>{se.stopPropagation();if(Je==="video_date"){try{Oe=await readPlanDetail(Oe.customer_id,Mt.getCustomerById)||Oe;}catch{Z("Chưa tải được link phác đồ.");return}}const Ae=Oe[Je];');
+ edit('else D(Oe.customer_id),U(Oe.customer_id),F({...Oe}),K(!1),setTimeout','else await be(Oe),setTimeout');
+ section('Tt=A.useMemo(()=>n.filter(se=>','const zn=()=>{if(!P)return null;',`listKey=JSON.stringify([q,we,Pe,Ue]),[requestedPage,setLearnerPage]=A.useState({key:"",page:0}),
+ roster=usePlanPage(A,{view:"management",search:q,from:we,to:Pe,filter:Ue,page:requestedPage.key===listKey?requestedPage.page:0},{notifyFrame:true}),
+ An=roster.data?.rows||[],learnerPage=roster.data?.page||0,i=roster.pending,
+ $t=roster.data?.stats||roster.previous?.data.stats||{},Rt=roster.data?.colors||roster.previous?.data.colors||{};
+ `);
+ edit('onClick:()=>ie("ma_vd"),children:[g.jsx(Xz','onClick:()=>ie("missing_mvd"),children:[g.jsx(Xz');
+ edit('Ue==="ma_vd"?"bg-purple-500','Ue==="missing_mvd"?"bg-purple-500');
+ edit('const se=P==="NEW",Oe=se?j:n.find(Ae=>Ae.customer_id===P)||j;if(!Oe)return null;', 'const se=P==="NEW",Oe=j;if(!Oe?.customer_id&&!se)return null;');
+ section('children:i?g.jsx("tr",{children:g.jsxs("td",{colSpan:8','An.slice(learnerPage*50,(learnerPage+1)*50).map','children:i||roster.error?g.jsx("tr",{children:g.jsx("td",{colSpan:8,children:planRosterStatus(g,roster,!roster.previous)})}):!An.length?g.jsx("tr",{children:g.jsx("td",{colSpan:8,children:"Không tìm thấy học viên phù hợp."})}):');
+ edit('An.slice(learnerPage*50,(learnerPage+1)*50).map','An.map');
+ edit('Ie=Pt.get(se.customer_id)||{revenue:0,profit:0}','Ie=wd(se,r,$e)');
+ edit('count:An.length,page:learnerPage,size:50,change:setLearnerPage','count:roster.data?.count||0,page:learnerPage,size:50,change:page=>setLearnerPage({key:listKey,page})');
+ edit('onClick:()=>{D(null),K(!1)},children:g.jsxs("div",{ref:J,className:"plan-learner-dialog','onClick:closeDetail,children:g.jsxs("div",{ref:J,className:"plan-learner-dialog');
+ edit('onClick:()=>{D(null),K(!1)},className:"p-2 sm:p-3 text-gray-300','onClick:closeDetail,className:"p-2 sm:p-3 text-gray-300');
+ edit('onClick:()=>{D(null),K(!1)},className:"w-full sm:w-auto px-10','onClick:closeDetail,className:"w-full sm:w-auto px-10');
+ edit('const se=await s(j),Oe=(se==null?void 0:se.customer_id)||j.customer_id;let Je=P==="NEW"?"Đã thêm học viên mới thành công!":"Đã cập nhật thông tin thành công!";if(se!=null&&se.email&&String(se==null?void 0:se.trang_thai)!=="1"){const Ae={...se,trang_thai:1,trang_thai_gan:"Đã kích hoạt"};await s(Ae),F(Ae)}', 'await s(j.email?{...j,trang_thai:1,trang_thai_gan:"Đã kích hoạt"}:j);const Je=P==="NEW"?"Đã thêm học viên mới thành công!":"Đã cập nhật thông tin thành công!";');
+ edit('customerId:r.customerId,customers:j,products:$,loading:X,onUpsert:Pe','customerId:r.customerId,products:$,onUpsert:Pe');
+ edit('const planPaging=createPlanPagination(A,g);','const planPaging=createPlanPagination(A,g),remotePlanCards=createRemotePlanCards(A,g,planPaging.Pager);function PlanReady(){A.useEffect(planFrameReady,[]);return null;}');
+ edit('catch(Ie){setCatalogError(Ie.message||"Chưa tải được nhóm video.")}finally{u(!1)}','catch(Ie){setCatalogError(Ie.message||"Chưa tải được nhóm video.")}finally{u(!1);planFrameReady()}');
+ return code;
+}
+
 export function patchPlanBundle(directory){
  const htmlFile=`public/${directory}/index.html`,html=readFileSync(htmlFile,'utf8');
  const match=html.match(/src="(\/[^"]+\/assets\/index-[\w-]+\.js)(?:\?v=[\w-]+)?"/);
@@ -192,8 +300,12 @@ export function patchPlanBundle(directory){
   code='/* QLDaKenh Plan integration */\n'+code;
  }
  if(directory==='plan-ui'&&!code.includes('learnerDayKey,learnerOverviewStatus'))code=patchPlanMainFlow(code);
+ if(directory==='plan-ui'&&!code.includes('/plan-ui/roster-entry.js'))code=patchPlanRoster(code);
+ // Repair bundles patched by the earlier roster script: the dashboard spinner
+ // still referenced the removed `s` flag and crashed the whole frame.
+ if(directory==='plan-ui'&&code.includes('s?g.jsx("div",{className:"flex justify-center py-24"'))code=replaceSection(code,'s?g.jsx("div",{className:"flex justify-center py-24"','g.jsxs("div",{className:"flex flex-col gap-6 px-1",children:[Se.newToday','(!overview.data?planRosterStatus(g,overview):null)||');
  if(code!==original)writeFileSync(asset,code);
- const version=createHash('sha256').update(code).update(readFileSync('public/plan-ui/management-model.js')).update(readFileSync('public/learner-cycle-model.js')).update(readFileSync('public/plan-ui/overview-entry.js')).digest('hex').slice(0,12);
+ const version=createHash('sha256').update(code).update(readFileSync('public/plan-ui/management-model.js')).update(readFileSync('public/learner-cycle-model.js')).update(readFileSync('public/plan-ui/roster-entry.js')).update(readFileSync('public/plan-ui/roster-model.js')).digest('hex').slice(0,12);
  writeFileSync(htmlFile,html.replace(match[0],`src="${match[1]}?v=${version}"`).replace(/<script type="module" src="\.\/overview-entry\.js"><\/script>/,''));
  applyWorkspaceDesign(htmlFile,true);
 }
