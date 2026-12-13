@@ -392,7 +392,10 @@ export async function sendMessage(c, conv, text, options = {}) {
     catch (error) { if (externalMessages.length) throw Object.assign(new Error('Một phần tin nhắn đã gửi. Kiểm tra trên Messenger trước khi gửi lại. ' + error.message), { unknown: true, externalMessages }); throw error; }
     return { externalMessages };
   }
-  if (c.provider === 'zalo') return remote('https://openapi.zalo.me/v3.0/oa/message/cs', { ...json({ recipient: { user_id: conv.externalUserId }, message: { text } }), headers: { 'Content-Type': 'application/json', access_token: token } });
+  if (c.provider === 'zalo') {
+    const result=await remote('https://openapi.zalo.me/v3.0/oa/message/cs', { ...json({ recipient: { user_id: conv.externalUserId }, message: { text } }), headers: { 'Content-Type': 'application/json', access_token: token } });
+    return result.data?.message_id?{...result,message_id:String(result.data.message_id)}:result;
+  }
   throw new Error('Connector này chưa hỗ trợ gửi tin thực tế.');
 }
 export async function ghn(path, payload) { const s = secret('shipping'); if (!s.token || !s.shopId) throw new Error('Chưa cấu hình GHN token và Shop ID.'); return remote(`https://online-gateway.ghn.vn/shiip/public-api/${path}`, { ...json(payload), headers: { 'Content-Type': 'application/json', Token: s.token, ShopId: String(s.shopId) } }); }

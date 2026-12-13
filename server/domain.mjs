@@ -1,4 +1,4 @@
-import {recordOrderStatusMessage} from './order-status-messages.mjs';
+import {recordOrderStatusMessage,cancelQueuedOrderStatusMessages} from './order-status-messages.mjs';
 import {reviewedTikTokChoice} from './tiktok-review.mjs';
 import {resumeSocialVerification,publicationFailure} from './bluesky-read.mjs';
 import {recordConnectionCheck} from './connection-health.mjs';
@@ -78,8 +78,11 @@ export function editRecord(user, kind, id, input) {
     if (!['message_received', 'shipping_failed', 'order_confirmed'].includes(data.trigger)) fail('Sự kiện không hợp lệ.');
     if (!['tag', 'notify', 'task'].includes(data.action)) fail('Hành động không hợp lệ.'); data.enabled = data.enabled === true; data.runs = prev?.runs || 0;
   }
+  if(kind==='settings'&&id==='general'&&Object.hasOwn(input,'orderStatusAutoSend')&&
+     typeof input.orderStatusAutoSend!=='boolean')fail('Giá trị công tắc gửi tự động không hợp lệ.',422);
   const result = transaction(() => {
     const r = put(kind, { ...data, ...(id ? { id } : {}) }, prev ? input.version : undefined);
+    if(kind==='settings'&&id==='general'&&input.orderStatusAutoSend===false)cancelQueuedOrderStatusMessages();
     if (kind==='connections'&&(input.token||input.appSecret||input.verifyToken||prev&&prev.provider!==r.provider)) {
       const saved=prev?.provider===r.provider?secret(r.id):{};
       if(input.token){
@@ -187,7 +190,7 @@ export function createOrder(user, input, { allowCustomPrice = false, allowDraftA
     additionalServices:String(input.additionalServices||'').slice(0,100),
     note:String(input.shippingNote||'').slice(0,500)
   }:undefined;
-  return transaction(() => { const pending=input.conversationId?all('orders').find(o=>o.conversationId===input.conversationId&&o.autoDraft&&o.status==='draft'&&!o.items?.length):null; const order = put('orders', { ...pending,addressLocation,parcel,shippingService,shippingOptions,awaitingProducts:false,createdBy:pending?.createdBy||(pending?'system':user.id),lastEditedBy:user.id,fulfillmentTarget:fulfillmentTarget||'', code: pending?.code||'MOC-' + Date.now().toString(36).toUpperCase() + '-' + uid('order').slice(-6).toUpperCase(), customerId: customer.id, receiverName: required(input.recipientName || input.receiverName || customer.name, 'Tên người nhận', 200), items, subtotal, discount, shippingFee, total: subtotal - discount + shippingFee, paid: 0, status: 'draft', paymentStatus: 'unpaid', freeShipping: input.freeShipping === true, bankTransfer: input.bankTransfer === true, transferAmount: input.bankTransfer === true ? number(input.transferAmount ?? subtotal - discount + shippingFee, 'Tiền chuyển khoản', 0, 1e12) : 0, email: String(input.email || customer.email || '').slice(0, 200), requiresShipping: physical, address: physical ? (allowDraftAddress ? String(input.address || customer.address || '').trim().slice(0, 500) : required(input.address || customer.address, 'Địa chỉ', 500)) : '', phone: required(input.phone || customer.phone, 'Số điện thoại', 30), note: String(input.note || '').slice(0, 2000), ...chatOrderSource(input.conversationId,input.sourceMessageId), source: input.source || (input.conversationId?'Hội thoại':'Trực tiếp'), ...(input.salesChannel==='online'?{salesChannel:input.salesChannel}:{}), conversationId: input.conversationId || null, connectionId: input.conversationId ? get('conversations', input.conversationId)?.connectionId : null, contentId: input.conversationId ? get('conversations', input.conversationId)?.contentId : null, sourcePostId: input.conversationId ? get('conversations', input.conversationId)?.postId : null }); recordOrderStatusMessage(order,pending,{stage:'created'}); syncPaymentOrder(order); if (order.conversationId) { const conv = get('conversations', order.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); put('messages', { conversationId: conv.id, direction: 'note', text: 'Đã tạo đơn ' + order.code + ' · ' + order.total.toLocaleString('vi-VN') + ' ₫ (nháp)', status: 'internal', orderId: order.id, actor: user.id }); } audit(user.id, 'order_created', order.id); return order; });
+  return transaction(() => { const pending=input.conversationId?all('orders').find(o=>o.conversationId===input.conversationId&&o.autoDraft&&o.status==='draft'&&!o.items?.length):null; const order = put('orders', { ...pending,addressLocation,parcel,shippingService,shippingOptions,awaitingProducts:false,createdBy:pending?.createdBy||(pending?'system':user.id),lastEditedBy:user.id,fulfillmentTarget:fulfillmentTarget||'', code: pending?.code||'MOC-' + Date.now().toString(36).toUpperCase() + '-' + uid('order').slice(-6).toUpperCase(), customerId: customer.id, receiverName: required(input.recipientName || input.receiverName || customer.name, 'Tên người nhận', 200), items, subtotal, discount, shippingFee, total: subtotal - discount + shippingFee, paid: 0, status: 'draft', paymentStatus: 'unpaid', freeShipping: input.freeShipping === true, bankTransfer: input.bankTransfer === true, transferAmount: input.bankTransfer === true ? number(input.transferAmount ?? subtotal - discount + shippingFee, 'Tiền chuyển khoản', 0, 1e12) : 0, email: String(input.email || customer.email || '').slice(0, 200), requiresShipping: physical, address: physical ? (allowDraftAddress ? String(input.address || customer.address || '').trim().slice(0, 500) : required(input.address || customer.address, 'Địa chỉ', 500)) : '', phone: required(input.phone || customer.phone, 'Số điện thoại', 30), note: String(input.note || '').slice(0, 2000), ...chatOrderSource(input.conversationId,input.sourceMessageId), source: input.source || (input.conversationId?'Hội thoại':'Trực tiếp'), ...(input.salesChannel==='online'?{salesChannel:input.salesChannel}:{}), conversationId: input.conversationId || null, connectionId: input.conversationId ? get('conversations', input.conversationId)?.connectionId : null, contentId: input.conversationId ? get('conversations', input.conversationId)?.contentId : null, sourcePostId: input.conversationId ? get('conversations', input.conversationId)?.postId : null }); recordOrderStatusMessage(order,pending,{stage:'created',user}); syncPaymentOrder(order); if (order.conversationId) { const conv = get('conversations', order.conversationId); if (!conv || conv.customerId !== customer.id) fail('Hội thoại không khớp khách hàng.'); put('messages', { conversationId: conv.id, direction: 'note', text: 'Đã tạo đơn ' + order.code + ' · ' + order.total.toLocaleString('vi-VN') + ' ₫ (nháp)', status: 'internal', orderId: order.id, actor: user.id }); } audit(user.id, 'order_created', order.id); return order; });
 }
 function receiptImages(message,chatId){
   if(message?.conversationId!==chatId||message.direction!=='incoming'||message.deletedAt||message.recalledAt)return [];
@@ -272,11 +275,11 @@ export function orderAction(user, id, input) {
         .reduce((quantity,line)=>quantity+Number(line.quantity),0)>=item.quantity);
       returnMessageStage=fullyReturned?'returned':'partially_returned';
     } else fail('Hành động đơn không hợp lệ.'); o.paymentStatus = o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid'; if (!o.requiresShipping && o.requiresShipping !== undefined && o.status === 'confirmed' && o.paymentStatus === 'paid') o.status = 'delivered'; const updated = put('orders', o);
-    if(input.action==='confirm')recordOrderStatusMessage(updated,previous,{stage:'confirmed'});
+    if(input.action==='confirm')recordOrderStatusMessage(updated,previous,{stage:'confirmed',user});
     else if(input.action==='cancel'){
       const shipment=all('shipments').find(s=>s.orderId===id&&s.tracking);
-      recordOrderStatusMessage(updated,previous,{shipment});
-    }else if(returnMessageStage)recordOrderStatusMessage(updated,previous,{stage:returnMessageStage});
+      recordOrderStatusMessage(updated,previous,{shipment,user});
+    }else if(returnMessageStage)recordOrderStatusMessage(updated,previous,{stage:returnMessageStage,user});
     syncPlanHandoff(updated); syncPaymentOrder(updated); enrollmentFromOrder(updated); audit(user.id, `order_${input.action}`, id); return updated;
   });
 }
@@ -312,7 +315,7 @@ export function shipmentAction(user, id, input) {
       if (next === 'returned') { for (const i of o.items.filter(i => !i.productType || i.productType === 'physical')) { const p = get('products', i.productId); put('products', { ...p, stock: p.stock + i.quantity }); put('stock', { productId: p.id, orderId: o.id, delta: i.quantity, type: 'returned_checked', actor: user.id }); } put('orders', { ...o, status: 'returned' }); }
       s.status = next; s.history = [...(s.history || []), { status: next, at: now(), actor: user.id }]; if (next === 'delivery_failed') runWorkflows('shipping_failed', { ...s, title: o.code });
     } syncPlanHandoff(get('orders', o.id)); audit(user.id, 'shipment_updated', id, input.action || input.status); const shipment=put('shipments',s);
-    recordOrderStatusMessage(get('orders',o.id),o,{shipment,previousShipment});
+    recordOrderStatusMessage(get('orders',o.id),o,{shipment,previousShipment,user});
     return shipment;
   });
 }
@@ -323,12 +326,12 @@ export function runWorkflows(trigger, entity) {
     if (w.action === 'notify') notification(w.name, w.value, 'inbox'); if (w.action === 'task') put('tasks', { name: w.value || w.name, status: 'open', entityId: entity.id }); put('workflows', { ...w, runs: (w.runs || 0) + 1, lastRun: now() }); audit('automation', w.name, entity.id);
   }
 }
-export async function reply(user, id, input, {beforeSend} = {}) {
+export async function reply(user, id, input, {beforeSend,orderStatusDraft} = {}) {
  const conv=get('conversations',id),provider=get('connections',conv?.connectionId)?.provider;
- if(!provider||input.note||conv?.kind==='comment')return replyUnlocked(user,id,input,beforeSend);
+ if(!provider||input.note||conv?.kind==='comment')return replyUnlocked(user,id,input,beforeSend,orderStatusDraft);
  const send=async()=>{
-  const msg=await replyUnlocked(user,id,input,beforeSend);
-  if(!user[communicationAutomatic]){
+  const msg=await replyUnlocked(user,id,input,beforeSend,orderStatusDraft);
+  if(!user[communicationAutomatic]&&!orderStatusDraft){
    const assetIds=(msg.attachments||[]).map(a=>a.assetId||a.url);
    if(user.botId)finishCommunicationSend(provider,Date.now(),msg.text,assetIds);
    else recordStaffSend(provider,msg.text,assetIds,Date.now(),msg.id);
@@ -337,7 +340,7 @@ export async function reply(user, id, input, {beforeSend} = {}) {
  };
  return user[communicationLock]?send():withPlatformSend(provider,send);
 }
-async function replyUnlocked(user, id, input, beforeSend) {
+async function replyUnlocked(user, id, input, beforeSend, orderStatusDraft) {
   permission(user, 'inbox'); const conv = get('conversations', id); if (!conv || conv.deletedAt) fail('Không tìm thấy hội thoại.', 404); assertChannel(user, conv.connectionId); let text = String(input.text || '').trim(); if (text.length > 5000) fail('Nội dung quá dài.'); const ch = get('connections', conv.connectionId); if (!ch) fail('Kênh không tồn tại.'); if (conv.groupUnavailable && !input.note) fail('Tài khoản đã rời nhóm hoặc nhóm đã giải tán.');
   const ids = input.assetIds || []; if (!Array.isArray(ids) || ids.length > 10) fail('Chọn tối đa 10 media.'); const assets = ids.map(id => { const a = get('assets', id); if (!a || a.active === false || !(a.scopes || ['chat']).includes('chat') || !/^\/uploads\/asset_[a-zA-Z0-9-]+\.[a-z0-9]+$/.test(a.url)) fail('Media không hợp lệ.'); if (a.connectionId) assertChannel(user, a.connectionId); return a; });
   if (!text && !assets.length) fail('Nhập nội dung hoặc chọn media.');
@@ -358,15 +361,18 @@ async function replyUnlocked(user, id, input, beforeSend) {
   const options = { ...(mentions.length ? { mentions } : {}), ...(nativeQuote ? { quote: quoted.quoteSource } : {}), ...(assets.length ? { attachments: assets.map(a => join(dataDir, 'uploads', basename(a.url))), assetRefs: assets } : {}) };
   if (input.version !== get('conversations',id)?.version) fail('Hội thoại vừa thay đổi. Tải lại trước khi gửi.', 409);
   beforeSend?.();
-  if (conv.sending) fail('Có một tin nhắn đang gửi. Vui lòng chờ.', 409); put('conversations', { ...conv, sending: true, assignee: user.id });
+  if (conv.sending) fail('Có một tin nhắn đang gửi. Vui lòng chờ.', 409); put('conversations', { ...conv, sending: true, ...(!orderStatusDraft?{assignee:user.id}:{}) });
   const retrySource = input.retryOf ? get('messages', input.retryOf) : null;
-  if (input.retryOf && (!retrySource || retrySource.conversationId !== id || retrySource.status !== 'failed' || retrySource.retryMessageId)) { put('conversations', { ...get('conversations', id), sending: false }); fail('Tin nhắn không còn có thể gửi lại.', 409); }
-  let msg = put('messages', { conversationId: id, direction: input.note ? 'note' : 'outgoing', senderType: user.botId ? 'ai' : 'staff', botId: user.botId || null, botRunId: user.botRunId || null, ...(user[communicationAutomatic]?{communicationCampaignId:user[communicationAutomatic]}:{}), text, mentions, attachments: assets.map(({ id, url, name, type }) => ({ assetId: id, url, name, type })), quoteId: quoted?.id || null, replyToExternalId,replyTarget:input.replyTarget||'current', retryOf: retrySource?.id || null, status: 'sending', actor: user.id });
+  if (input.retryOf && (!retrySource || retrySource.conversationId !== id || retrySource.status !== 'failed' || retrySource.retryMessageId || retrySource.orderStatusDraftId)) { put('conversations', { ...get('conversations', id), sending: false }); fail('Tin nhắn không còn có thể gửi lại.', 409); }
+  let msg = put('messages', { conversationId: id, direction: input.note ? 'note' : 'outgoing', senderType: user.botId ? 'ai' : 'staff', ...(orderStatusDraft?{orderStatusDraftId:orderStatusDraft.id,orderId:orderStatusDraft.orderId}:{}), botId: user.botId || null, botRunId: user.botRunId || null, ...(user[communicationAutomatic]?{communicationCampaignId:user[communicationAutomatic]}:{}), text, mentions, attachments: assets.map(({ id, url, name, type }) => ({ assetId: id, url, name, type })), quoteId: quoted?.id || null, replyToExternalId,replyTarget:input.replyTarget||'current', retryOf: retrySource?.id || null, status: 'sending', actor: user.id });
   if (retrySource) put('messages', { ...retrySource, retryMessageId: msg.id });
   try {
     let result; if (input.note) result = {}; else if (ch.mode === 'demo') result = { demo: true }; else { if (ch.status !== 'connected') fail('Kênh chưa được kết nối thực tế.'); result = await sendMessage(ch, replyToExternalId?{...conv,externalCommentId:replyToExternalId}:conv, text, options); }
+    if(orderStatusDraft&&!result?.id&&!result?.message_id&&!result?.externalMessages?.some(item=>item.id)){
+      throw Object.assign(Error('Kênh chưa trả mã xác nhận gửi. Kiểm tra tin trong hội thoại.'),{unknown:true});
+    }
     msg = saveSendReceipt(msg, result, assets.map(({ id, url, name, type }) => ({ assetId: id, url, name, type })));
-    const current = get('conversations', id); put('conversations', { ...current, ...(result?.privateReply?{privateReplySentAt:now()}:{}),...(result?.recipient_id?{externalUserId:String(result.recipient_id)}:{}), sending: false, lastMessage: input.note ? current.lastMessage : text, lastAt: input.note ? current.lastAt : now(), unread: input.note ? current.unread : false, waitingSince: input.note ? current.waitingSince : null, slaAlerted: input.note ? current.slaAlerted : false, firstResponseSeconds: !input.note && current.waitingSince ? Math.round((Date.now() - Date.parse(current.waitingSince)) / 1000) : current.firstResponseSeconds, assignee: user.id }); audit(user.id, input.note ? 'note_added' : 'message_sent', id); if (!input.note) finishMentionTasks(user, id, msg.id); return {...msg,conversationVersion:get('conversations',id).version};
+    const current = get('conversations', id); put('conversations', { ...current, ...(result?.privateReply?{privateReplySentAt:now()}:{}),...(result?.recipient_id?{externalUserId:String(result.recipient_id)}:{}), sending: false, lastMessage: input.note ? current.lastMessage : text, lastAt: input.note ? current.lastAt : now(), unread: input.note || orderStatusDraft ? current.unread : false, ...(!orderStatusDraft?{waitingSince: input.note ? current.waitingSince : null, slaAlerted: input.note ? current.slaAlerted : false, firstResponseSeconds: !input.note && current.waitingSince ? Math.round((Date.now() - Date.parse(current.waitingSince)) / 1000) : current.firstResponseSeconds, assignee: user.id}:{}) }); audit(user.id, input.note ? 'note_added' : 'message_sent', id); if (!input.note&&!orderStatusDraft) finishMentionTasks(user, id, msg.id); return {...msg,conversationVersion:get('conversations',id).version};
   } catch (e) { if(e.externalMessages?.length)msg=saveSendReceipt(msg,{externalMessages:e.externalMessages},msg.attachments); put('messages', { ...msg, status: e.unknown ? 'unknown' : 'failed', error: e.message }); put('conversations', { ...get('conversations', id), sending: false }); e.messageId=msg.id; throw e; }
 }
 export async function reactMessage(user, id, input) {

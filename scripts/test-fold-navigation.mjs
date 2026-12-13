@@ -119,7 +119,10 @@ try{
    }
    if(route==='orders'||route==='products')await checkCommerceTable(page,route,name);
    if(route==='comments')await checkComments(page,{width,height,compact:true,name});
-   if(route==='settings')await checkMuseSettings(page,name);
+   if(route==='settings'){
+    await checkOrderStatusSetting(page,name);
+    await checkMuseSettings(page,name);
+   }
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await checkChatTime(page,name);
@@ -178,9 +181,27 @@ try{
   cases.push({name:'desktop-'+width,width,height:900,passed:true});
  }
  await desktop.goto(base+'/#settings');
+ await checkOrderStatusSetting(desktop,'desktop-1440');
  await checkMuseSettings(desktop,'desktop-1440',true);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();db.close();rmSync(dir,{recursive:true,force:true});}
+
+async function checkOrderStatusSetting(page,name){
+ await page.getByRole('button',{name:'Không gian',exact:true}).click();
+ const toggle=page.getByRole('switch',{name:'Tự gửi tin theo trạng thái đơn'});
+ await toggle.waitFor();
+ assert.equal(await toggle.getAttribute('aria-checked'),'true');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'Order status settings overflow '+name);
+ assert.ok((await toggle.boundingBox()).height>=40,'Switch touch target '+name);
+ await toggle.press('Space');
+ await page.waitForFunction(()=>document.querySelector('.order-status-switch')?.getAttribute('aria-checked')==='false');
+ await page.screenshot({path:output+'/'+name+'-order-status-setting.png'});
+ await page.reload();
+ await page.getByRole('button',{name:'Không gian',exact:true}).click();
+ assert.equal(await toggle.getAttribute('aria-checked'),'false');
+ await toggle.click();
+ await page.waitForFunction(()=>document.querySelector('.order-status-switch')?.getAttribute('aria-checked')==='true');
+}
 
 async function checkMuseSettings(page,name,exerciseKeys=false){
  await page.getByRole('button',{name:'Kết nối AI/Muse',exact:true}).click();

@@ -41,7 +41,7 @@ import {addressCatalog,resolveOrderAddress,validateOrderAddress} from './order-a
 import {planProducts} from './product-catalog.mjs';
 import {updateConversationTags} from './conversation-tag-update.mjs';
 import {commentPresentation} from './comment-presentation.mjs';
-import {orderStatusMessageRoute} from './order-status-messages.mjs';
+import {orderStatusMessageRoute,orderStatusMessageTick,recoverOrderStatusMessages} from './order-status-messages.mjs';
 import {trackingNotificationRoute,recoverTrackingNotifications} from './order-tracking-notifications.mjs';
 import {backfillCopyHistory} from './copy-history.mjs';
 import {serveFrontendFile} from './frontend-files.mjs';
@@ -528,6 +528,7 @@ function start() {
   recoverAutomation();
   recoverCommunication();
   recoverTrackingNotifications();
+  recoverOrderStatusMessages();
 
   const monitored = (name, interval, run, options) => ({
     name, interval, run: () => systemMonitor.worker(name,run), ...options
@@ -549,6 +550,7 @@ function start() {
     monitored('commentsTick',15000,commentsTick,{startNow:true}),
     monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
     monitored('communicationTick',1000,communicationTick),
+    monitored('orderStatusMessageTick',2000,orderStatusMessageTick),
     {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
     {name:'Paid plan fulfillment',interval:15000,run:fulfillPaidPlans},
     {name:'Plan renewal reminders',interval:60000,run:planRenewalTick},
