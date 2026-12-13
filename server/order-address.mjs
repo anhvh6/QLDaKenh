@@ -35,7 +35,12 @@ async function catalogRows(input,{vtp=vtpRequest}={}){
    if(sandbox&&level==='district'&&(issue==='empty'||issue==='invalid'))error.twoLevelCatalog=true;
    throw error;
   }
-  const rows=Array.isArray(result)?result.map(r=>({id:String(r[level==='province'?'PROVINCE_ID':level==='district'?'DISTRICT_ID':'WARDS_ID']),name:level==='province'?(r.PROVINCE_NAME||r.WPROVINCE_NAME):level==='district'?r.DISTRICT_NAME:r.WARDS_NAME,provinceId:r.PROVINCE_ID?String(r.PROVINCE_ID):provinceId,districtId:r.DISTRICT_ID?String(r.DISTRICT_ID):districtId})):null;
+  const rows=Array.isArray(result)?result.map(r=>({
+   id:String(r[level==='province'?'PROVINCE_ID':level==='district'?'DISTRICT_ID':'WARDS_ID']),
+   name:level==='province'?(r.PROVINCE_NAME||r.WPROVINCE_NAME):level==='district'?r.DISTRICT_NAME:r.WARDS_NAME,
+   provinceId:String(r.PROVINCE_ID||provinceId),districtId:String(r.DISTRICT_ID||districtId)
+  })).filter(r=>level==='province'||r.provinceId===String(provinceId)&&
+   (level!=='ward'||format!=='old'||r.districtId===String(districtId))):null;
  if(!rows?.length||rows.some(r=>!r.name||r.id==='undefined')){
   const empty=rows?.length===0;
   const shape=rows?`${rows.length} dòng`:'không phải mảng';

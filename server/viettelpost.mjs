@@ -57,6 +57,9 @@ function readCatalog(result,[ids,names]){
   }
  }
  visit(result,'gốc',0);
+ const summary=shape.join(' · ');
+ let droppedRows=0;
+ let partial;
  for(const rows of arrays){
   if(!rows.length)continue;
   const normalized=rows.map(row=>{
@@ -69,10 +72,13 @@ function readCatalog(result,[ids,names]){
    const parents=['PROVINCE_ID','DISTRICT_ID'].filter(key=>fields.has(catalogKey(key)))
     .map(key=>[key,fields.get(catalogKey(key))]);
    return {...row,...Object.fromEntries(parents),[ids[0]]:rowId,[names[0]]:rowName.trim()};
-  });
-  if(normalized.every(Boolean))return {rows:normalized,shape:shape.join(' · ')};
+  }).filter(Boolean);
+  const dropped=rows.length-normalized.length;
+  if(!dropped)return {rows:normalized,droppedRows:0,shape:summary};
+  if(normalized.length&&!partial)partial={rows:normalized,droppedRows:dropped,shape:summary};
+  droppedRows+=dropped;
  }
- return {empty:arrays.length>0&&arrays.every(rows=>rows.length===0),shape:shape.join(' · ')};
+ return partial??{empty:arrays.length>0&&droppedRows===0,droppedRows,shape:summary};
 }
 
 function carrierMessage(result,token,body){
@@ -81,8 +87,12 @@ function carrierMessage(result,token,body){
   .map(value=>typeof value==='object'?value?.message:value)
   .find(value=>typeof value==='string'&&!/^(?:ok|success|true|false)?$/i.test(value.trim()));
  if(!message)return '';
- let safe=message;
  const credentials=[token,...Object.entries(body||{}).filter(([key])=>/token|password|authorization|secret/i.test(key)).map(([,value])=>value)];
+ return safeCarrierText(message,credentials).slice(0,350);
+}
+
+function safeCarrierText(message,credentials){
+ let safe=message;
  for(const value of credentials.filter(value=>typeof value==='string'&&value).sort((a,b)=>b.length-a.length)){
   const encoded=encodeURIComponent(value.toWellFormed());
   const formEncoded=new URLSearchParams({value}).toString().slice('value='.length);
@@ -93,7 +103,17 @@ function carrierMessage(result,token,body){
  return safe.replace(/(\bBearer\s+)\S+/gi,'$1[ẩn]')
   .replace(/(["']?(?:[\w-]*token|[\w-]*password|passwd|authorization|secret)["']?\s*[:=]\s*)(?:\[ẩn\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}\]]+)/gi,'$1[ẩn]')
   .replace(/eyJ[a-zA-Z0-9_.-]+/g,'[ẩn token]')
-  .replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,350);
+  .replace(/[\x00-\x1f\x7f]/g,' ').trim();
+}
+
+export function describeCarrierArea(area,token){
+ const label=(id,name)=>{
+  const safeName=typeof name==='string'?safeCarrierText(name,[token])
+   .replace(/[^\p{L}\p{M}\p{N} .()\[\]-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,100):'';
+  return [areaId(id)?id:'—',safeName].filter(Boolean).join(' ');
+ };
+ return 'tỉnh/thành '+label(area?.PROVINCE_ID,area?.PROVINCE_NAME??area?.WPROVINCE_NAME)+
+  ', phường/xã '+label(area?.WARD_ID??area?.WARDS_ID,area?.WARD_NAME??area?.WARDS_NAME);
 }
 
 export function normalizeQuoteServices(result){
@@ -159,7 +179,9 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
   const diagnostics={endpoint:path,environment,at,httpStatus,carrierStatus};
   if(category&&response){
    diagnostics.catalogShape=catalog?.shape??'JSON không đọc được';
+   if(catalog)diagnostics.catalogDroppedRows=catalog.droppedRows;
    message+=' Cấu trúc danh mục: '+diagnostics.catalogShape+'.';
+   if(catalog?.droppedRows)message+=' Đã bỏ '+catalog.droppedRows+' dòng không hợp lệ.';
   }
   return Object.assign(Error(`Viettel Post ${path} (HTTP ${httpStatus??'—'}, mã hãng ${carrierStatus??'—'}): ${message}`),{status,unknown,diagnostics,...(timeout?{timeout}: {})});
  };
@@ -188,7 +210,9 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
   });
  }
  if(category){
-  if(catalog.rows)return fullResponse?{...result,data:catalog.rows}:catalog.rows;
+  if(catalog.rows)return fullResponse?{...result,data:catalog.rows,diagnostics:{
+   endpoint:path,catalogShape:catalog.shape,catalogDroppedRows:catalog.droppedRows
+  }}:catalog.rows;
   const error=failure(message||(catalog.empty?'Danh mục không có dữ liệu.':'Phản hồi thiếu dữ liệu danh mục hợp lệ.'),{status:message?400:502});
   if(!message)error.diagnostics.catalogIssue=catalog.empty?'empty':'invalid';
   throw error;

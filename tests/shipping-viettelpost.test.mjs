@@ -10,9 +10,9 @@ put('customers',{id:'vtp-customer',name:'Khách QA',phone:'0901234567',address:'
 put('products',{id:'vtp-product',name:'Sản phẩm QA',sku:'VTPQA',price:100000,cost:50000,stock:100,reserved:0,weight:250,productType:'physical'});
 let account;
 const request=async(env,path,options)=>{if(path==='/v2/user/listInventory')return [{groupaddressId:42,name:'Kho QA',phone:'0901234568',address:'19 Duy Tân, Hà Nội'}];throw Error('Unexpected '+path);};
-const draftOrder=()=>createOrder(owner,{customerId:'vtp-customer',phone:'0901234567',address:'12 Nguyễn Trãi, phường Bến Thành, TP Hồ Chí Minh',items:[{productId:'vtp-product',quantity:2}]});
-const newOrder=()=>{
- const order=draftOrder();
+const draftOrder=(address='12 Nguyễn Trãi, phường Bến Thành, TP Hồ Chí Minh')=>createOrder(owner,{customerId:'vtp-customer',phone:'0901234567',address,items:[{productId:'vtp-product',quantity:2}]});
+const newOrder=address=>{
+ const order=draftOrder(address);
  return orderAction(owner,order.id,{action:'pay',amount:order.total,method:'bank',reference:'QA-'+order.code});
 };
 const fixtureTracking=order=>order.id.replaceAll('_','-');
@@ -61,6 +61,20 @@ test('coded-address preparation includes warehouse and blocks missing ward or un
  assert.equal((await prepareCarrierCreation(a,p,'fixture-only',fallback)).ORDER_SERVICE,'VCN');
  await assert.rejects(prepareCarrierCreation(a,{...p,ORDER_SERVICE:'STALE'},'fixture-only',fallback),
   {status:400,message:/không còn phù hợp/});
+ const confirmed={format:'old',provinceId:'4',districtId:'7',wardId:'8',fullAddress:'19 đường thử, Phường QA, Quận QA, Tỉnh QA'};
+ const fromConfirmed=await prepareCarrierCreation(a,{...p,RECEIVER_ADDRESS:'Địa chỉ trên đơn'},'fixture-only',async(_env,path,{body})=>{
+  if(path.endsWith('/getPriceAllNlp')){
+   assert.equal(body.RECEIVER_ADDRESS,confirmed.fullAddress);
+   return {...quoteFixture,RESULT:[]};
+  }
+  assert.equal(path,'/v2/order/getPriceAll');
+  assert.equal(body.RECEIVER_DISTRICT,7);
+  assert.equal(body.RECEIVER_WARD,8);
+  return {RESULT:quoteFixture.RESULT};
+ },confirmed);
+ assert.equal(fromConfirmed.RECEIVER_ADDRESS,confirmed.fullAddress);
+ assert.equal(fromConfirmed.RECEIVER_DISTRICT,7);
+ assert.equal(fromConfirmed.RECEIVER_WARD,8);
 });
 test('quote selection uses the cheapest valid price regardless of default or order',async()=>{
  const {cheapestService}=await import('../public/shipping-policy.js');
@@ -350,6 +364,56 @@ test('an empty sandbox district catalog supports v3 confirmation, pricing and a 
  assert.equal(db.prepare('SELECT state FROM shipping_requests WHERE id=?').get(shipment.requestId).state,'accepted');
  assert.equal(calls.filter(path=>path==='/v2/order/createOrder').length,1);
  assert.ok(!calls.includes('/v2/order/getPriceAll'));
+});
+
+test('dispatch uses the confirmed v3 ward when NLP differs within the province and rejects a different province',async()=>{
+ const original='1 Đường Lê Lợi, PHƯỜNG BẾN NGHÉ, QUẬN 1, Hồ Chí Minh';
+ const order=newOrder(original),target='vtp:'+account.id;
+ const province={PROVINCE_ID:79,PROVINCE_NAME:'Thành phố Hồ Chí Minh'};
+ const ward={PROVINCE_ID:'79',WARDS_ID:26734,WARDS_NAME:'Phường Sài Gòn'};
+ const {location,proof}=await validateOrderAddress({
+  target,format:'new',provinceId:'79',wardId:'26734',street:'1 Đường Lê Lợi'
+ },{vtp:async(_env,path)=>path.endsWith('/listProvinceNew')?[province]:[ward]});
+ const receiverAddress='1 Đường Lê Lợi, Phường Sài Gòn, Thành phố Hồ Chí Minh';
+ const input={...body(order),receiverAddress,addressProof:proof,requireAddressValidation:true,cod:0};
+ const tracking=fixtureTracking(order),calls=[];
+ const nlpWard={...province,DISTRICT_ID:760,WARDS_ID:26740,WARDS_NAME:'Phường Bến Nghé'};
+ let parsed={...nlpWard,PROVINCE_ID:'48',PROVINCE_NAME:'Đà Nẵng\nBearer mock-sensitive-value'};
+ const mock=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async(_href,request)=>{
+  assert.equal(env,'sandbox');
+  calls.push(path);
+  const payload=JSON.parse(request.body);
+  assert.equal(payload.RECEIVER_ADDRESS,receiverAddress);
+  if(path.endsWith('/getPriceAllNlp'))return Response.json({...quoteFixture,RECEIVER_ADDRESS:parsed});
+  assert.equal(path,'/v2/order/createOrder');
+  assert.equal(payload.RECEIVER_PROVINCE,79);
+  assert.equal(payload.RECEIVER_DISTRICT,null);
+  assert.equal(payload.RECEIVER_WARD,26734);
+  return Response.json({status:200,data:{ORDER_NUMBER:tracking,MONEY_TOTAL:20000}});
+ }});
+ const dispatch=overrides=>shippingRoute('/api/shipping/orders/'+order.id+'/dispatch','POST',{...input,...overrides},owner,mock);
+ await assert.rejects(dispatch({addressProof:''}),/Chọn và xác nhận/);
+ await assert.rejects(dispatch({receiverAddress:original}),/Địa chỉ đã thay đổi/);
+ assert.deepEqual(calls,[]);
+ await assert.rejects(dispatch(),error=>{
+  assert.equal(error.status,400);
+  assert.match(error.message,/Hãng nhận diện tỉnh\/thành 48 Đà Nẵng.*phường\/xã 26740 Phường Bến Nghé/);
+  assert.match(error.message,/Đã xác nhận tỉnh\/thành 79 Thành phố Hồ Chí Minh, phường\/xã 26734 Phường Sài Gòn/);
+  assert.doesNotMatch(error.message,/mock-sensitive-value|\n/);
+  return true;
+ });
+ assert.deepEqual(calls,['/v2/order/getPriceAllNlp']);
+ assert.equal(get('orders',order.id).address,original);
+ assert.equal(db.prepare('SELECT state FROM shipping_requests WHERE order_id=?').get(order.id),undefined);
+ parsed={...nlpWard,PROVINCE_ID:'79'};
+ const shipment=await dispatch();
+ assert.equal(shipment.tracking,tracking);
+ assert.equal(shipment.status,'pickup_pending');
+ const linked=get('orders',order.id);
+ assert.equal(linked.shipmentId,shipment.id);
+ assert.equal(linked.address,receiverAddress);
+ assert.deepEqual(linked.addressLocation,location);
+ assert.deepEqual(calls,['/v2/order/getPriceAllNlp','/v2/order/getPriceAllNlp','/v2/order/createOrder']);
 });
 
 test('partial bank transfers and cash settlement cannot dispatch a transfer order',async()=>{

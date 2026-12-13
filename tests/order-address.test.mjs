@@ -133,10 +133,42 @@ test('district catalog normalizes Partner rows in arrays and wrapped lists',asyn
  const privateValue='customer-specific-value';
  await assert.rejects(read({status:200,data:{districts:[{[privateKey]:privateValue,DISTRICT_NAME:privateValue}]}}),error=>{
   assert.equal(error.diagnostics.catalogIssue,'invalid');
+  assert.equal(error.diagnostics.catalogDroppedRows,1);
   assert.match(error.message,/districts 1 dòng, dòng đầu 2 khóa \[districtname\]/);
   assert.doesNotMatch(JSON.stringify([error.message,error.diagnostics]),/customer-specific/);
   return true;
  });
+});
+test('sandbox old-address selection keeps valid districts from a mixed 23-row catalog',async()=>{
+ const target='vtp:sandbox-mixed-districts',districtPath='/v2/categories/listDistrict';
+ put('shipping_accounts',{id:'sandbox-mixed-districts',active:true,status:'connected',environment:'sandbox'});
+ const data=[
+  {districtid:Number(d.id),districtname:d.name,provinceid:Number(p.id),ignored:true},
+  null,
+  {districtid:'invalid',districtname:'discarded-row-value',privateField:'discarded-row-value'},
+  ...Array.from({length:20},(_,i)=>({
+   districtid:String(200+i),districtname:'Huyện thử nghiệm '+i,provinceid:i===0?'102':p.id
+  }))
+ ];
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async href=>{
+  assert.equal(new URL(href).hostname,'partnerdev.viettelpost.vn');
+  if(path!==districtPath)return Response.json(await carrierGeo(env,path));
+  assert.equal(new URL(href).searchParams.get('provinceId'),p.id);
+  return Response.json({status:200,error:false,message:'OK',data});
+ }});
+ const reply=await vtp('sandbox',districtPath,{query:{provinceId:p.id},fullResponse:true});
+ assert.equal(reply.data.length,21);
+ assert.equal(reply.diagnostics.catalogDroppedRows,2);
+ assert.match(reply.diagnostics.catalogShape,/data 23 dòng, dòng đầu 4 khóa \[districtid, districtname, provinceid\]/);
+ assert.doesNotMatch(JSON.stringify(reply.diagnostics),/discarded-row-value|privateField|ignored/);
+
+ const base={target,format:'old',provinceId:p.id,districtId:d.id,wardId:w.id,street:'12 phố Huế'};
+ assert.equal((await addressCatalog({...base,level:'province'},{vtp}))[0].id,p.id);
+ const districts=await addressCatalog({...base,level:'district',allowTwoLevelFallback:true},{vtp});
+ assert.equal(districts.length,20);
+ assert.equal(districts[0].id,d.id);
+ assert.ok(districts.every(row=>row.provinceId===p.id));
+ assert.equal((await validateOrderAddress(base,{vtp})).location.districtId,d.id);
 });
 test('sandbox district fallback retains the original diagnostic when both catalogs are unavailable',async()=>{
  const target='vtp:sandbox-no-catalog';
