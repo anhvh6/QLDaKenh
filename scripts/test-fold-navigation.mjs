@@ -12,7 +12,7 @@ const dir=mkdtempSync(join(tmpdir(),'fold-navigation-')),base='http://localhost:
 process.env.DATA_DIR=dir;
 process.env.PLAN_REMOTE_CATALOG='0';
 delete process.env.SUPABASE_URL;
-const {db,put,saveSecret}=await import('../server/store.mjs');
+const {db,put,saveSecret,all}=await import('../server/store.mjs');
 const {server}=await import('../server/index.mjs');
 const {migrateLocal}=await import('../server/taophacdo.mjs');
 const serve=server.listeners('request')[0];
@@ -79,6 +79,7 @@ try{
   put('conversations',{id,customerId:id+'-customer',connectionId,kind:'message',status:'open',lastAt:'1970-01-01T00:00:00.000Z',lastMessage:''});
  }
  put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});
+ put('comment_sync',{id:'fold-comments',status:'error',error:'Không đủ quyền đọc bình luận <feed>.',lastSuccessAt:'2026-12-13T20:30:00.000Z',nextRetryAt:Date.parse('2026-12-14T03:30:00.000Z')});
  put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});
  for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){
   put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:base+'/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});
@@ -191,6 +192,8 @@ try{
  await checkOrderStatusSetting(desktop,'desktop-1440');
  await checkMuseSettings(desktop,'desktop-1440',true);
  await checkMetaReplyWindows(page,desktop);
+ await checkCommentPrivateDraft(desktop);
+ await checkChatImages(page,desktop);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();db.close();rmSync(dir,{recursive:true,force:true});}
 
@@ -438,6 +441,13 @@ async function checkComments(page,{width,height,compact,name}){
  const list=page.locator('.comment-post-list'),form=page.locator('#reply-form');
  const customer=page.locator('.comment-person-card[data-id=fold-comment]'),own=page.locator('.comment-person-card[data-id=fold-own]');
  await customer.waitFor();
+ const warning=list.locator('.comment-sync-warning');
+ await warning.waitFor();
+ const warningText=await warning.innerText();
+ assert.match(warningText,/Đồng bộ cần kiểm tra/);
+ assert.match(warningText,/Kênh Bình Luận QA\s+Không đủ quyền đọc bình luận <feed>\./);
+ assert.match(warningText,/Đồng bộ thành công gần nhất · 03:30/);
+ assert.match(warningText,/Thử lại kế tiếp · 10:30/);
  const sidebar=await page.locator('.sidebar').boundingBox(),listBox=await list.boundingBox();
  assert.ok(listBox.x>=sidebar.x+sidebar.width-1,'sidebar overlaps comments '+name);
  if(compact){
@@ -500,5 +510,67 @@ async function checkComments(page,{width,height,compact,name}){
  if(compact){
   await page.getByRole('button',{name:'Quay lại danh sách bình luận'}).click();
   await customer.waitFor();
+ }
+}
+
+async function checkCommentPrivateDraft(page){
+ await page.goto(base+'/#comments');
+ await page.reload();
+ await page.locator('.comment-person-card[data-id=fold-comment]').click();
+ await page.getByRole('button',{name:'Nhắn riêng',exact:true}).click();
+ const id='comment-private-fold-comment';
+ await page.locator(`#reply-form[data-id="${id}"]`).waitFor();
+ assert.equal(all('messages').filter(m=>m.conversationId===id).length,0,'opening private Chat sends nothing');
+}
+
+async function checkChatImages(touch,desktop){
+ const id='fold-chat-images',createdAt='2026-12-11T03:59:00.000Z';
+ const broken=base+'/qa-broken-chat-image?expires=1&sig=fixture',good=base+'/qa-good-chat-image';
+ put('customers',{id,name:'Ảnh Chat QA'});
+ put('conversations',{id,customerId:id,connectionId:'fold-demo',kind:'message',mode:'demo',status:'open',lastAt:createdAt,lastMessage:'Ảnh'});
+ for(const [suffix,url] of [['broken',broken],['good',good]]){
+  put('messages',{id:id+'-'+suffix,conversationId:id,direction:'incoming',status:'received',text:'[image]',createdAt,attachments:[{type:'image',url,name:'Ảnh QA'}]});
+ }
+ for(const [page,width,height,name] of [[touch,390,844,'phone'],[touch,840,700,'fold-open'],[touch,1100,600,'fold-landscape'],[desktop,1440,900,'desktop']]){
+  await page.setViewportSize({width,height});
+  let release;
+  const imageReady=new Promise(resolve=>{release=resolve;});
+  await page.route(broken,async route=>{await imageReady;await route.fulfill({status:404,body:''});},{times:1});
+  await page.route(good,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="96"><rect width="160" height="96" fill="#27634b"/></svg>'}));
+  try{
+   await page.goto(base+'/#inbox');await page.reload();
+   const conversation=page.locator(`.conversation-item[data-id="${id}"]`),back=page.locator('[data-action=back-inbox]');
+   await conversation.or(back).first().waitFor({state:'attached'});
+   if(!await conversation.isVisible()&&await back.isVisible())await back.click();
+   await conversation.click();
+   const compose=page.locator(`#reply-form[data-id="${id}"]`),brokenMessage=page.locator(`[data-message="${id}-broken"]`);
+   await compose.waitFor();
+   const loading=brokenMessage.locator('.chat-image-loading > img');
+   await loading.scrollIntoViewIfNeeded();
+   assert.ok((await loading.boundingBox()).height>=96,'reserved image height '+name);
+   release();
+   const fallback=brokenMessage.getByRole('link',{name:'Ảnh không tải được — mở liên kết gốc'});
+   await fallback.waitFor();
+   assert.equal(await fallback.getAttribute('href'),broken);
+   assert.equal(await brokenMessage.locator('img').count(),0);
+   const img=page.locator(`[data-message="${id}-good"] img`);
+   await img.scrollIntoViewIfNeeded();
+   await page.waitForFunction(url=>Array.from(document.querySelectorAll('.chat-messages img')).some(img=>img.src===url&&img.complete&&img.naturalWidth===160),good);
+   assert.equal(await img.getAttribute('referrerpolicy'),'no-referrer');
+   await img.click();
+   await page.locator('.chat-image-viewer[open] img').waitFor();
+   await page.getByRole('button',{name:'Đóng ảnh',exact:true}).click();
+   const popupReady=page.waitForEvent('popup');
+   await fallback.click();
+   const popup=await popupReady;
+   await popup.waitForURL(broken);
+   await popup.close();
+   assert.equal(await page.locator('.chat-image-viewer').count(),0);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'chat image overflow '+name);
+   await page.screenshot({path:output+'/'+name+'-chat-images.png'});
+  }finally{
+   release();
+   await page.unroute(good);
+  }
  }
 }

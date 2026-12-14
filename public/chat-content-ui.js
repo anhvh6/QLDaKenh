@@ -1,5 +1,20 @@
 import {messageLinks} from './chat-text-content.js';
 import {safeLink} from './inbox-model.js';
+
+// Image load and error events do not bubble. Capture them for messages added by Chat renders.
+function finishChatImage(event){
+ const img=event.target;
+ if(!img.matches?.('.chat-image-loading > img'))return;
+ const link=img.parentElement;
+ link.classList.remove('chat-image-loading');
+ if(event.type==='error'){
+  link.classList.add('chat-image-unavailable');
+  link.textContent='Ảnh không tải được — mở liên kết gốc';
+ }
+}
+document.addEventListener('load',finishChatImage,true);
+document.addEventListener('error',finishChatImage,true);
+
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const previews=new Map(),groupChecked=new Set();let observer;
 export function linkPreviewSlots(m){return messageLinks(m).map(url=>{const key=m.id+':'+url,data=previews.get(key);return `<div class="chat-link-preview" data-link-preview="${e(key)}" data-message-id="${e(m.id)}" data-url="${e(url)}">${previewHTML(data||{url,title:new URL(url).hostname})}</div>`;}).join('');}

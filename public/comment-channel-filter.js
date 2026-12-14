@@ -14,6 +14,20 @@ export function commentChannelHealth(row){
  const text=row.status==='error'?'Lỗi: '+(row.error||'Không đồng bộ được'):row.supported===false?'Chưa hỗ trợ API bình luận':row.backfilling?'Đang tải lịch sử':row.status==='ready'?'Đã đồng bộ':'Chờ đồng bộ';
  return {error,text:text+(row.missingAuthorCount?' · '+row.missingAuthorCount+' bình luận chưa được API cung cấp tên':'')};
 }
+const syncTime=new Intl.DateTimeFormat('vi-VN',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Ho_Chi_Minh'});
+function formatSyncTime(value,fallback){
+ const date=new Date(value);
+ return value&&Number.isFinite(date.getTime())?syncTime.format(date):fallback;
+}
+export function commentSyncWarningDetails(rows,selection){
+ return rows.filter(row=>['error','warning'].includes(row.status)&&(selection===null||selection.includes(row.id)))
+  .map(row=>[
+   row.name,
+   row.error||'Chưa có thông tin lỗi.',
+   `Đồng bộ thành công gần nhất · ${formatSyncTime(row.lastSuccessAt,'Chưa ghi nhận')}`,
+   `Thử lại kế tiếp · ${formatSyncTime(row.nextRetryAt,'Chưa lên lịch')}`
+  ].join('\n')).join('\n\n');
+}
 export function commentChannelPicker(channels,selection,open=false,statusRows=[]){
  const selected=new Set(selection===null?channels.map(c=>c.id):selection),all=selection===null;
  const label=all?'Tất cả kênh':selected.size===1?(channels.find(c=>selected.has(c.id))?.remoteName||channels.find(c=>selected.has(c.id))?.name||'1 kênh'):selected.size?selected.size+' kênh':'Chưa chọn kênh';

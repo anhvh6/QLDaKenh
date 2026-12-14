@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commentChannels,toggleCommentChannel,commentChannelPicker,commentChannelHealth} from '../public/comment-channel-filter.js';
+import {commentChannels,toggleCommentChannel,commentChannelPicker,commentChannelHealth,commentSyncWarningDetails} from '../public/comment-channel-filter.js';
 const channels=[{id:'a',provider:'facebook',name:'Page',remoteName:'Page A',status:'connected'},{id:'b',provider:'instagram',name:'B',status:'connected'}];
 test('comment channel selection supports all, none, single and multiple connected comment channels',()=>{
  assert.deepEqual(commentChannels([...channels,{id:'off',provider:'facebook',status:'disconnected'},{id:'chat',provider:'zalo_personal',status:'connected'}]),channels);
@@ -21,4 +21,19 @@ test('channel dropdown shows platform, channel and sync errors without a separat
  assert.match(html,/class="social facebook"/);assert.match(html,/Page A/);assert.match(html,/Token &lt;expired&gt;/);assert.match(html,/3 bình luận/);assert.match(html,/comment-filter-check checked/);assert.doesNotMatch(html,/Trạng thái đồng bộ kênh/);
  assert.equal(commentChannelHealth({status:'error',error:'Không có quyền'}).error,true);
  assert.equal(commentChannelHealth({status:'ready',supported:true}).text,'Đã đồng bộ');
+});
+
+test('sync warning details retain the full error and show Vietnam time for selected channels',()=>{
+ const rows=[
+  {id:'a',name:'Page A',status:'error',error:'Token <expired>\n(#190) Invalid OAuth access token.',lastSuccessAt:'2026-12-13T20:30:00.000Z',nextRetryAt:Date.parse('2026-12-14T03:30:00.000Z')},
+  {id:'b',name:'Page B',status:'warning',error:'Timeout'},
+  {id:'c',name:'Page C',status:'ready'}
+ ];
+ const text=commentSyncWarningDetails(rows,['a']);
+ assert.ok(text.includes('Page A\n'+rows[0].error));
+ assert.match(text,/Đồng bộ thành công gần nhất · 03:30.*14\/12\/26/);
+ assert.match(text,/Thử lại kế tiếp · 10:30.*14\/12\/26/);
+ assert.doesNotMatch(text,/Page B|Page C/);
+ assert.match(commentSyncWarningDetails(rows,null),/Page B\nTimeout\n.*Chưa ghi nhận\n.*Chưa lên lịch/);
+ assert.equal(commentSyncWarningDetails(rows,[]),'');
 });
