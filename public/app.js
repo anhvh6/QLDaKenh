@@ -486,7 +486,7 @@ function render() {
    void enhanceCommentStatus();void enhanceCommentContext();
   }
   document.querySelectorAll('[data-route]').forEach(el=>{if(!routeAllowed(S.user,el.dataset.route))el.hidden=true;});if(!accessAllowed(S.user,'menu.content'))document.querySelectorAll('[data-action=new-content]').forEach(el=>el.hidden=true);
-  void enhanceAccessManagement();void enhanceCustomerDirectory();void enhanceDashboard();enhanceCare(); if(route==='comments'&&selectedConversation){const c=find('conversations',selectedConversation);if(c)enhanceTopicMenus({get state(){return S;},api,render,toast},c);if(commentTagOpen&&commentTagId===selectedConversation&&$('.chat-header-tags'))$('.chat-header-tags').open=true;} enhanceInbox(); enhanceBot(); compactChatHead(); enhanceCopy(); restoreCopyScroll(copyScroll);enhanceThreadLayout();
+  void enhanceAccessManagement();void enhanceCustomerDirectory();void enhanceDashboard();enhanceCare(); if(route==='comments'&&selectedConversation){const c=find('conversations',selectedConversation);if(c)enhanceTopicMenus({get state(){return S;},api,render,toast},c);if(commentTagOpen&&commentTagId===selectedConversation&&$('.chat-header-tags'))$('.chat-header-tags').open=true;} enhanceInbox(previousList?.querySelectorAll('.chat-list-compact')); enhanceBot(); compactChatHead(); enhanceCopy(); restoreCopyScroll(copyScroll);enhanceThreadLayout();
   if(openInboxTools){const tools=$('.chat-toolbar details');if(tools)tools.open=true;}
   const restoredList = $('.conversation-list'); if (previousList && restoredList) { const oldTimes = new Map([...previousList.querySelectorAll('.conversation-item')].map(el => [el.dataset.id, el.dataset.lastAt])); const incoming = [...restoredList.querySelectorAll('.conversation-item.chat-unread')].some(el => oldTimes.get(el.dataset.id) !== el.dataset.lastAt); if (incoming) { restoredList.scrollTop = 0; } else { restoredList.scrollTop = listTop; const anchor = [...restoredList.querySelectorAll('.conversation-item')].find(el => el.dataset.id === anchorId); if (anchor) restoredList.scrollTop += anchor.getBoundingClientRect().top - restoredList.getBoundingClientRect().top - anchorOffset; } }
   const chat = $('.chat-messages'); if (chat) chat.scrollTop = sameChat && !previousChatBottom ? previousChatTop : chat.scrollHeight;
@@ -762,10 +762,11 @@ function paintInboxList(){
  const conversations=inboxThreads(S,query,filter);
  const activeId=find('conversations',selectedConversation)?.id||(!compactThreadLayout()?conversations[0]?.id:undefined);
  if(activeId!==$('#reply-form')?.dataset.id)return false;
+ const previousRows=list.querySelectorAll(':scope > .chat-list-compact');
  list.querySelectorAll(':scope > .conversation-item,:scope > .inbox-empty,:scope > [data-chat=more-threads],:scope > [data-action=conversation-page]').forEach(el=>el.remove());
  list.insertAdjacentHTML('beforeend',inboxListResults(conversations,activeId));
  list.scrollTop=0;
- enhanceInboxRows();
+ enhanceInboxRows(previousRows);
  enhanceBotRows();
  for(const tab of $$('.inbox-page .toolbar .tab,.inbox-topbar-tools .toolbar .tab'))tab.classList.toggle('active',tab.dataset.id===filter);
  return true;
