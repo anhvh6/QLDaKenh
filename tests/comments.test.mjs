@@ -104,6 +104,23 @@ test('Blogger reply fails locally because its comment API has no insert method',
 });
 test('channel diagnostics exclude channels unavailable to a staff account',()=>{assert.equal(commentsStatus({id:'unassigned',role:'support'}).length,0);});
 
+test('comment status JSON reports the last successful sync and scheduled retry',async()=>{
+ const {commentsRoute}=await import('../server/comments.mjs');
+ const user={id:'owner',role:'owner'};
+ const channel=put('connections',{id:'status-timestamps',name:'QA Page',provider:'facebook',mode:'api',status:'connected'});
+ const read=async()=>JSON.parse(JSON.stringify(await commentsRoute('/api/comments/status','GET',null,user))).find(row=>row.id===channel.id);
+ const completedAt='2026-12-13T00:00:00.000Z',lastSuccessAt='2026-12-14T00:00:00.000Z';
+ const syncedAt='2026-12-14T01:00:00.000Z',nextRetryAt=Date.parse('2026-12-14T07:00:00.000Z');
+ assert.equal((await read()).lastSuccessAt,null);
+ assert.equal((await read()).nextRetryAt,null);
+ put('comment_sync',{id:channel.id,status:'error',error:'Permission denied',completedAt,lastSuccessAt,syncedAt,nextRetryAt});
+ const row=await read();
+ assert.deepEqual([row.status,row.error,row.syncedAt,row.lastSuccessAt,row.nextRetryAt],['error','Permission denied',syncedAt,lastSuccessAt,nextRetryAt]);
+ put('comment_sync',{id:channel.id,status:'ready',completedAt});
+ assert.equal((await read()).lastSuccessAt,completedAt);
+ assert.equal((await read()).nextRetryAt,null);
+});
+
 test('failed or unconfirmed moderation never changes local liked/deleted state',async()=>{
  const {reactMessage,deleteCommentMessage}=await import('../server/domain.mjs');const m=upsertComment(c,{id:'moderate',message:'Keep me',from:{id:'moderator-test'}});const previous=globalThis.fetch;let success=false;
  globalThis.fetch=async()=>new Response(JSON.stringify({success}),{status:200});

@@ -5492,11 +5492,19 @@ body.comments-route .comment-toolbar .search-field input {
     white-space: nowrap;
 }
 .comment-sync-warning:not([hidden]) {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-sunken);
+}
+.comment-sync-warning > strong {
     color: #99382e;
+}
+.comment-sync-warning-details {
+    max-block-size: 24dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 .comment-list-footer {
     display: flex;

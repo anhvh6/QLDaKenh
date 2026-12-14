@@ -35,7 +35,7 @@ import {showPublishReview} from './publish-review.js';
 import {enhanceTopicMenus} from './chat-topic-menus.js';
 import {chatTagStyle,listAvatarImage} from './chat-list-style.js';
 import {commentProfileURL,commentPrivateChat} from './comment-presentation.js';
-import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
+import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,commentSyncWarningDetails,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
 import {composerType,formatLabels,formatHint} from './composer-format.js';
 import {newComposerChannels,inferredPostType,newComposerWarnings} from './new-composer-model.js';
 import {contentGroups} from './content-groups.js';
@@ -725,6 +725,7 @@ function commentsPage(){
  </div>`:'';
 
  const available=availableCommentChannels(S.connections);
+ const syncWarning=commentSyncWarningDetails(commentSyncRows,commentChannels);
  return title('Bình luận','Theo dõi và trả lời bình luận công khai.')+`<div class="comments-workspace ${conv?'has-post has-selection':''}">
   <aside class="comment-post-list">
    <div class="toolbar comment-toolbar">
@@ -735,7 +736,7 @@ function commentsPage(){
      <button class="btn small comment-sync-button" data-action="sync-comments" ${commentSyncPending?'disabled':''}>${icon('refresh',16)}${commentSyncPending?'Đang đồng bộ…':'Đồng bộ'}</button>
     </div>
     <div class="comment-channel-selection" title="${e(commentChannelSelectionLabel(available,commentChannels))}">${e(commentChannelSelectionLabel(available,commentChannels))}</div>
-    <p class="comment-sync-warning" hidden></p>
+    <div class="comment-sync-warning" role="status" ${syncWarning?'':'hidden'}><strong>Đồng bộ cần kiểm tra</strong><div class="comment-sync-warning-details">${e(syncWarning)}</div></div>
     ${search('Tìm tên hoặc bình luận mới nhất…',commentClearSearch())}
     <div class="comment-total">Còn mở gồm mục đã trả lời hoặc chưa rõ trạng thái trả lời. Chưa đọc có thể trùng các tab khác.</div>
    </div>
@@ -1730,10 +1731,11 @@ async function enhanceCommentStatus(){
  if(route!=='comments'||commentSyncLoading)return;commentSyncLoading=true;
  try{if(Date.now()-commentSyncAt>30000){commentSyncRows=await api('/comments/status');commentSyncAt=Date.now();}
  const picker=$('#comment-channel-picker');if(!picker)return;
- const warning=$('.comment-sync-warning'),failed=commentSyncRows.filter(row=>['error','warning'].includes(row.status)&&(commentChannels===null||commentChannels.includes(row.id)));
+ const warning=$('.comment-sync-warning');
  if(warning){
-  warning.hidden=!failed.length;
-  warning.textContent=failed.length?`Đồng bộ cần kiểm tra · ${failed.map(row=>row.name).join(', ')}`:'';
+  const detail=warning.querySelector('.comment-sync-warning-details'),text=commentSyncWarningDetails(commentSyncRows,commentChannels);
+  if(detail.textContent!==text)detail.textContent=text;
+  warning.hidden=!text;
  }
  for(const row of commentSyncRows){const node=picker.querySelector(`[data-channel-status="${CSS.escape(row.id)}"]`);if(!node)continue;const health=commentChannelHealth(row);if(node.textContent!==health.text)node.textContent=health.text;node.classList.toggle('error',health.error);}
 
