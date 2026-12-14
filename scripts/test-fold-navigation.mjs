@@ -74,6 +74,10 @@ try{
  put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:true,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:'2026-12-11T04:00:00.000Z'});
  put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});
  put('connections',{id:'fold-offline',name:'Kênh QA ngoại tuyến',provider:'zalo_personal',mode:'demo',status:'disconnected'});
+ put('connections',{id:'fold-error',name:'Kênh QA lỗi',provider:'zalo_personal',mode:'demo',status:'error'});
+ put('customers',{id:'fold-offline-customer',name:'Khách QA lưu trữ'});
+ put('conversations',{id:'fold-offline-history',customerId:'fold-offline-customer',connectionId:'fold-offline',kind:'message',status:'open',unread:true,lastMessage:'Lịch sử QA',lastAt:'2026-12-10T04:00:00.000Z'});
+ put('messages',{id:'fold-offline-message',conversationId:'fold-offline-history',direction:'incoming',text:'Nội dung QA ngoại tuyến',createdAt:'2026-12-10T04:00:00.000Z'});
  for(const [id,connectionId] of [['fold-empty-online','fold-demo'],['fold-empty-offline','fold-offline']]){
   put('customers',{id:id+'-customer',name:'Khách '+id});
   put('conversations',{id,customerId:id+'-customer',connectionId,kind:'message',status:'open',lastAt:'1970-01-01T00:00:00.000Z',lastMessage:''});
@@ -300,8 +304,62 @@ async function checkEmptyChat(page,{name,compact}){
  const status=page.locator('.chat-history-empty');
  const offline=page.locator('.conversation-item[data-id=fold-empty-offline]');
  const online=page.locator('.conversation-item[data-id=fold-empty-online]');
+ const historyRow=page.locator('.conversation-item[data-id=fold-offline-history]');
+ const unread=page.locator('.toolbar [data-action=filter][data-id=unread]');
+ const total=page.locator('.toolbar [data-action=filter][data-id=all]');
+ const search=page.locator('#page-search');
+ const apply=page.getByRole('button',{name:'Áp dụng bộ lọc',exact:true});
+ const openPicker=async()=>{
+  await page.getByRole('button',{name:'Bộ lọc và sắp xếp',exact:true}).click();
+  await page.locator('.chat-channel-picker summary').click();
+ };
+ await online.waitFor();
+ assert.equal(await offline.count(),0,'default hides unsynced disconnected chat '+name);
+ assert.equal(await historyRow.count(),0,'default hides disconnected history '+name);
+ const baselineUnread=Number(await unread.getAttribute('data-count')),baselineTotal=Number(await total.getAttribute('data-count'));
+ const checkCounts=async(extra)=>{
+  assert.equal(await unread.getAttribute('data-count'),String(baselineUnread+extra),'tab unread '+name);
+  assert.equal(await total.getAttribute('data-count'),String(baselineTotal+(extra?2:0)),'tab total '+name);
+  const badge=page.locator((compact?'.mobile-bottom':'.sidebar')+' [data-route=inbox] .nav-badge');
+  assert.equal(await badge.count()?Number(await badge.textContent()):0,baselineUnread+extra,'Chat badge '+name);
+ };
+ if(name==='phone'){
+  await search.fill('Nội dung QA ngoại tuyến');
+  await page.locator('.inbox-empty').waitFor();
+  assert.equal(await total.getAttribute('data-count'),'0');
+  await search.fill('');
+  await online.waitFor();
+ }
+ await openPicker();
+ const oldChannel=page.getByRole('checkbox',{name:/Kênh QA ngoại tuyến.*Mất kết nối/});
+ const errorChannel=page.getByRole('checkbox',{name:/Kênh QA lỗi.*Lỗi/});
+ assert.equal(await oldChannel.isChecked(),false);
+ assert.equal(await errorChannel.isChecked(),false);
+ assert.equal(await page.getByRole('checkbox',{name:'Tất cả kênh đang hoạt động'}).isChecked(),true);
+ if(compact)await oldChannel.check();
+ else{await oldChannel.focus();await page.keyboard.press('Space');}
+ assert.equal(await oldChannel.isChecked(),true);
+ assert.ok(await page.locator('.chat-channel-picker > div').evaluate(el=>el.getBoundingClientRect().right<=innerWidth&&el.scrollWidth<=el.clientWidth+1));
+ await page.screenshot({path:output+'/'+name+'-inbox-channel-picker.png'});
+ await apply.click();
  await offline.waitFor();
+ await historyRow.waitFor();
+ await checkCounts(1);
  assert.equal(await rows.first().getAttribute('data-id'),'fold-conversation');
+ const ids=await rows.evaluateAll(items=>items.map(item=>item.dataset.id));
+ assert.ok(ids.indexOf('fold-offline-history')<ids.indexOf('fold-empty-offline'));
+ if(name==='phone'){
+  await search.fill('Nội dung QA ngoại tuyến');
+  await online.waitFor({state:'hidden'});
+  await historyRow.waitFor();
+  assert.equal(await total.getAttribute('data-count'),'1');
+  await search.fill('');
+  await online.waitFor();
+  await page.reload();
+  await historyRow.waitFor();
+  assert.ok(await page.evaluate(()=>Object.entries(localStorage).some(([key,value])=>key.startsWith('chat-filters:')&&JSON.parse(value).connectionIds?.includes('fold-offline'))));
+  await checkCounts(1);
+ }
  for(const row of [offline,online]){
   assert.equal(await row.locator('.grow > p').textContent(),'Chưa đồng bộ tin nhắn');
   assert.equal(await row.locator('time').count(),0);
@@ -327,6 +385,20 @@ async function checkEmptyChat(page,{name,compact}){
  await online.click();
  await status.getByText('Hội thoại chưa có tin nhắn nào được đồng bộ.',{exact:true}).waitFor();
  await back();
+ await openPicker();
+ assert.equal(await oldChannel.isChecked(),true);
+ await oldChannel.uncheck();
+ await apply.click();
+ await offline.waitFor({state:'hidden'});
+ assert.equal(await historyRow.count(),0);
+ await checkCounts(0);
+ if(name==='phone'){
+  await page.goto(base+'/?conversation=fold-offline-history&message=fold-offline-message#inbox');
+  await page.locator('#reply-form[data-id=fold-offline-history]').waitFor();
+  await page.locator('.chat-messages [data-message=fold-offline-message]').waitFor();
+  await back();
+  assert.equal(await historyRow.count(),0);
+ }
  await page.locator('.conversation-item[data-id=fold-conversation]').click();
  await page.locator('.chat-messages').getByText('Kiểm thử bố cục',{exact:true}).waitFor();
  assert.equal(await status.count(),0);

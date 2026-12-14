@@ -190,3 +190,36 @@ test('paged lists, directory and comment suggestions enforce menu and channel sc
  await request('/api/chat/conversations/message-0/live?limit=60',{loginCookie:limitedCookie},403);
  await request('/api/comments/conversations/comment-0/suggest',{loginCookie:limitedCookie,method:'POST',payload:{}},403);
 });
+
+test('paged Chat applies saved inactive channels to list totals, search and navigation badges',async()=>{
+ const history=row('message',fixtureSize+10,{connectionId:'offline',unread:true,historyText:'Lịch sử ngoại tuyến kiểm thử'});
+ const q='lich su ngoai tuyen kiem thu';
+ const baseline=(await state('inbox')).data;
+ assert.equal(baseline.conversationPage.total,fixtureSize+1);
+ assert.equal(baseline.unreadNavigation.inbox,0);
+ const direct=(await state('inbox',{conversation:history})).data;
+ assert.equal(direct.initialChatWindow.conversationId,history);
+ assert.equal(direct.initialChatWindow.messages[0].id,history+'-root');
+ assert.equal(direct.conversationPage.total,baseline.conversationPage.total);
+ assert.ok(!direct.conversationPage.ids.includes(history));
+ assert.equal((await state('inbox',{q})).data.conversationPage.total,0);
+
+ await write('/api/chat/filter-preferences',{filters:{connectionIds:['fixture','offline']}});
+ const optedIn=(await state('inbox',{since:baseline.snapshotRevision})).data;
+ assert.notEqual(optedIn.snapshotRevision,baseline.snapshotRevision);
+ assert.equal(optedIn.conversationPage.total,baseline.conversationPage.total+1);
+ const unread=(await state('inbox',{tab:'unread'})).data;
+ assert.deepEqual(unread.conversationPage.ids,[history]);
+ assert.equal(unread.unreadNavigation.inbox,unread.conversationPage.counts.unread);
+ assert.deepEqual((await state('inbox',{q})).data.conversationPage.ids,[history]);
+ assert.equal((await state('inbox',{q:'khong khop'})).data.unreadNavigation.inbox,0);
+ const comments=(await state('comments')).data;
+ assert.deepEqual(comments.unreadNavigation,{inbox:1,comments:0});
+ assert.ok(!comments.conversations.some(c=>c.connectionId==='offline'));
+ assert.ok(!(await state('inbox',{list:'directory'})).data.conversations.some(c=>c.id===history));
+
+ await write('/api/chat/filter-preferences',{filters:{connectionIds:null}});
+ assert.equal((await state('inbox',{q})).data.conversationPage.total,0);
+ assert.equal((await state('comments')).data.unreadNavigation.inbox,0);
+ assert.equal(get('connections','offline').status,'disconnected');
+});

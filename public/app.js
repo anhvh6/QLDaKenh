@@ -1,5 +1,5 @@
 import {tiktokReviewUI,readTikTokReview} from './tiktok-review.js';
-import {unreadThreadCount} from './inbox-model.js';
+import {defaultFilters,unreadThreadCount} from './inbox-model.js';
 import {orderGridRows} from './orders-grid.js';
 import {rowIndex} from './row-index.js';
 import {connectionErrorMessage} from './connection-errors.js';
@@ -331,7 +331,7 @@ async function refreshLiveInbox() {
   const id = activeThreadId(),liveRoute=route,loadKey=S?.user?.id+':'+id; if (!id || !['inbox','comments'].includes(route) || document.hidden || liveInboxLoads.has(loadKey)) return;
   liveInboxLoads.add(loadKey); try {
     const liveUserId = S.user.id, revisionKey = liveUserId + ':' + id; const window=inboxWindows.get(id),params=new URLSearchParams();if(!window?.full)params.set('limit','60');if(window?.conversation?.version===find('conversations',id)?.version&&liveInboxRevisions.has(revisionKey))params.set('since',liveInboxRevisions.get(revisionKey));let data=await api('/chat/conversations/'+id+'/live?'+params); if (route !== liveRoute || activeThreadId() !== id || !S || S.user.id !== liveUserId) return;
-    const c=find('conversations',id);if(!c||!conversationConnected(S,c)&&(liveRoute!=='inbox'||!isUnsyncedDisconnectedChat(c,find('connections',c.connectionId))))return; if (data.revision) liveInboxRevisions.set(revisionKey, data.revision); if (data.unchanged) { if (!liveInboxDeferred || inboxInteractionActive()) return; data = { unchanged:true,conversation:c,messages:S.messages.filter(m=>m.conversationId===id) }; }
+    const c=find('conversations',id);if(!c||liveRoute==='comments'&&!conversationConnected(S,c))return; if (data.revision) liveInboxRevisions.set(revisionKey, data.revision); if (data.unchanged) { if (!liveInboxDeferred || inboxInteractionActive()) return; data = { unchanged:true,conversation:c,messages:S.messages.filter(m=>m.conversationId===id) }; }
     const previous=S.messages.filter(m=>m.conversationId===id);
     const statusChanged=route==='comments'&&data.conversation.status!==c.status;
     const pinsChanged=JSON.stringify(c.platformPins||[])!==JSON.stringify(data.conversation.platformPins||[]);
@@ -371,7 +371,7 @@ async function refreshInbox(paintOnly = false) {
   } finally { updatingInbox = false; if (inboxRefreshPending) queueInboxRefresh(); }
 }
 function syncIncomingWhileInteracting(next) {
-  const form = $('#reply-form'), chat = $('.chat-messages'), c = next.conversations.find(c => c.id === form?.dataset.id); if (!chat || !c || !conversationConnected(next, c)) return;
+  const form = $('#reply-form'), chat = $('.chat-messages'), c = next.conversations.find(c => c.id === form?.dataset.id); if (!chat || !c || route==='comments'&&!conversationConnected(next, c)) return;
   const known = new Set([...chat.querySelectorAll('[data-message]')].map(row => row.dataset.message)); const incoming = next.messages.filter(m => m.conversationId === c.id && !m.deletedAt && !m.history && !known.has(m.id)).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   S = next; updateChatNotifications(next.notifications || []); enhanceLiveMessages();
   if (incoming.length) { const bottom = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 60; chat.querySelector('.chat-history-empty')?.remove(); chat.insertAdjacentHTML('beforeend', chatMessages(incoming, c, S)); enhanceLiveMessages(); if (bottom) chat.scrollTop = chat.scrollHeight; }
@@ -415,7 +415,7 @@ document.addEventListener('click',event=>{
  });
 },true);
 const navigationUnread=state=>({
- inbox:!state.conversationPage&&['inbox','workspace','full'].includes(state.snapshotView||'full')?unreadThreadCount(state):state.unreadNavigation?.inbox||0,
+ inbox:state.unreadNavigation?.inbox??unreadThreadCount(state,'',{...defaultFilters,...state.chatFilters}),
  comments:!state.conversationPage&&['comments','workspace','full'].includes(state.snapshotView||'full')?unreadCommentCount(state):state.unreadNavigation?.comments||0
 });
 const unreadBadge=(count,label)=>count?`<span class="nav-badge" title="${count} ${label} chưa đọc">${count}</span>`:'';
@@ -1710,7 +1710,8 @@ boot();
 function unreadDeviceConversations(state){
  if(state.conversationPage)return state.unreadDeviceConversations||0;
  const ids=new Set(state.notificationConversationIds);
- return state.conversations.filter(c=>c.unread&&ids.has(c.id)).length;
+ return state.conversations.filter(c=>c.unread&&ids.has(c.id)&&(state.snapshotView!=='inbox'||
+  conversationConnected(state,c)||isUnsyncedDisconnectedChat(c,rowIndex(state.connections).get(c.connectionId)))).length;
 }
 function updateChatNotifications(rows) {
  if (!S?.user) return;

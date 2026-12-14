@@ -88,7 +88,10 @@ test('sync paginates history, records diagnostics, and does not repeat complete 
 });
 test('multi-channel OR, all active default and empty selection remain distinct',()=>{
  const state={user:{id:'staff'},customers:[],messages:[],connections:[{id:'a',status:'connected'},{id:'b',status:'connected'},{id:'c',status:'disconnected'}],conversations:['a','b','c'].map(id=>({id,connectionId:id,kind:'message',unread:id!=='b'}))};
- assert.deepEqual(filterThreads(state).map(c=>c.id).sort(),['a','b','c']);assert.deepEqual(filterThreads(state,'','all',{...defaultFilters,connectionIds:['a']}).map(c=>c.id),['a']);assert.equal(filterThreads(state,'','all',{...defaultFilters,connectionIds:[]}).length,0);assert.deepEqual(filterThreads(state,'','unread').map(c=>c.id),['a']);
+ assert.deepEqual(filterThreads(state).map(c=>c.id).sort(),['a','b']);
+ assert.deepEqual(filterThreads(state,'','all',{...defaultFilters,connectionIds:['a','c']}).map(c=>c.id).sort(),['a','c']);
+ assert.equal(filterThreads(state,'','all',{...defaultFilters,connectionIds:[]}).length,0);
+ assert.deepEqual(filterThreads(state,'','unread').map(c=>c.id),['a']);
 });
 test('saved filters belong to authenticated staff and survive subsequent requests',async()=>{
  const a={id:'staff-a',role:'owner'},b={id:'staff-b',role:'owner'};const filters={...defaultFilters,connectionIds:['page']};
