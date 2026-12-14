@@ -6,12 +6,11 @@ const cache=new Map();
 const fail=message=>{throw Object.assign(Error(message),{status:400});};
 const legacyCatalog=error=>error?.legacyCatalog===true;
 const twoLevelCatalog=error=>error?.twoLevelCatalog===true;
-function unavailableCatalog(error){
+function canUseLegacyCatalog(error){
  const {httpStatus,carrierStatus}=error?.diagnostics||{};
- const message=error.message.split(' Cấu trúc danh mục: ',1)[0];
- return [404,405,410,501].some(status=>status===httpStatus||status===carrierStatus)||
-  httpStatus===200&&/(?:\):\s*(?:not found|not implemented|not supported)\.?$|\bno static resource\b|\b(?:endpoint|route|method|api)\b[^.]{0,80}\b(?:not found|not implemented|not supported)\b)/i.test(message);
+ return ![401,403].some(status=>status===httpStatus||status===carrierStatus||status===error.status);
 }
+const catalogFailure=(first,second)=>Object.assign(Error(first.message+'\n'+second.message),{status:502});
 function connection(target){
  if(!target)return {id:'public',environment:'production'};
  const match=String(target).match(/^vtp:([^:]+)$/);
@@ -22,7 +21,7 @@ function connection(target){
 }
 async function catalogRows(input,{vtp=vtpRequest}={}){
  const {target='',format='new',level='province',provinceId='',districtId=''}=input;if(!['new','old'].includes(format)||!['province','district','ward'].includes(level))fail('Loại danh mục địa chỉ không hợp lệ.');
- if(level!=='province'&&!/^[-_A-Za-z0-9]{1,40}$/.test(provinceId)||level==='ward'&&format==='old'&&!/^[-_A-Za-z0-9]{1,40}$/.test(districtId))fail('Chọn đầy đủ khu vực cấp trên.');
+ if(level!=='province'&&!/^\d{1,8}$/.test(provinceId)||level==='ward'&&format==='old'&&!/^\d{1,8}$/.test(districtId))fail('Chọn đầy đủ khu vực cấp trên.');
  const a=connection(target),key=JSON.stringify([target,a.environment,format,level,level==='province'?'':provinceId,level==='ward'&&format==='old'?districtId:'']),previous=cache.get(key);if(previous?.until>Date.now())return previous.rows;
   const path=level==='province'?(format==='new'?'/v3/categories/listProvinceNew':'/v2/categories/listProvince'):level==='district'?'/v2/categories/listDistrict':format==='new'?'/v3/categories/listWardsNew':'/v2/categories/listWards';
   const query=level==='province'?{}:level==='ward'&&format==='old'?{districtId}:{provinceId};
@@ -31,7 +30,7 @@ async function catalogRows(input,{vtp=vtpRequest}={}){
   try{result=await vtp(a.environment,path,{method:'GET',query,token:a.key});}
   catch(error){
    const issue=error.diagnostics?.catalogIssue;
-   if(sandbox&&path.startsWith('/v3/')&&(issue==='empty'||unavailableCatalog(error)))error.legacyCatalog=true;
+   if(path.startsWith('/v3/')&&canUseLegacyCatalog(error))error.legacyCatalog=true;
    if(sandbox&&level==='district'&&(issue==='empty'||issue==='invalid'))error.twoLevelCatalog=true;
    throw error;
   }
@@ -45,7 +44,7 @@ async function catalogRows(input,{vtp=vtpRequest}={}){
   const empty=rows?.length===0;
   const shape=rows?`${rows.length} dòng`:'không phải mảng';
   throw Object.assign(Error('Viettel Post '+path+': Danh mục không dùng được. Cấu trúc danh mục: '+shape+'.'),{
-   status:502,legacyCatalog:sandbox&&empty&&path.startsWith('/v3/'),twoLevelCatalog:sandbox&&empty&&level==='district'
+   status:502,legacyCatalog:path.startsWith('/v3/'),twoLevelCatalog:sandbox&&empty&&level==='district'
   });
  }
  if(cache.size>500)cache.delete(cache.keys().next().value);cache.set(key,{rows,until:Date.now()+3600000});return rows;
@@ -54,18 +53,28 @@ export async function addressCatalog(input,deps){
  try{return await catalogRows(input,deps);}
  catch(error){
   if(input.allowLegacyFallback===true&&legacyCatalog(error)){
-   return {format:'old',rows:await catalogRows({target:input.target,format:'old',level:'province'},deps)};
+   try{return {format:'old',rows:await catalogRows({target:input.target,format:'old',level:'province'},deps),notice:error.message};}
+   catch(fallback){throw catalogFailure(error,fallback);}
   }
   if(input.allowTwoLevelFallback===true&&twoLevelCatalog(error)){
    let rows;
    try{rows=await catalogRows({target:input.target,format:'new',level:'province'},deps);}
-   catch(fallback){throw Object.assign(Error(error.message+' '+fallback.message),{status:502});}
+   catch(fallback){throw catalogFailure(error,fallback);}
    return {format:'new',rows,notice:error.message};
   }
   throw error;
  }
 }
-export async function validateOrderAddress(input,deps){const base={...input,format:input.format||'new'};const provinces=await catalogRows({...base,level:'province'},deps),districts=base.format==='old'?await catalogRows({...base,level:'district'},deps):[],wards=await catalogRows({...base,level:'ward'},deps);const location=locationFromSelection(base,provinces,districts,wards);return {location,proof:addressProof(location)};}
+export async function validateOrderAddress(input,deps){
+ const base={...input,format:input.format||'new'};
+ const provinces=await catalogRows({...base,level:'province'},deps),districts=base.format==='old'?await catalogRows({...base,level:'district'},deps):[],wards=await catalogRows({...base,level:'ward'},deps);
+ if(typeof input.originalAddress==='string'&&input.originalAddress.trim()===String(base.street||'').trim()){
+  const selected=(rows,id)=>rows.find(row=>row.id===String(id))?.name;
+  const names=[selected(provinces,base.provinceId),selected(districts,base.districtId),selected(wards,base.wardId)];
+  base.street=streetFromAddress(base.street,names.filter(Boolean));
+ }
+ const location=locationFromSelection(base,provinces,districts,wards);return {location,proof:addressProof(location)};
+}
 export async function resolveOrderAddress(input,deps){
  const address=String(input.address||'').trim();if(address.length<8||address.length>500)return {resolved:false};
  if(input.target?.startsWith('vtp:')){
@@ -80,6 +89,7 @@ export async function resolveOrderAddress(input,deps){
   }catch{}
  }
  const formats=input.format?[input.format]:/\b(quận|huyện|q\.|h\.)/iu.test(address)?['old','new']:['new','old'];
+ let catalogError;
  for(const format of formats)try{
   const base={target:input.target||'',format},p=uniqueArea(address,await catalogRows({...base,level:'province'},deps));if(!p)continue;base.provinceId=p.id;
   const districts=format==='old'?await catalogRows({...base,level:'district'},deps):[],d=format==='old'?uniqueArea(address,districts):null;if(format==='old'&&!d)continue;base.districtId=d?.id||'';
@@ -88,7 +98,8 @@ export async function resolveOrderAddress(input,deps){
   const location=locationFromSelection({...base,street,wardId:w.id},[p],districts,wards);return {resolved:true,location,proof:addressProof(location)};
  }catch(error){
   if(twoLevelCatalog(error))return {resolved:false};
-  if(!legacyCatalog(error))throw error;
+  if(!legacyCatalog(error))throw catalogError?catalogFailure(catalogError,error):error;
+  catalogError=error;
   if(!formats.includes('old'))formats.push('old');
  }
  return {resolved:false};

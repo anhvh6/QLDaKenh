@@ -106,6 +106,71 @@ test('sandbox can use v2 when v3 provinces are empty and preserves auth errors',
  assert.deepEqual(calls,['/v3/categories/listProvinceNew','/v2/categories/listProvince',
   '/v3/categories/listProvinceNew','/v3/categories/listProvinceNew']);
 });
+test('Production v3 catalog transport failures restart confirmation with all three v2 levels',async()=>{
+ for(const failure of ['network','timeout','http']){
+  const target='vtp:production-catalog-'+failure;
+  put('shipping_accounts',{id:target.slice(4),active:true,status:'connected',environment:'production'});
+  const calls=[];
+  const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async href=>{
+   const url=new URL(href);
+   assert.equal(url.host,'partner.viettelpost.vn');
+   calls.push(url.pathname+url.search);
+   if(path.endsWith('listProvinceNew')){
+    if(failure==='timeout')throw new DOMException('fixture timeout','TimeoutError');
+    if(failure==='network')throw new TypeError('fixture network failure');
+    return Response.json({message:'Catalog unavailable'}, {status:503});
+   }
+   return Response.json(await carrierGeo(env,path));
+  }});
+  const fallback=await addressCatalog({target,allowLegacyFallback:true},{vtp});
+  assert.equal(fallback.format,'old');
+  const [{id:provinceId}]=fallback.rows;
+  const base={target,format:fallback.format,provinceId};
+  const [{id:districtId}]=await addressCatalog({...base,level:'district'},{vtp});
+  const [{id:wardId}]=await addressCatalog({...base,level:'ward',districtId},{vtp});
+  const originalAddress='12 phố Huế, Phường Kim Liên, Quận Đống Đa, Hà Nội';
+  const {location,proof}=await validateOrderAddress({...base,districtId,wardId,street:originalAddress,originalAddress},{vtp});
+  assert.equal(location.fullAddress,originalAddress);
+  assert.deepEqual([location.provinceId,location.districtId,location.wardId],[p.id,d.id,w.id]);
+  assert.deepEqual(verifiedAddress({addressProof:proof},target,originalAddress),location);
+  assert.deepEqual(calls,[
+   '/v3/categories/listProvinceNew','/v2/categories/listProvince',
+   '/v2/categories/listDistrict?provinceId='+p.id,'/v2/categories/listWards?districtId='+d.id
+  ]);
+  assert.equal((await resolveOrderAddress({target,address:originalAddress,format:'new'},{vtp})).location.format,'old');
+ }
+});
+test('Production preserves both catalog failures and lets a subsequent request recover on v3',async()=>{
+ const target='vtp:production-catalog-retry';
+ put('shipping_accounts',{id:target.slice(4),active:true,status:'connected',environment:'production'});
+ const calls=[];
+ let healthy=false;
+ const vtp=(env,path,options)=>vtpRequest(env,path,{...options,fetcher:async href=>{
+  const url=new URL(href);
+  calls.push(url.pathname+url.search);
+  if(!healthy){
+   if(path.endsWith('listProvinceNew'))throw new TypeError('fixture network failure');
+   return Response.json({status:503,message:'Legacy catalog temporarily unavailable'},{status:503});
+  }
+  assert.ok(path.startsWith('/v3/'));
+  return Response.json(path.endsWith('listProvinceNew')?[{PROVINCE_ID:1,WPROVINCE_NAME:p.name}]:[{PROVINCE_ID:1,WARD_ID:301,WARD_NAME:w.name}]);
+ }});
+ const input={target,allowLegacyFallback:true};
+ await assert.rejects(addressCatalog(input,{vtp}),error=>{
+  assert.match(error.message,/\/v3\/categories\/listProvinceNew \(HTTP —, mã hãng —\): Không nhận được kết quả Viettel Post\./);
+  assert.match(error.message,/\/v2\/categories\/listProvince \(HTTP 503, mã hãng 503\): Legacy catalog temporarily unavailable/);
+  return error.status===502;
+ });
+ healthy=true;
+ const [{id:provinceId}]=await addressCatalog(input,{vtp});
+ const [{id:wardId}]=await addressCatalog({...input,level:'ward',provinceId},{vtp});
+ const {location}=await validateOrderAddress({target,provinceId,wardId,street:'12 phố Huế'},{vtp});
+ assert.deepEqual([location.format,location.provinceId,location.districtId,location.wardId],['new','1','','301']);
+ assert.deepEqual(calls,[
+  '/v3/categories/listProvinceNew','/v2/categories/listProvince',
+  '/v3/categories/listProvinceNew','/v3/categories/listWardsNew?provinceId=1'
+ ]);
+});
 test('district catalog normalizes Partner rows in arrays and wrapped lists',async()=>{
  const rows=[{DISTRICT_ID:16,DISTRICT_NAME:'Huyện Thanh Oai',PROVINCE_ID:1}];
  const path='/v2/categories/listDistrict';

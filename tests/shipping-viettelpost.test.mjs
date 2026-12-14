@@ -583,7 +583,34 @@ test('dispatch uses the confirmed v3 ward when NLP differs within the province a
  assert.equal(linked.shipmentId,shipment.id);
  assert.equal(linked.address,receiverAddress);
  assert.deepEqual(linked.addressLocation,location);
+ assert.deepEqual([shipment.receiver.provinceId,shipment.receiver.districtId,shipment.receiver.wardId],[79,null,26734]);
  assert.deepEqual(calls,['/v2/order/getPriceAllNlp','/v2/order/getPriceAllNlp','/v2/order/createOrder']);
+});
+
+test('Production dispatch records verified v2 province, district and ward in the order and shipment',async()=>{
+ const a=await shippingRoute('/api/shipping/accounts','POST',{
+  name:'Legacy area QA',environment:'production',token:'fixture-only',
+  sender:{name:'Kho QA',phone:'0901234568',address:'19 Duy Tân, Hà Nội',inventoryId:'42'}
+ },owner,request);
+ const order=newOrder(),target='vtp:'+a.id;
+ const rows={
+  listProvince:[{PROVINCE_ID:1,PROVINCE_NAME:'Hà Nội'}],
+  listDistrict:[{PROVINCE_ID:1,DISTRICT_ID:7,DISTRICT_NAME:'Quận Đống Đa'}],
+  listWards:[{PROVINCE_ID:1,DISTRICT_ID:7,WARDS_ID:71,WARDS_NAME:'Phường Kim Liên'}]
+ };
+ const {location,proof}=await validateOrderAddress({target,format:'old',street:'12 phố Huế',provinceId:'1',districtId:'7',wardId:'71'},
+  {vtp:async(_env,path)=>rows[path.split('/').at(-1)]});
+ const shipment=await shippingRoute('/api/shipping/orders/'+order.id+'/dispatch','POST',{
+  ...body(order),accountId:a.id,cod:0,receiverAddress:location.fullAddress,addressProof:proof,requireAddressValidation:true
+ },owner,async(env,path,{body:payload})=>{
+  assert.equal(env,'production');
+  if(path==='/v2/order/getPriceAllNlp')return {...quoteFixture,RECEIVER_ADDRESS:{PROVINCE_ID:1,WARD_ID:81}};
+  assert.equal(path,'/v2/order/createOrder');
+  assert.deepEqual([payload.RECEIVER_PROVINCE,payload.RECEIVER_DISTRICT,payload.RECEIVER_WARD],[1,7,71]);
+  return {ORDER_NUMBER:fixtureTracking(order),MONEY_TOTAL:20000};
+ });
+ assert.deepEqual(get('orders',order.id).addressLocation,location);
+ assert.deepEqual([shipment.receiver.provinceId,shipment.receiver.districtId,shipment.receiver.wardId],[1,7,71]);
 });
 
 test('partial bank transfers and cash settlement cannot dispatch a transfer order',async()=>{
