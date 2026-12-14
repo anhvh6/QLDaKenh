@@ -68,11 +68,20 @@ try{
  assert.equal(setup.status,200);
  const [cookie]=setup.headers['set-cookie'].split(';'),separator=cookie.indexOf('=');
  await context.addCookies([{name:cookie.slice(0,separator),value:cookie.slice(separator+1),url:base}]);
- await page.clock.setFixedTime(new Date('2026-12-11T04:00:00Z'));
+ const chatCardNow=new Date('2026-12-11T04:00:00Z');
+ await page.clock.setFixedTime(chatCardNow);
  put('connections',{id:'fold-demo',name:'Fold QA',provider:'zalo_personal',mode:'demo',status:'connected'});
  put('customers',{id:'fold-customer',name:'Khách QA Fold có tên rất dài để kiểm tra cột giờ',avatar:base+'/qa-avatar',tags:[]});
  put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:true,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:'2026-12-11T04:00:00.000Z'});
  put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});
+ for(const [id,lastAt,unread] of [
+  ['fold-yesterday','2026-12-10T16:59:00.000Z',true],
+  ['fold-older','2026-12-09T11:05:00.000Z',false]
+ ]){
+  put('customers',{id:id+'-customer',name:'Khách QA tên dài để kiểm tra cột thời gian'});
+  put('conversations',{id,connectionId:'fold-demo',customerId:id+'-customer',kind:'message',mode:'demo',status:'open',unread,lastAt,lastMessage:'Tin nhắn kiểm thử'});
+  put('messages',{id:id+'-message',conversationId:id,direction:'incoming',status:'demo',text:'Tin nhắn kiểm thử',createdAt:lastAt});
+ }
  put('connections',{id:'fold-offline',name:'Kênh QA ngoại tuyến',provider:'zalo_personal',mode:'demo',status:'disconnected'});
  put('connections',{id:'fold-error',name:'Kênh QA lỗi',provider:'zalo_personal',mode:'demo',status:'error'});
  put('customers',{id:'fold-offline-customer',name:'Khách QA lưu trữ'});
@@ -137,6 +146,7 @@ try{
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await checkChatTime(page,name);
+    await page.screenshot({path:output+'/'+name+'-chat-cards.png'});
     await checkEmptyChat(page,{name,compact:true});
     await page.locator('.chat-toolbar summary').click();
     await page.locator('[data-chat="channel-status"]').click();
@@ -170,7 +180,7 @@ try{
   await page.getByText("Không tìm thấy nội dung chứa 'Missing Enterogel QA'",{exact:true}).waitFor();
   cases.push({name,width,height,passed:true});
  }
- const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900},serviceWorkers:'block'});await interceptFixture(desktopContext);const desktop=await desktopContext.newPage();await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
+ const desktopContext=await browser.newContext({storageState:await context.storageState(),viewport:{width:1280,height:900},serviceWorkers:'block'});await interceptFixture(desktopContext);const desktop=await desktopContext.newPage();await desktop.clock.setFixedTime(chatCardNow);await desktop.goto(base);await desktop.waitForSelector('.sidebar');assert.equal(await desktop.locator('.mobile-bottom').isVisible(),false);assert.ok(await desktop.locator('.sidebar').evaluate(el=>el.getBoundingClientRect().left===0));await desktop.setViewportSize({width:1024,height:900});await desktop.goto(base+'/#products');
  await desktop.waitForSelector('.product-catalog-table');
  await checkCommerceTable(desktop,'products','desktop-1024');
  await desktop.screenshot({path:output+'/desktop-1024-products.png'});
@@ -190,6 +200,7 @@ try{
   await checkEmptyChat(desktop,{name:'desktop-'+width,compact:false});
   await desktop.locator('[data-id=fold-conversation].conversation-item').click();
   await checkQuickTopics(desktop,'desktop-'+width);
+  if(width===1440)await checkChatCardStates(desktop);
   await desktop.screenshot({path:output+'/desktop-'+width+'-inbox.png'});
   cases.push({name:'desktop-'+width,width,height:900,passed:true});
  }
@@ -458,20 +469,51 @@ async function checkMuseSettings(page,name,exerciseKeys=false){
 
 async function checkChatTime(page,name){
  const row=page.locator('.conversation-item[data-id=fold-conversation]');
- const stamp=row.locator('.chat-list-title time');
- await stamp.waitFor();
- assert.match(await stamp.innerText(),/\d{2}:\d{2}/);
- assert.ok(await stamp.evaluate(el=>{
-  const time=el.getBoundingClientRect(),row=el.closest('.conversation-item').getBoundingClientRect();
-  const list=el.closest('.conversation-list').getBoundingClientRect();
-  const dot=el.closest('.conversation-item').querySelector('.unread-dot')?.getBoundingClientRect();
-  return time.width>0&&time.right<=Math.min(row.right,list.right)+1&&(!dot||dot.top>=time.bottom||dot.left>=time.right);
- }),'conversation time clipped '+name);
+ for(const [id,label] of [['fold-conversation','11:00'],['fold-yesterday','23:59 Hôm qua'],['fold-older','09/12']]){
+  const stamp=page.locator('.conversation-item[data-id='+id+'] .chat-list-title time');
+  await stamp.waitFor();
+  assert.equal(await stamp.innerText(),label);
+  assert.ok(await stamp.evaluate(el=>{
+   const text=document.createRange();text.selectNodeContents(el);
+   const time=text.getBoundingClientRect(),row=el.closest('.conversation-item').getBoundingClientRect();
+   const list=el.closest('.conversation-list').getBoundingClientRect();
+   const dot=el.closest('.conversation-item').querySelector('.unread-dot')?.getBoundingClientRect();
+   return time.width>0&&time.right<=Math.min(row.right,list.right)+1&&(!dot||dot.top>=time.bottom||dot.left>=time.right);
+  }),'conversation time clipped '+name+' '+id);
+ }
  const avatar=row.locator('.list-avatar');
  assert.ok((await avatar.textContent()).trim(),'avatar initials '+name);
  assert.equal(await avatar.locator('img').getAttribute('loading'),'lazy');
  const box=await avatar.boundingBox();
  assert.deepEqual([box.width,box.height],[40,40],'fixed avatar size '+name);
+}
+
+async function checkChatCardStates(page){
+ const card=id=>page.locator('.conversation-item[data-id='+id+']');
+ const unread=card('fold-yesterday'),read=card('fold-older'),open=card('fold-conversation');
+ const background=locator=>locator.evaluate(el=>getComputedStyle(el).backgroundColor);
+ await page.mouse.move(5,5);
+ assert.equal(await background(unread),'rgb(228, 240, 252)');
+ assert.equal(await background(open),'rgb(217, 234, 223)');
+ assert.equal(await background(read),'rgba(0, 0, 0, 0)');
+ await page.screenshot({path:output+'/desktop-chat-card-states.png'});
+ const markedRead=page.waitForResponse(response=>response.url().endsWith('/chat/conversations/fold-yesterday/read')&&response.ok());
+ await unread.click();
+ await markedRead;
+ await page.locator('#reply-form[data-id=fold-yesterday]').waitFor();
+ await page.locator('.conversation-item[data-id=fold-yesterday]:not(.chat-unread)').waitFor();
+ assert.equal(all('conversations').find(row=>row.id==='fold-yesterday').unread,false);
+ await page.waitForFunction(()=>{
+  const row=document.querySelector('.conversation-item[data-id=fold-yesterday].active');
+  return row&&getComputedStyle(row).backgroundColor==='rgb(217, 234, 223)';
+ });
+ await read.click();
+ await page.mouse.move(5,5);
+ await page.locator('#reply-form[data-id=fold-older]').waitFor();
+ await page.waitForFunction(()=>{
+  const row=document.querySelector('.conversation-item[data-id=fold-yesterday]:not(.active)');
+  return row&&getComputedStyle(row).backgroundColor==='rgba(0, 0, 0, 0)';
+ });
 }
 
 async function checkQuickTopics(page,name){
