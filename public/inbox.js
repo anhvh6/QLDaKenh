@@ -11,7 +11,7 @@ import {chronologicalMessages} from './chat-message-sync.js';
 import {staffControls,readStaffControls} from './care-staff-ui.js';
 import {pinnedRows} from './chat-pins.js';
 import {carePolicy,stageInfo} from './student-care.js';
-import {channelConnected,conversationConnected} from './chat-connection-state.js';
+import {channelConnected,conversationConnected,conversationActivityTime,hasConversationActivity} from './chat-connection-state.js';
 import {chatTagStyle,groupAvatarHTML,listAvatarImage} from './chat-list-style.js';
 import {renderChatText} from './chat-text-content.js';
 import {linkPreviewSlots,enhanceChatContent} from './chat-content-ui.js';
@@ -224,11 +224,14 @@ export function enhanceInboxRows(){
   if(selectionMode)el.insertAdjacentHTML('afterbegin',`<input class="chat-select" type="checkbox" data-chat-select="${e(c.id)}" aria-label="Chọn hội thoại ${e(c.title||p?.name)}" ${selected.has(c.id)?'checked':''}>`);
   heading.title=heading.textContent;
   const preview=grow.querySelector('p');
-  if(preview&&expiredAppointmentPreview(reminders,c))preview.textContent='';
-  const stamp=new Date(c.lastAt),top=document.createElement('div');
+  if(preview){
+   if(!hasConversationActivity(c))preview.textContent='Chưa đồng bộ tin nhắn';
+   else if(expiredAppointmentPreview(reminders,c))preview.textContent='';
+  }
+  const stamp=conversationActivityTime(c),top=document.createElement('div');
   grow.querySelector('.row')?.remove();top.className='chat-list-title';heading.before(top);top.append(heading);
   const muted='<span class="chat-muted-icon" title="Đã tắt thông báo" aria-label="Đã tắt thông báo" style="margin-left:auto;margin-right:5px;display:inline-flex"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 3l18 18M10 4a6 6 0 0 1 8 6v4l2 3h-3M6 7a6 6 0 0 0 0 3v4l-2 3h9M10 21h4"/></svg></span>';
-  top.insertAdjacentHTML('beforeend',`${notificationIds.has(c.id)?'':muted}<time>${Number.isFinite(stamp.getTime())&&stamp.getFullYear()>1970?threadTime.format(stamp):''}</time>`);
+  top.insertAdjacentHTML('beforeend',`${notificationIds.has(c.id)?'':muted}${stamp?`<time>${threadTime.format(stamp)}</time>`:''}`);
   if(avatar){
    const wrap=document.createElement('div');
    wrap.className='chat-list-avatar';avatar.before(wrap);wrap.append(avatar);avatar.dataset.initials=avatar.textContent;
@@ -408,7 +411,7 @@ H=host;document.addEventListener('compositionstart',event=>{const f=event.target
     rememberInboxDraft();const id=form.dataset.id,c=active(),d=draft(id),submittedDraft=JSON.stringify(d);if(uploading.has(id))throw Error('Chờ tải media hoàn tất trước khi gửi.');if(!d.text.trim()&&!d.assetIds.length)throw Error('Nhập nội dung hoặc chọn media.');
     if(d.text.startsWith('#')){if(!d.assignedStaffId||!d.text.startsWith('#'+d.mentionName+' '))throw Error('Chọn nhân viên trong danh sách gợi ý.');if(d.assetIds.length)throw Error('Nhắc việc chỉ dùng nội dung và trích dẫn; bỏ tệp đính kèm trước khi gửi.');await H.api('/chat/conversations/'+id+'/staff-tasks',{method:'POST',body:{assignedStaffId:d.assignedStaffId,text:d.text.slice(d.mentionName.length+2).trim(),messageId:d.quoteId||undefined,version:c.version}});H.toast('Đã giao việc cho '+d.mentionName);}else {
      const pending={id:'pending:'+crypto.randomUUID(),conversationId:id,direction:d.note?'note':'outgoing',text:d.text,status:'sending',createdAt:new Date().toISOString(),actor:H.state.user.id,attachments:d.assetIds.map(id=>H.state.assets.find(a=>a.id===id)).filter(Boolean)};
-     const chat=$('.chat-messages');chat?.insertAdjacentHTML('beforeend',chatMessages([pending],c,H.state,chronologicalMessages(H.state.messages.filter(m=>m.conversationId===id&&!m.deletedAt)).at(-1)));if(chat)chat.scrollTop=chat.scrollHeight;
+     const chat=$('.chat-messages');chat?.querySelector('.chat-history-empty')?.remove();chat?.insertAdjacentHTML('beforeend',chatMessages([pending],c,H.state,chronologicalMessages(H.state.messages.filter(m=>m.conversationId===id&&!m.deletedAt)).at(-1)));if(chat)chat.scrollTop=chat.scrollHeight;
      const sendingDraft=beginChatDraftSend(d,freshDraft());drafts.set(id,sendingDraft.cleared);saveDrafts();const liveForm=$('#reply-form');if(liveForm?.dataset.id===id){liveForm.elements.text.value='';liveForm.elements.note.checked=false;const extras=liveForm.querySelector('.chat-draft-context');if(extras)extras.innerHTML='';}
      try{const sent=await H.api('/conversations/'+id+'/messages',{method:'POST',body:{text:d.text,mentions:d.note?[]:(d.groupMentions||[]).map(({uid,pos,len})=>({uid,pos,len})),note:d.note,quoteId:d.note?'':d.quoteId,assetIds:d.assetIds,version:c.version}});H.state.messages=H.state.messages.filter(m=>m.id!==sent.id);H.state.messages.push(sent);
      }catch(error){rememberInboxDraft();drafts.set(id,sendingDraft.restore(draft(id)));saveDrafts();const f=$('#reply-form');if(f?.dataset.id===id){f.elements.text.value=draft(id).text;f.elements.note.checked=draft(id).note;const extras=f.querySelector('.chat-draft-context');if(extras)extras.outerHTML=composerExtras(c);}void H.refreshLiveInbox();throw error;

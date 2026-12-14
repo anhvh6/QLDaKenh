@@ -1,5 +1,5 @@
 import {chatName} from './chat-names.js';
-import {channelConnected} from './chat-connection-state.js';
+import {channelConnected,conversationActivityTime,hasConversationActivity,isUnsyncedDisconnectedChat} from './chat-connection-state.js';
 import {rowIndex} from './row-index.js';
 export {conversationConnected} from './chat-connection-state.js';
 export const defaultFilters={type:'all',phone:'all',reply:'all',archive:'active',pinned:false,connectionId:'',connectionIds:null,tags:[],tagMode:'any',assignees:[],assigneeMode:'any',dateField:'lastAt',from:'',to:'',sort:'newest',customerId:''};
@@ -13,6 +13,11 @@ export function inboxQueues(S,time=Date.now()){
  return {action,scheduled};
 }
 const threadCache=new WeakMap();
+const listTabs=new Set(['all','personal','group']);
+function threadIdentity(conversation){
+ const {connectionId,threadType,externalUserId}=conversation;
+ return externalUserId&&JSON.stringify([connectionId,threadType===1,externalUserId]);
+}
 export const invalidateThreadFilters=S=>threadCache.delete(S);
 function threadData(S,f){
  const deps=[S.conversations,S.customers,S.connections,S.messages,S.staffHandoffs,S.chat_reminders,S.user?.id,JSON.stringify(f)];
@@ -26,7 +31,9 @@ function threadData(S,f){
  }
  for(const m of S.messages||[])texts.set(m.conversationId,(texts.get(m.conversationId)||'')+' '+m.text);
  const from=f.from?Date.parse(f.from+'T00:00:00+07:00'):null,to=f.to?Date.parse(f.to+'T23:59:59.999+07:00'):null;
- const rows=S.conversations.filter(c=>!c.deletedAt&&c.kind!=='comment'&&(!S.connections||channelConnected(channels.get(c.connectionId)))).filter(c=>{
+ const rows=S.conversations.filter(c=>!c.deletedAt&&c.kind!=='comment').filter(c=>{
+  const channel=channels.get(c.connectionId);
+  if(S.connections&&!channelConnected(channel)&&!isUnsyncedDisconnectedChat(c,channel))return false;
   const p=customers.get(c.customerId)||{},tags=c.tags||[],ids=assignedIds(c),phone=p.phone||p.sdt;
   if(f.type==='group'&&c.threadType!==1||f.type==='personal'&&c.threadType===1||f.type==='stranger'&&c.isFriend!==false)return false;
   if(f.phone==='yes'&&!phone||f.phone==='no'&&phone)return false;
@@ -43,22 +50,34 @@ function threadData(S,f){
  }).map(c=>{
   const p=customers.get(c.customerId),customerName=chatName(c,p);
   return {...c,customerName,searchText:normalize([customerName,p?.phone,p?.email,c.lastMessage,texts.get(c.id)].join(' '))};
- }).sort((a,b)=>(f.sort==='newest'?Number(!!b.unread)-Number(!!a.unread):0)||Number(!!b.pinned)-Number(!!a.pinned)||(f.sort==='waiting'?(Date.parse(a.waitingSince)||Infinity)-(Date.parse(b.waitingSince)||Infinity):f.sort==='oldest'?Date.parse(a.lastAt||0)-Date.parse(b.lastAt||0):Date.parse(b.lastAt||0)-Date.parse(a.lastAt||0)));
- const data={deps,rows,queues,expires,queries:new Map()};
+ });
+ const data={deps,rows,channels,queues,expires,queries:new Map()};
  if(S.snapshotRevision)threadCache.set(S,data);
  return data;
 }
 export function filterThreads(S,q='',status='all',f=defaultFilters,matchHistory){
- const {rows,queues,queries}=threadData(S,f),keyword=normalize(q),searching=Boolean(q.trim()),key=JSON.stringify([keyword,searching,status]);
+ const {rows,channels,queues,queries}=threadData(S,f),keyword=normalize(q),searching=Boolean(q.trim()),key=JSON.stringify([keyword,searching,status]);
  if(queries.has(key))return queries.get(key);
- const knownTab=inboxTabs.some(([tab])=>tab===status);
+ const knownTab=inboxTabs.some(([tab])=>tab===status),list=listTabs.has(status);
  const matching=rows.filter(c=>{
+  if(!list&&S.connections&&!channelConnected(channels.get(c.connectionId)))return false;
   if(c.careHidden&&!searching||keyword&&!c.searchText.includes(keyword)&&!matchHistory?.(c,keyword))return false;
   if(status==='unread'&&!c.unread||status==='personal'&&c.threadType===1||status==='group'&&c.threadType!==1||status==='action-needed'&&!queues.action.has(c.id)||status==='scheduled'&&!queues.scheduled.has(c.id)||status==='waiting-reply'&&!c.waitingSince)return false;
   return knownTab||c.status===status;
+ }).sort((a,b)=>{
+  if(list){
+   const activity=Number(hasConversationActivity(b))-Number(hasConversationActivity(a));
+   if(activity)return activity;
+   if(f.sort==='newest')return conversationActivityTime(b)-conversationActivityTime(a);
+  }
+  return (f.sort==='newest'?Number(!!b.unread)-Number(!!a.unread):0)||Number(!!b.pinned)-Number(!!a.pinned)||
+   (f.sort==='waiting'?(Date.parse(a.waitingSince)||Infinity)-(Date.parse(b.waitingSince)||Infinity):
+    f.sort==='oldest'?conversationActivityTime(a)-conversationActivityTime(b):conversationActivityTime(b)-conversationActivityTime(a));
  });
+ const activeThreads=new Set(list?matching.filter(hasConversationActivity).map(threadIdentity).filter(Boolean):[]);
  const seen=new Set();
  const result=matching.filter(conversation=>{
+  if(!hasConversationActivity(conversation)&&activeThreads.has(threadIdentity(conversation)))return false;
   const person=conversation.externalUserId||conversation.customerId;
   const text=conversation.lastMessage?.trim();
   if(!person||!text||conversation.threadType===1)return true;

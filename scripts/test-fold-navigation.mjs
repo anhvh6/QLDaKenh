@@ -73,6 +73,11 @@ try{
  put('customers',{id:'fold-customer',name:'Khách QA Fold có tên rất dài để kiểm tra cột giờ',avatar:base+'/qa-avatar',tags:[]});
  put('conversations',{id:'fold-conversation',customerId:'fold-customer',connectionId:'fold-demo',kind:'message',threadType:0,mode:'demo',status:'open',unread:true,tags:[],lastMessage:'Kiểm thử bố cục',lastAt:'2026-12-11T04:00:00.000Z'});
  put('messages',{id:'fold-message',conversationId:'fold-conversation',direction:'incoming',status:'demo',text:'Kiểm thử bố cục'});
+ put('connections',{id:'fold-offline',name:'Kênh QA ngoại tuyến',provider:'zalo_personal',mode:'demo',status:'disconnected'});
+ for(const [id,connectionId] of [['fold-empty-online','fold-demo'],['fold-empty-offline','fold-offline']]){
+  put('customers',{id:id+'-customer',name:'Khách '+id});
+  put('conversations',{id,customerId:id+'-customer',connectionId,kind:'message',status:'open',lastAt:'1970-01-01T00:00:00.000Z',lastMessage:''});
+ }
  put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});
  put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});
  for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){
@@ -126,6 +131,7 @@ try{
    if(route==='calendar')assert.equal(await page.locator('[data-event-key^="post:fold-scheduled-"]').count(),31,'scheduled December posts');
    if(route==='inbox'){
     await checkChatTime(page,name);
+    await checkEmptyChat(page,{name,compact:true});
     await page.locator('.chat-toolbar summary').click();
     await page.locator('[data-chat="channel-status"]').click();
     await page.waitForSelector('#chat-channel-status');
@@ -175,6 +181,7 @@ try{
   await checkComments(desktop,{width,height:900,compact:false,name:'desktop-'+width});
   await desktop.goto(base+'/#inbox');
   await checkChatTime(desktop,'desktop-'+width);
+  await checkEmptyChat(desktop,{name:'desktop-'+width,compact:false});
   await desktop.locator('[data-id=fold-conversation].conversation-item').click();
   await checkQuickTopics(desktop,'desktop-'+width);
   await desktop.screenshot({path:output+'/desktop-'+width+'-inbox.png'});
@@ -185,6 +192,44 @@ try{
  await checkMuseSettings(desktop,'desktop-1440',true);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();db.close();rmSync(dir,{recursive:true,force:true});}
+
+async function checkEmptyChat(page,{name,compact}){
+ const rows=page.locator('.conversation-item[data-id^=fold-]');
+ const status=page.locator('.chat-history-empty');
+ const offline=page.locator('.conversation-item[data-id=fold-empty-offline]');
+ const online=page.locator('.conversation-item[data-id=fold-empty-online]');
+ await offline.waitFor();
+ assert.equal(await rows.first().getAttribute('data-id'),'fold-conversation');
+ for(const row of [offline,online]){
+  assert.equal(await row.locator('.grow > p').textContent(),'Chưa đồng bộ tin nhắn');
+  assert.equal(await row.locator('time').count(),0);
+ }
+ const history='**/api/chat/conversations/fold-empty-offline/live?*';
+ let release;
+ const paused=new Promise(resolve=>{release=resolve;});
+ const intercept=async route=>{await paused;await route.fallback();};
+ await page.route(history,intercept);
+ try{
+  await offline.click();
+  await page.getByText('Đang tải tin nhắn…',{exact:true}).waitFor();
+  assert.equal(await status.count(),0);
+ }finally{release();await page.unroute(history,intercept);}
+ await status.getByText('Chưa có tin nhắn đã đồng bộ cho hội thoại này.',{exact:true}).waitFor();
+ await status.getByText('Kênh Kênh QA ngoại tuyến đang ngắt kết nối — kết nối lại để đồng bộ lịch sử.',{exact:true}).waitFor();
+ assert.ok(await page.locator('.chat-compose').isVisible());
+ assert.ok(await status.evaluate(el=>el.getBoundingClientRect().width<=el.parentElement.clientWidth));
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'empty chat overflow '+name);
+ await page.screenshot({path:output+'/'+name+'-inbox-empty.png'});
+ const back=async()=>{if(compact)await page.locator('[data-action=back-inbox]').click();};
+ await back();
+ await online.click();
+ await status.getByText('Hội thoại chưa có tin nhắn nào được đồng bộ.',{exact:true}).waitFor();
+ await back();
+ await page.locator('.conversation-item[data-id=fold-conversation]').click();
+ await page.locator('.chat-messages').getByText('Kiểm thử bố cục',{exact:true}).waitFor();
+ assert.equal(await status.count(),0);
+ await back();
+}
 
 async function checkOrderStatusSetting(page,name){
  await page.getByRole('button',{name:'Không gian',exact:true}).click();
