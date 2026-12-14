@@ -34,6 +34,8 @@
   --primary-light:#eaf3ed;
   --background:#f5f6f8;
   --surface:#fff;
+  --chat-card-unread-bg:#e4f0fc;
+  --chat-card-active-bg:#d9eadf;
   --foreground:#24332e;
   --muted:#5f6d66;
   --border:#edf0ee;

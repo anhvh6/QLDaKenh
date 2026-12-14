@@ -119,7 +119,9 @@ test('paged chat and comments preserve counters, filters, SSE, demo replies and 
  finally{clearTimeout(timeout);req.emit('close');}
  const sessionCounts=(await state('comments')).data;
  assert.deepEqual(sessionCounts.unreadNavigation,{inbox:1,comments:1});
- assert.equal(sessionCounts.conversationPage.counts.pending,fixtureSize+1);
+ const commentCounts={pending:fixtureSize+1,unread:1,all:fixtureSize+2,resolved:0,own:1,open:0};
+ assert.deepEqual(sessionCounts.conversationPage.counts,commentCounts);
+ assert.deepEqual((await state('comments',{tab:'own'})).data.conversationPage.counts,commentCounts);
  const unread=(await state('inbox',{tab:'unread'})).data;
  assert.equal(unread.conversationPage.counts.unread,unread.unreadNavigation.inbox);
  assert.deepEqual(unread.conversationPage.ids,[chatId]);

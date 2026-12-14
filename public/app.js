@@ -29,13 +29,14 @@ import {groupConnections} from './connection-groups.js';
 import {connectionIdentity,connectionProfileURL} from './connection-profile.js';
 import {ensureOrderAddress} from './shipping-address.js';
 import {mediaPicker} from './chat-media-picker.js';
-import {commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates,unreadCommentCount,commentLikeState,commentCardTime} from './comment-presentation.js';
+import {formatChatCardTime} from './chat-card-time.js';
+import {commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates,unreadCommentCount,commentLikeState,commentMessageTime} from './comment-presentation.js';
 import {calendarEventClass,calendarStateLabel,calendarLegend} from './calendar-presentation.js';
 import {showPublishReview} from './publish-review.js';
 import {enhanceTopicMenus} from './chat-topic-menus.js';
 import {chatTagStyle,listAvatarImage} from './chat-list-style.js';
 import {commentProfileURL,commentPrivateChat} from './comment-presentation.js';
-import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,commentSyncWarningDetails,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
+import {commentChannels as availableCommentChannels,commentChannelPicker,commentChannelHealth,commentSyncWarning,toggleCommentChannel,commentChannelSelectionLabel} from './comment-channel-filter.js';
 import {composerType,formatLabels,formatHint} from './composer-format.js';
 import {newComposerChannels,inferredPostType,newComposerWarnings} from './new-composer-model.js';
 import {contentGroups} from './content-groups.js';
@@ -458,6 +459,9 @@ function render() {
   const oldOrderScroll=[...document.querySelectorAll('.orders-table-scroll,.orders-status-tabs,.orders-view-tabs')].map(el=>({el,selector:'.'+el.classList[0],left:el.scrollLeft,top:el.scrollTop,html:el.innerHTML}));
   const previousCommentMedia=[...document.querySelectorAll('[data-comment-media]')];const commentTagMenu=route==='comments'?$('.chat-header-tags'):null,commentTagOpen=commentTagMenu?.open,commentTagId=commentTagMenu?.dataset.conversation;const previousCommentId=$('#comment-context-slot')?.dataset.id,commentForm=route==='comments'?$('#reply-form'):null,commentTop=$('.comment-feed-scroll')?.scrollTop||0,commentListTop=$('.comment-post-list')?.clientHeight?$('.comment-post-list').scrollTop:commentListPosition;commentListPosition=commentListTop;
   const oldCommentList=$('.comment-post-list'),oldCommentToolbar=oldCommentList?.querySelector('.comment-toolbar');
+  const oldCommentTabs=oldCommentToolbar?.querySelector('.tabs');
+  const commentTabScroll=oldCommentTabs?.scrollLeft||0;
+  const focusedCommentTab=oldCommentTabs?.contains(document.activeElement)&&document.activeElement.dataset.id;
   const commentAnchor=oldCommentList?.clientHeight&&commentListTop>0&&[...oldCommentList.querySelectorAll('[data-comment-group]')].find(card=>card.getBoundingClientRect().bottom>oldCommentToolbar.getBoundingClientRect().bottom);
   const commentAnchorOffset=commentAnchor&&commentAnchor.getBoundingClientRect().top-oldCommentToolbar.getBoundingClientRect().bottom;
   if(commentForm)commentDrafts.set(commentForm.dataset.id,commentForm.elements.text.value);
@@ -478,6 +482,11 @@ function render() {
    const f=$('#reply-form');if(f){f.elements.text.value=commentDrafts.get(f.dataset.id)||'';updateCommentSend(f);}
    const feed=$('.comment-feed-scroll');if(feed&&previousCommentId===activeThreadId())feed.scrollTop=commentTop;
    const list=$('.comment-post-list');
+   const commentTabs=list?.querySelector('.tabs');
+   if(commentTabs){
+    commentTabs.scrollLeft=commentTabScroll;
+    if(focusedCommentTab)commentTabs.querySelector('[data-id="'+CSS.escape(focusedCommentTab)+'"]')?.focus({preventScroll:true});
+   }
    if(list?.clientHeight){
     list.scrollTop=commentListTop;
     const card=commentAnchor&&list.querySelector('[data-comment-group="'+CSS.escape(commentAnchor.dataset.commentGroup)+'"]');
@@ -614,7 +623,7 @@ function commentMessageHTML(message,conversation,channel,customer){
     ${(message.attachments||[]).map(a=>a.type==='video'?commentVideoHTML(a):`<img src="${e(a.url)}" loading="lazy" alt="Ảnh bình luận">`).join('')}
    </div>
    <div class="comment-message-meta">
-    <time>${e(commentCardTime(message.createdAt))}</time>
+    <time>${e(commentMessageTime(message.createdAt))}</time>
     ${channel?.provider==='reddit'&&message.score!=null?`<span>Điểm Reddit: ${e(message.score)}</span>`:''}
     ${incoming?`
      ${can('like')?`<button type="button" class="text-btn ${message.liked?'active':''}" data-action="react-comment" data-id="${id}" aria-pressed="${!!message.liked}" title="Like · Nhấn giữ để chọn cảm xúc" ${likeBusy||deleteBusy?'disabled':''}>${icon('thumb-up',13)}${likeBusy?'Đang cập nhật…':likeText}${message.likeCount?` <span>${e(message.likeCount)}</span>`:''}</button>`:''}
@@ -646,15 +655,23 @@ function commentListModel(){
  return {keyword,byTab,people,selected:byId.get(selectedConversation),groupById:byId};
 }
 const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${S.conversationPage?.counts?.[tab]??byTab.get(tab).length}</span>`]));
+const commentSyncRetry=warning=>warning?(warning.retry?'Thử lại '+warning.retry:'Chưa lên lịch'):'';
+function commentSyncWarningHTML(warning,open){
+ return `<details class="comment-sync-warning" ${warning?(open?'open':''):'hidden'}>
+  <summary title="${e(warning?.channel)}"><strong>Đồng bộ cần kiểm tra</strong><span class="comment-sync-channel">${e(warning?.channel)}</span><span class="comment-sync-retry">${e(commentSyncRetry(warning))}</span></summary>
+  <div class="comment-sync-warning-details">${e(warning?.details)}</div>
+ </details>`;
+}
 const commentClearSearch=()=>query?`<button type="button" class="text-btn comment-clear-search" data-action="clear-comment-search" aria-label="Xóa tìm kiếm">${icon('close',16)}</button>`:'';
 function commentListResults({keyword,people,selected}){
  const tagColors=new Map(S.tags.map(tag=>[tag.name,tag.color]));
  const page=S.conversationPage,visiblePeople=people.slice(0,commentListLimit);
+ const now=Date.now();
  const cards=visiblePeople.map((group,index)=>{
   const latest=group.latest,channelLabel=commentChannelLabel(group.channel);
-  return `<button class="comment-person-card ${selected?.key===group.key?'active':''}" data-action="open-conversation" data-id="${e(latest.id)}" data-comment-group="${e(group.key)}">
+  return `<button class="comment-person-card ${selected?.key===group.key?'active':''} ${group.unread?'comment-unread':''}" data-action="open-conversation" data-id="${e(latest.id)}" data-comment-group="${e(group.key)}">
    ${commentAvatar({...group.person,name:group.name},['sage','peach','lilac'][index%3])}
-   <div class="grow"><div class="comment-person-name"><strong>${e(group.name)}</strong><time>${e(commentCardTime(group.lastAt))}</time></div>
+   <div class="grow"><div class="comment-person-name"><strong>${e(group.name)}</strong><time>${e(formatChatCardTime(group.lastAt,now))}</time></div>
    <p>${e(latest.lastMessage||'Bình luận có tệp đính kèm')}</p>
    <small title="${e(channelLabel)}">${e(channelLabel)}</small>
    <div class="comment-card-tags">${(latest.tags||[]).map(name=>`<span class="chat-list-tag" style="${chatTagStyle(tagColors.get(name))}">${e(name)}</span>`).join('')}</div></div>
@@ -725,20 +742,21 @@ function commentsPage(){
  </div>`:'';
 
  const available=availableCommentChannels(S.connections);
- const syncWarning=commentSyncWarningDetails(commentSyncRows,commentChannels);
+ const syncWarning=commentSyncWarning(commentSyncRows,commentChannels);
+ const channelSelection=commentChannelSelectionLabel(available,commentChannels);
+ const syncLabel=commentSyncPending?'Đang đồng bộ…':'Đồng bộ';
  return title('Bình luận','Theo dõi và trả lời bình luận công khai.')+`<div class="comments-workspace ${conv?'has-post has-selection':''}">
   <aside class="comment-post-list">
    <div class="toolbar comment-toolbar">
     <div class="comment-filter-row">${commentFilterTabs(byTab)}</div>
     <div class="comment-list-controls">
+     ${search('Tìm bình luận…',commentClearSearch())}
      ${commentChannelPicker(available,commentChannels,$('#comment-channel-picker')?.open||false,commentSyncRows)}
      ${commentTagFilterHTML()}
-     <button class="btn small comment-sync-button" data-action="sync-comments" ${commentSyncPending?'disabled':''}>${icon('refresh',16)}${commentSyncPending?'Đang đồng bộ…':'Đồng bộ'}</button>
+     <button type="button" class="btn small comment-sync-button" data-action="sync-comments" aria-label="${syncLabel}" title="${syncLabel}" ${commentSyncPending?'disabled aria-busy="true"':''}>${icon('refresh',16)}</button>
     </div>
-    <div class="comment-channel-selection" title="${e(commentChannelSelectionLabel(available,commentChannels))}">${e(commentChannelSelectionLabel(available,commentChannels))}</div>
-    <div class="comment-sync-warning" role="status" ${syncWarning?'':'hidden'}><strong>Đồng bộ cần kiểm tra</strong><div class="comment-sync-warning-details">${e(syncWarning)}</div></div>
-    ${search('Tìm tên hoặc bình luận mới nhất…',commentClearSearch())}
-    <div class="comment-total">Còn mở gồm mục đã trả lời hoặc chưa rõ trạng thái trả lời. Chưa đọc có thể trùng các tab khác.</div>
+    ${commentChannels===null?'':`<div class="comment-channel-selection"><span title="${e(channelSelection)}">${e(channelSelection)}</span><button type="button" class="text-btn" data-action="clear-comment-channels" aria-label="Xóa lọc kênh">${icon('close',14)}</button></div>`}
+    ${commentSyncWarningHTML(syncWarning,$('.comment-sync-warning')?.open)}
    </div>
    ${commentListResults(model)}
   </aside>
@@ -1306,6 +1324,11 @@ document.addEventListener('click', async event => {
      }
      render();return;
     }
+    if(action==='clear-comment-channels'){
+     commentChannels=null;selectedConversation=null;commentListLimit=150;resetConversationCursor();
+     if(S.conversationPage)await refreshConversationList();else render();
+     return;
+    }
     if(action==='clear-comment-search'||action==='clear-comment-filters'){
      clearTimeout(searchTimer);query='';commentListLimit=150;resetConversationCursor();
      if(action==='clear-comment-filters'){filter='all';commentTags=[];commentTagsOpen=false;commentChannels=null;const picker=$('#comment-channel-picker');if(picker)picker.open=false;}
@@ -1734,9 +1757,20 @@ async function enhanceCommentStatus(){
  const picker=$('#comment-channel-picker');if(!picker)return;
  const warning=$('.comment-sync-warning');
  if(warning){
-  const detail=warning.querySelector('.comment-sync-warning-details'),text=commentSyncWarningDetails(commentSyncRows,commentChannels);
-  if(detail.textContent!==text)detail.textContent=text;
-  warning.hidden=!text;
+  const status=commentSyncWarning(commentSyncRows,commentChannels);
+  const summary=warning.querySelector('summary');
+  summary.title=status?.channel||'';
+  const fields=[
+   ['.comment-sync-channel',status?.channel||''],
+   ['.comment-sync-retry',commentSyncRetry(status)],
+   ['.comment-sync-warning-details',status?.details||'']
+  ];
+  for(const [selector,text] of fields){
+   const node=warning.querySelector(selector);
+   if(node.textContent!==text)node.textContent=text;
+  }
+  warning.hidden=!status;
+  if(!status)warning.open=false;
  }
  for(const row of commentSyncRows){const node=picker.querySelector(`[data-channel-status="${CSS.escape(row.id)}"]`);if(!node)continue;const health=commentChannelHealth(row);if(node.textContent!==health.text)node.textContent=health.text;node.classList.toggle('error',health.error);}
 

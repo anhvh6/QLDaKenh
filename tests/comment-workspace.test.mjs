@@ -12,11 +12,11 @@ test('Like updates count immediately, stays idempotent, and never goes negative'
  const m={id:'a',liked:false,likeCount:2};const liked=commentLikeState(m,true);assert.equal(liked.likeCount,3);assert.equal(m.likeCount,2);assert.equal(commentLikeState(liked,true).likeCount,3);assert.equal(commentLikeState(liked,false).likeCount,2);assert.equal(commentLikeState({liked:true},false).likeCount,0);
 });
 
-import {commentCardTime,commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates} from '../public/comment-presentation.js';
+import {commentMessageTime,commentGroups,matchesCommentGroup,normalizeCommentSearch,distinctCommentMessages,commentDraftReady,publicCommentTemplates} from '../public/comment-presentation.js';
 import {commentPostMedia} from '../public/comment-post-media.js';
 import {commentPostText,commentPostMediaHTML,initCommentVideo} from '../public/comment-detail.js';
-test('comment cards use Vietnam today, include local time and add the year when it changes',()=>{
- const now='2026-10-20T01:00:00Z';assert.equal(commentCardTime('2026-10-19T18:30:00Z',now),'01:30');assert.equal(commentCardTime('2026-10-19T16:30:00Z',now),'23:30 · 19/10');assert.equal(commentCardTime('2025-12-31T10:00:00Z',now),'17:00 · 31/12/2025');assert.equal(commentCardTime('bad',now),'');
+test('comment message times use Vietnam today, include local time and add the year when it changes',()=>{
+ const now='2026-10-20T01:00:00Z';assert.equal(commentMessageTime('2026-10-19T18:30:00Z',now),'01:30');assert.equal(commentMessageTime('2026-10-19T16:30:00Z',now),'23:30 · 19/10');assert.equal(commentMessageTime('2025-12-31T10:00:00Z',now),'17:00 · 31/12/2025');assert.equal(commentMessageTime('bad',now),'');
 });
 test('original post supports albums, direct videos, Instagram media and YouTube embeds',()=>{
  const media=commentPostMedia({full_picture:'https://cdn.test/cover.jpg',attachments:{data:[{subattachments:{data:[{type:'photo',media:{image:{src:'https://cdn.test/photo.jpg'}}},{type:'video_inline',media:{source:'https://cdn.test/clip.mp4',image:{src:'https://cdn.test/poster.jpg'}}}]}}]}});

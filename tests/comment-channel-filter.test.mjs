@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commentChannels,toggleCommentChannel,commentChannelPicker,commentChannelHealth,commentSyncWarningDetails} from '../public/comment-channel-filter.js';
+import {commentChannels,toggleCommentChannel,commentChannelPicker,commentChannelHealth,commentSyncWarning} from '../public/comment-channel-filter.js';
 const channels=[{id:'a',provider:'facebook',name:'Page',remoteName:'Page A',status:'connected'},{id:'b',provider:'instagram',name:'B',status:'connected'}];
 test('comment channel selection supports all, none, single and multiple connected comment channels',()=>{
  assert.deepEqual(commentChannels([...channels,{id:'off',provider:'facebook',status:'disconnected'},{id:'chat',provider:'zalo_personal',status:'connected'}]),channels);
@@ -29,11 +29,15 @@ test('sync warning details retain the full error and show Vietnam time for selec
   {id:'b',name:'Page B',status:'warning',error:'Timeout'},
   {id:'c',name:'Page C',status:'ready'}
  ];
- const text=commentSyncWarningDetails(rows,['a']);
+ const warning=commentSyncWarning(rows,['a']),text=warning.details;
+ assert.equal(warning.channel,'Page A');
+ assert.equal(warning.retry,'10:30');
+ assert.equal(commentSyncWarning(rows,null).channel,'Page A +1');
+ assert.equal(commentSyncWarning(rows,['b']).retry,'');
  assert.ok(text.includes('Page A\n'+rows[0].error));
  assert.match(text,/Đồng bộ thành công gần nhất · 03:30.*14\/12\/26/);
  assert.match(text,/Thử lại kế tiếp · 10:30.*14\/12\/26/);
  assert.doesNotMatch(text,/Page B|Page C/);
- assert.match(commentSyncWarningDetails(rows,null),/Page B\nTimeout\n.*Chưa ghi nhận\n.*Chưa lên lịch/);
- assert.equal(commentSyncWarningDetails(rows,[]),'');
+ assert.match(commentSyncWarning(rows,null).details,/Page B\nTimeout\n.*Chưa ghi nhận\n.*Chưa lên lịch/);
+ assert.equal(commentSyncWarning(rows,[]),null);
 });

@@ -4,7 +4,7 @@ export const commentAwaitingReply=c=>c.status!=='resolved'&&c.lastCommentDirecti
 
 const clock=new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit'});
 const date=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'numeric'});
-export function commentCardTime(value,now=new Date()){
+export function commentMessageTime(value,now=new Date()){
  if(!value)return '';
  const d=new Date(value);if(!Number.isFinite(d.getTime()))return '';
  const day=date.format(d),today=date.format(new Date(now)),hour=clock.format(d);

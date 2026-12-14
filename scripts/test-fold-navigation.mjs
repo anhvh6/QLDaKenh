@@ -83,10 +83,11 @@ try{
   put('conversations',{id,customerId:id+'-customer',connectionId,kind:'message',status:'open',lastAt:'1970-01-01T00:00:00.000Z',lastMessage:''});
  }
  put('connections',{id:'fold-comments',name:'Kênh Bình Luận QA',provider:'facebook',mode:'demo',status:'connected'});
+ put('connections',{id:'fold-comments-other',name:'Kênh QA khác',provider:'facebook',mode:'demo',status:'connected'});
  put('comment_sync',{id:'fold-comments',status:'error',error:'Không đủ quyền đọc bình luận <feed>.',lastSuccessAt:'2026-12-13T20:30:00.000Z',nextRetryAt:Date.parse('2026-12-14T03:30:00.000Z')});
  put('customers',{id:'fold-comment-author',name:'Huyền Mướp QA'});
  for(const [id,direction,text] of [['fold-comment','incoming','Bình luận cần trả lời'],['fold-own','outgoing','Bình luận của kênh']]){
-  put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:base+'/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});
+  put('conversations',{id,kind:'comment',customerId:'fold-comment-author',connectionId:'fold-comments',externalCommentId:id+'-ext',status:'open',unread:direction==='incoming',ownComment:direction==='outgoing',lastCommentDirection:direction,postUrl:'https://www.facebook.com/qa-original',postMedia:[{type:'image',url:base+'/qa-broken-comment-image'}],lastAt:'2026-12-06T08:00:00.000Z',lastMessage:text});
   put('messages',{id:id+'-msg',conversationId:id,externalId:id+'-ext',direction,status:'demo',text,createdAt:'2026-12-06T08:00:00.000Z'});
  }
  put('contents',{id:'fold-search',title:'Enterogel QA',caption:'Kiểm thử tìm trên mọi ngày',channels:['fold-demo'],createdAt:'2026-11-02T12:00:00.000Z'});
@@ -515,11 +516,59 @@ async function checkComments(page,{width,height,compact,name}){
  await customer.waitFor();
  const warning=list.locator('.comment-sync-warning');
  await warning.waitFor();
+ const summary=warning.locator('summary'),warningDetails=warning.locator('.comment-sync-warning-details');
+ assert.match(await summary.innerText(),/Đồng bộ cần kiểm tra.*Kênh Bình Luận QA.*Thử lại 10:30/s);
+ assert.equal(await warningDetails.isVisible(),false,'warning starts collapsed '+name);
+ assert.ok((await summary.boundingBox()).height<=34,'warning uses one line '+name);
+ await summary.click();
  const warningText=await warning.innerText();
  assert.match(warningText,/Đồng bộ cần kiểm tra/);
  assert.match(warningText,/Kênh Bình Luận QA\s+Không đủ quyền đọc bình luận <feed>\./);
  assert.match(warningText,/Đồng bộ thành công gần nhất · 03:30/);
  assert.match(warningText,/Thử lại kế tiếp · 10:30/);
+ await summary.click();
+ assert.equal(await warningDetails.isVisible(),false,'warning collapses '+name);
+ const tabs=list.locator('.comment-filter-row .tabs'),tabButtons=tabs.locator('button');
+ const unread=all('conversations').find(c=>c.id==='fold-comment').unread?1:0;
+ const counts={pending:'1',unread:String(unread),all:'2',resolved:'0',own:'1',open:'0'};
+ const tabCounts=()=>tabButtons.evaluateAll(buttons=>Object.fromEntries(buttons.map(button=>[
+  button.dataset.id,button.querySelector('.comment-tab-count').textContent
+ ])));
+ assert.deepEqual(await tabCounts(),counts);
+ const layout=await list.evaluate(el=>{
+  const tabs=el.querySelector('.tabs'),row=el.querySelector('.comment-list-controls');
+  const oneRow=(parent,items)=>{
+   const centers=[...parent.querySelectorAll(items)].map(item=>{
+    const box=item.getBoundingClientRect();
+    return box.top+box.height/2;
+   });
+   return Math.max(...centers)-Math.min(...centers)<=1;
+  };
+  return {tabsAligned:oneRow(tabs,'.tab'),toolsAligned:oneRow(row,'.search-field,summary,.comment-sync-button'),
+   tabOverflow:tabs.scrollWidth>tabs.clientWidth,listOverflow:el.scrollWidth-el.clientWidth};
+ });
+ assert.equal(layout.tabsAligned,true,'tabs stay on one row '+name);
+ assert.equal(layout.toolsAligned,true,'search and tools stay on one row '+name);
+ assert.ok(layout.listOverflow<=1,'comment list does not overflow horizontally '+name);
+ if(width===390||!compact){
+  assert.equal(layout.tabOverflow,true,'tabs can scroll '+name);
+  assert.ok(await tabs.evaluate(el=>{el.scrollLeft=el.scrollWidth;const moved=el.scrollLeft>0;el.scrollLeft=0;return moved;}));
+ }
+ assert.equal(await customer.locator('time').innerText(),'06/12');
+ assert.equal(await customer.evaluate(el=>getComputedStyle(el).backgroundColor),unread?'rgb(228, 240, 252)':'rgb(255, 255, 255)');
+ assert.equal(await list.locator('.comment-channel-selection').count(),0,'no default channel chip '+name);
+ await page.screenshot({path:output+'/'+name+'-comment-list.png'});
+ const channelPicker=list.locator('#comment-channel-picker');
+ await channelPicker.locator('summary').click();
+ await channelPicker.getByText(/Còn mở gồm mục đã trả lời/).waitFor();
+ const channelBounds=await channelPicker.locator('.comment-channel-options').boundingBox(),listBounds=await list.boundingBox();
+ assert.ok(channelBounds.x>=listBounds.x&&channelBounds.x+channelBounds.width<=listBounds.x+listBounds.width);
+ await channelPicker.locator('[data-comment-channel=fold-comments-other]').uncheck();
+ const chip=list.locator('.comment-channel-selection');
+ assert.equal(await chip.locator('span').innerText(),'Kênh Bình Luận QA');
+ await chip.getByRole('button',{name:'Xóa lọc kênh'}).click();
+ await chip.waitFor({state:'detached'});
+ assert.deepEqual(await tabCounts(),counts);
  const sidebar=await page.locator('.sidebar').boundingBox(),listBox=await list.boundingBox();
  assert.ok(listBox.x>=sidebar.x+sidebar.width-1,'sidebar overlaps comments '+name);
  if(compact){
@@ -541,13 +590,19 @@ async function checkComments(page,{width,height,compact,name}){
  await clearSearch.click();
  assert.ok(await search.evaluate(input=>input===document.querySelector('#page-search')),'search field replaced '+name);
  await search.dispose();
+ if(layout.tabOverflow)await tabs.evaluate(el=>{el.scrollLeft=el.scrollWidth;});
  await page.getByRole('button',{name:'Của kênh 1',exact:true}).click();
  await own.waitFor();
+ assert.deepEqual(await tabCounts(),counts);
+ if(layout.tabOverflow)assert.ok(await tabs.evaluate(el=>el.scrollLeft>0),'tab scroll survives filtering '+name);
  await page.getByRole('button',{name:'Tất cả 2',exact:true}).click();
  await own.waitFor();
  await page.getByRole('button',{name:'Chưa trả lời 1',exact:true}).click();
  await customer.click();
  await form.waitFor();
+ if(!compact)assert.equal(await customer.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(217, 234, 223)');
+ await page.getByRole('button',{name:'Gợi ý AI',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Hoàn tất',exact:true}).waitFor();
  await page.locator('.comment-chat-head').getByText('Facebook Page · Kênh Bình Luận QA').waitFor();
  await page.getByText('Bình luận cần trả lời',{exact:true}).last().waitFor();
  const deleteButton=page.locator('[data-message=fold-comment-msg] [data-action=delete-comment]');
@@ -582,6 +637,7 @@ async function checkComments(page,{width,height,compact,name}){
  if(compact){
   await page.getByRole('button',{name:'Quay lại danh sách bình luận'}).click();
   await customer.waitFor();
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.comment-person-card[data-id=fold-comment]')).backgroundColor==='rgb(255, 255, 255)');
  }
 }
 
