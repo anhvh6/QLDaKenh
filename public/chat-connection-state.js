@@ -10,11 +10,11 @@ export const hasConversationActivity=conversation=>conversationActivityTime(conv
 export const isUnsyncedDisconnectedChat=(conversation,channel)=>channel?.status==='disconnected'&&
  conversation.kind!=='comment'&&!hasConversationActivity(conversation);
 
-export function filterDisconnectedChats(state,{keepUnsynced=false}={}){
+export function filterDisconnectedChats(state,{keepInactiveChats=false}={}){
  const channels=new Map((state.connections||[]).map(channel=>[channel.id,channel]));
  state.conversations=state.conversations.filter(c=>{
   const channel=channels.get(c.connectionId);
-  return channelConnected(channel)||keepUnsynced&&isUnsyncedDisconnectedChat(c,channel);
+  return channelConnected(channel)||keepInactiveChats&&channel&&c.kind!=='comment';
  });
  const ids=new Set(state.conversations.map(c=>c.id));
  state.messages=state.messages.filter(m=>ids.has(m.conversationId));

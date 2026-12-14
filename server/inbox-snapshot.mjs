@@ -24,7 +24,7 @@ export function inboxSnapshot(user,{revision,providers,users,conversationId,list
  const excluded=new Set(['settings','learner_source_facts','study_plans','chatbot_jobs','chatbot_runs','chatbots','chatbot_routes','ai_connections','staff_handoffs','assets','templates','quick_reply_topics','media_categories']);
  for(const key of inboxKinds)if(!excluded.has(key))state[key]=all(key,{readonly:key==='conversations'||key==='notifications'||key==='tags'});
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));state.customers=state.customers.map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
- filterDeletedChats(state);filterDisconnectedChats(state,{keepUnsynced:true});if(!listBase)state.conversations=commentPresentation(state.conversations);
+ filterDeletedChats(state);filterDisconnectedChats(state,{keepInactiveChats:true});if(!listBase)state.conversations=commentPresentation(state.conversations);
  // Bot eligibility still reads its definitions; empty presentation arrays must
  // not masquerade as cached database rows in botState's request-local cache.
  delete state.chatbots;

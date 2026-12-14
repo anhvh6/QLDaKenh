@@ -125,9 +125,30 @@ export function syncChatPins(){
  const c=H.state.conversations.find(c=>c.id===id);if(!c)return;const pins=pinnedRows(H.state,c);
  if(pins.length)chat.insertAdjacentHTML('beforebegin',`<details class="chat-pins" ${opened?'open':''}><summary>📌 Danh sách ghim (${pins.length})<span>${e(pins[0].text||'Ảnh / video / tệp')}</span></summary><div class="chat-pin-list">${pins.map(m=>`<div class="chat-pin-row"><div class="chat-pin-content">${m.available?b(e(m.text||'Ảnh / video / tệp'),'jump',m.id):'<span>'+e(m.text||'Ảnh / video / tệp')+'</span>'}<small>${e(m.senderName||'Tin nhắn')} · ${m.remote?'Zalo':'Ghim nội bộ'}${m.attachments?.length?' · '+m.attachments.length+' tệp':''}</small></div>${m.remote?b('Bỏ ghim','unpin-platform',m.topicId):b('Bỏ ghim','pin-message',m.id)}</div>`).join('')}</div></details>`);
 }
+const allActiveChannels='Tất cả kênh đang hoạt động';
+const channelSelectionLabel=(all,count)=>all?allActiveChannels:count+' kênh đã chọn';
+function channelPicker(S){
+ const active=[],inactive=[];
+ for(const channel of S.connections)(channelConnected(channel)?active:inactive).push(channel);
+ const selected=new Set(F.connectionIds||active.map(c=>c.id));
+ const all=F.connectionIds===null||active.length>0&&active.every(c=>selected.has(c.id));
+ const option=(c,isActive)=>{
+  const status=c.status==='error'?'Lỗi':c.status==='configured'||c.status==='pending'?'Chưa kết nối':'Mất kết nối';
+  const platform=S.providers[c.provider]?.label||c.provider;
+  const detail=isActive?(c.provider==='threads'?' · Chưa hỗ trợ tin nhắn riêng qua API':''):' · '+status;
+  return `<label><input type="checkbox" name="connectionIds" value="${e(c.id)}" ${isActive?'data-active-channel':''} ${selected.has(c.id)?'checked':''}><span>${e(c.name)}<small>${e(platform+detail)}</small></span></label>`;
+ };
+ const count=S.connections.filter(c=>selected.has(c.id)).length;
+ const hasInactive=inactive.some(c=>selected.has(c.id));
+ return `<details class="chat-channel-picker"><summary>${channelSelectionLabel(all&&!hasInactive,count)}</summary><div>
+ <label><input type="checkbox" id="chat-channel-all" ${all?'checked':''}>${allActiveChannels}</label>
+ ${active.map(c=>option(c,true)).join('')}
+ ${inactive.length?`<div role="group" aria-labelledby="chat-inactive-channels"><div class="chat-channel-group-title" id="chat-inactive-channels">Kênh không hoạt động</div>${inactive.map(c=>option(c,false)).join('')}</div>`:''}
+ </div></details>`;
+}
 function filterDialog(){const S=H.state;H.modal('Lọc hội thoại',`<form id="chat-filter-form"><div class="chat-filter-grid">
  ${sel('Loại hội thoại','type',[['all','Tất cả'],['personal','Cá nhân'],['group','Nhóm'],['stranger','Người lạ (đã xác định)']],F.type)}
- <div><span>Kênh</span><details class="chat-channel-picker"><summary>${F.connectionIds===null?'Tất cả kênh đang hoạt động':F.connectionIds.length+' kênh đã chọn'}</summary><div><label><input type="checkbox" id="chat-channel-all" ${F.connectionIds===null?'checked':''}>Tất cả kênh đang hoạt động</label>${S.connections.filter(channelConnected).map(c=>`<label><input type="checkbox" name="connectionIds" value="${e(c.id)}" ${F.connectionIds===null||F.connectionIds.includes(c.id)?'checked':''}>${e(c.name)} <small>${e(S.providers[c.provider]?.label||c.provider)}${c.provider==='threads'?' · Chưa hỗ trợ tin nhắn riêng qua API':''}</small></label>`).join('')}</div></details></div>
+ <div><span>Kênh</span>${channelPicker(S)}</div>
  ${sel('Số điện thoại','phone',[['all','Tất cả'],['yes','Có số điện thoại'],['no','Chưa có số điện thoại']],F.phone)}
  ${sel('Phản hồi','reply',[['all','Tất cả'],['waiting','Chưa trả lời'],['read-waiting','Đã đọc, chưa trả lời']],F.reply)}
  ${sel('Lưu trữ','archive',[['active','Đang hoạt động'],['archived','Đã lưu trữ nội bộ'],['all','Tất cả']],F.archive)}
@@ -138,11 +159,15 @@ function filterDialog(){const S=H.state;H.modal('Lọc hội thoại',`<form id=
  <label class="check-label"><input type="checkbox" name="pinned" ${F.pinned?'checked':''}>Chỉ hội thoại đã ghim</label>
  <fieldset><legend>Thẻ hội thoại</legend>${sel('Kết hợp thẻ','tagMode',[['any','Có ít nhất một thẻ'],['all','Có tất cả thẻ']],F.tagMode)}<div class="chat-check-grid">${[['__none__','Không gắn thẻ'],...S.tags.map(t=>[t.name,t.name])].map(([id,name])=>`<label><input name="tags" type="checkbox" value="${e(id)}" ${F.tags.includes(id)?'checked':''}>${e(name)}</label>`).join('')}</div></fieldset>
  <fieldset><legend>Nhân viên phụ trách</legend>${sel('Kết hợp nhân viên','assigneeMode',[['any','Nhân viên A hoặc B'],['all','Nhân viên A và B']],F.assigneeMode)}<div class="chat-check-grid">${[['__none__','Chưa phân công'],...S.users.filter(u=>u.active).map(u=>[u.id,u.name])].map(([id,name])=>`<label><input name="assignees" type="checkbox" value="${e(id)}" ${F.assignees.includes(id)?'checked':''}>${e(name)}</label>`).join('')}</div></fieldset>
- <div id="chat-channel-status" class="help-text" aria-live="polite"></div><p class="help-text">Bộ lọc được lưu riêng theo tài khoản nhân viên và giữ khi đăng nhập lại. Các nhóm điều kiện được kết hợp đồng thời. Ghim và lưu trữ chỉ áp dụng trong QL đa kênh.</p><button class="btn primary" type="submit">Áp dụng bộ lọc</button> ${b('Xóa bộ lọc','reset')}</form>`,'',true);void channelStatus();}
+ <div id="chat-channel-status" class="help-text" aria-live="polite"></div><p class="help-text">Bộ lọc được lưu riêng theo tài khoản nhân viên và giữ khi đăng nhập lại. Các nhóm điều kiện được kết hợp đồng thời. Ghim và lưu trữ chỉ áp dụng trong QL đa kênh.</p><button class="btn primary" type="submit">Áp dụng bộ lọc</button> ${b('Xóa bộ lọc','reset')}</form>`,'',true);
+ const picker=$('.chat-channel-picker');
+ const active=[...picker.querySelectorAll('[data-active-channel]')];
+ picker.querySelector('#chat-channel-all').indeterminate=active.some(input=>input.checked)&&active.some(input=>!input.checked);
+ void channelStatus();}
 let channelStatusTimer;
 async function channelStatus(){clearTimeout(channelStatusTimer);try{const rows=await H.api('/chat/channel-status'),el=$('#chat-channel-status');if(!el)return;el.innerHTML=rows.filter(c=>['facebook','instagram','threads'].includes(c.provider)).map(c=>`<p><strong>${e(c.name)}</strong>: ${c.provider==='threads'?'Hỗ trợ bài viết và bình luận công khai, gồm ảnh. Tin nhắn riêng Threads chưa được API tích hợp hỗ trợ.':c.sync?.status==='syncing'?'Đang đọc tin nhắn từ Meta…':c.sync?.status==='error'?e(c.sync.error):c.sync?.status==='attention'?e(c.sync.warning):c.sync?.syncedAt?(c.provider==='instagram'?'Đã đọc '+Number(c.sync.imported||0)+' tin từ Meta':'Đã đồng bộ Messenger')+' · '+e(date(c.sync.syncedAt)):'Đang nhập lịch sử tin nhắn…'} ${['facebook','instagram'].includes(c.provider)?b(c.provider==='instagram'?'Đồng bộ Instagram':'Đồng bộ Messenger','sync-facebook',c.id):''}${c.provider==='instagram'?'<br><small>'+e(c.webhook?.lastMessageEventAt?'Webhook tin nhắn gần nhất: '+date(c.webhook.lastMessageEventAt):'Chưa ghi nhận webhook tin nhắn Instagram.')+'</small>':''}</p>`).join('')||'Chưa có kênh Facebook / Instagram được cấp quyền trong tài khoản này.';if(rows.some(c=>c.sync?.status==='syncing'))channelStatusTimer=setTimeout(()=>{if($('#chat-channel-status'))void channelStatus();},2000);}catch(error){const el=$('#chat-channel-status');if(el)el.textContent='Không tải được trạng thái: '+error.message;H.toast(error.message,true);}}
 function redraw(){rememberInboxDraft();paint();}
-async function persistFilters(){const result=await H.api('/chat/filter-preferences',{method:'POST',body:{filters:F}});H.state.chatFilters=result.filters;try{localStorage.setItem('chat-filters:'+H.state.user.id,JSON.stringify(F));}catch{}if(H.state.conversationPage)await H.reloadFilters();}
+async function persistFilters(filters){const result=await H.api('/chat/filter-preferences',{method:'POST',body:{filters}});H.state.chatFilters=result.filters;F={...defaultFilters,...result.filters};try{localStorage.setItem('chat-filters:'+H.state.user.id,JSON.stringify(F));}catch{}if(H.state.conversationPage)await H.reloadFilters();}
 function refreshLocal(result){const c=H.state.conversations.find(c=>c.id===result.id);if(c)Object.assign(c,result);}
 async function patch(id,patch){const c=H.state.conversations.find(c=>c.id===id);const r=await H.api('/chat/conversations/'+id,{method:'PATCH',body:{...patch,version:c.version}});refreshLocal(r);redraw();}
 function reminders(c){const current=c||active();if(current)return reminderPopup(H,current);H.modal('Nhắc hẹn','<p>Chọn hội thoại để xem và tạo nhắc hẹn.</p>');}
@@ -225,11 +250,13 @@ export function enhanceInboxRows(){
  const convMap=rowIndex(S.conversations),customerMap=rowIndex(S.customers),connectionMap=rowIndex(S.connections);
  const notificationIds=new Set(S.notificationConversationIds),tagColors=new Map(S.tags.map(tag=>[tag.name,tag.color]));
  const learnerState=prepareLearnerLookups({...S}),appointments=remindersByConversation(S.chat_reminders);
- for(const key of ['unread','action-needed','scheduled','waiting-reply']){
+ for(const key of ['all','unread','action-needed','scheduled','waiting-reply']){
   const tab=tools.querySelector('[data-action=filter][data-id="'+key+'"]');
   if(!tab)continue;
   const count=S.conversationPage?.counts?.[key]??filterThreads(S,listQuery,key,F).length;
-  tab.classList.toggle('chat-filter-populated',count>0);tab.dataset.count=count;tab.title=count+' hội thoại';
+  tab.classList.toggle('chat-filter-populated',key!=='all'&&count>0);tab.dataset.count=count;tab.title=count+' hội thoại';
+  tab.querySelector('.chat-tab-count')?.remove();
+  tab.insertAdjacentHTML('beforeend',` <span class="chat-tab-count">(${count})</span>`);
  }
  for(const el of list.querySelectorAll('.conversation-item')){
   const c=convMap.get(el.dataset.id),p=customerMap.get(c.customerId),grow=el.querySelector('.grow');
@@ -352,7 +379,15 @@ function initMessageHold(){
  document.addEventListener('click',event=>{if(Date.now()<suppressUntil&&event.target.closest('.bubble-wrap .bubble')){event.preventDefault();event.stopPropagation();}},true);
 }
 export function initInbox(host){
- document.addEventListener('change',event=>{const form=event.target.closest('#chat-filter-form');if(!form)return;const all=form.querySelector('#chat-channel-all'),children=[...form.querySelectorAll('[name=connectionIds]')];if(event.target===all)children.forEach(c=>c.checked=all.checked);else if(event.target.name==='connectionIds'){all.checked=children.length>0&&children.every(c=>c.checked);all.indeterminate=children.some(c=>c.checked)&&!all.checked;}const summary=form.querySelector('.chat-channel-picker summary');if(summary)summary.textContent=all.checked?'Tất cả kênh đang hoạt động':children.filter(c=>c.checked).length+' kênh đã chọn';});
+ document.addEventListener('change',event=>{
+  const picker=event.target.closest('.chat-channel-picker');if(!picker)return;
+  const all=picker.querySelector('#chat-channel-all'),active=[...picker.querySelectorAll('[data-active-channel]')];
+  if(event.target===all)active.forEach(input=>input.checked=all.checked);
+  else if(event.target.hasAttribute('data-active-channel'))all.checked=active.every(input=>input.checked);
+  all.indeterminate=!all.checked&&active.some(input=>input.checked);
+  const count=picker.querySelectorAll('[name=connectionIds]:checked').length;
+  picker.querySelector('summary').textContent=channelSelectionLabel(all.checked&&count===active.length,count);
+ });
  document.addEventListener('click',event=>{const picker=document.querySelector('.chat-channel-picker[open]');if(picker&&!picker.contains(event.target))picker.open=false;});
 H=host;setInterval(()=>{if(H.route()==='inbox'&&$('#chat-meta-window-status'))updateReplyComposer();},60000);document.addEventListener('compositionstart',event=>{const f=event.target.closest('#reply-form');if(f)f.dataset.composing='true';});document.addEventListener('compositionend',event=>{const f=event.target.closest('#reply-form');if(f){delete f.dataset.composing;rememberInboxDraft();}});initConsultationReview(host);initForward({...host,get state(){return H.state;},loadContactDirectory});initMessageInteractions(host);initGroupMentions(host,{active,draft,ensureGroupMembers,remember:rememberInboxDraft});initMessageHold();initThreadHold();initSendHold();window.addEventListener('chat:insert-caret',event=>{const box=$('#reply-form textarea'),data=event.detail;if(!box||active()?.id!==data.conversationId)return;box.focus();box.setRangeText(data.text,Math.min(data.start,box.value.length),Math.min(data.end,box.value.length),'end');box.dispatchEvent(new Event('input',{bubbles:true}));});window.addEventListener('chat:jump-message',event=>{jumpTarget=event.detail;jumpUntil=Date.now()+3000;requestAnimationFrame(()=>jumpToMessage(jumpTarget));});initChatNameControls(host);
  document.addEventListener('pointerdown',event=>{if(event.button===0&&event.target.closest('#chat-mention-choices [data-chat=mention-staff]'))event.preventDefault();});
@@ -398,7 +433,7 @@ H=host;setInterval(()=>{if(H.route()==='inbox'&&$('#chat-meta-window-status'))up
   try{
    if(action==='retry-message'){const {reason,humanAgent}=metaComposer(c,false);if(reason)throw Error(reason);el.disabled=true;const m=H.state.messages.find(m=>m.id===id);try{await H.api('/chat/messages/'+id+'/retry',{method:'POST',body:{version:m.version,...(humanAgent?{humanAgent}: {})}});}finally{await H.refresh();}return;}
    if(action==='channel-status'){H.modal('Trạng thái kênh','<div id="chat-channel-status" aria-live="polite">Đang kiểm tra trạng thái…</div>',b('Làm mới','channel-status'),true);return channelStatus();}if(action==='sync-facebook'){await H.api('/chat/channels/'+id+'/sync',{method:'POST',body:{}});H.toast('Đang đồng bộ tin nhắn ở nền.');return channelStatus();}if(action==='more-threads'){threadLimit+=150;return redraw();}if(action==='filters')return filterDialog();
-   if(action==='reset'){F=structuredClone(defaultFilters);await persistFilters();H.closeModal();return redraw();}
+   if(action==='reset'){await persistFilters(defaultFilters);H.closeModal();return redraw();}
    if(action==='selection-mode'){selectionMode=!selectionMode;selected.clear();return redraw();}if(action==='select-all'){selectionMode=true;for(const row of document.querySelectorAll('.conversation-item')){if(selected.size>=100)break;selected.add(row.dataset.id);}return redraw();}
    if(action==='clear-selection'){selectionMode=false;selected.clear();return redraw();}
    if(action==='bulk-delete')return deleteDialog([...selected]);if(action==='delete-conversation')return deleteDialog([id]);
@@ -409,7 +444,7 @@ H=host;setInterval(()=>{if(H.route()==='inbox'&&$('#chat-meta-window-status'))up
    if(action==='read')return await patch(id,{unread:!c.unread});
    if(action==='archive')return await patch(id,{archived:!c.archived});
    if(action==='assign')return assignment(c);
-   if(action==='customer-history'){F.customerId=id;await persistFilters();return redraw();}
+   if(action==='customer-history'){await persistFilters({...F,customerId:id});return redraw();}
    if(action==='reminder')return reminderPopup(H,c);
    if(action==='reminder-today')return reminderPopup(H,c,'today');if(action==='reminder-upcoming')return reminderPopup(H,c,'upcoming');if(action==='open-reminder'){H.closeModal();H.openConversation(id);return;}if(action==='contact-card')return cardPopup(H,c);if(action==='quick-order')return showQuickChatOrder(H,c);if(action==='upload'){const ig=H.state.connections.find(ch=>ch.id===c.connectionId)?.provider==='instagram';if(ig&&c.kind==='comment')return H.toast('Bình luận Instagram chưa hỗ trợ gửi ảnh.',true);return H.modal('Đính kèm',`<input id=chat-upload type=file accept="${ig?'image/jpeg,image/png':'image/*,video/*'}" multiple>${ig?'<p>Ảnh JPG/PNG, tối đa 8 MB mỗi ảnh.</p>':''}<p id=chat-upload-status></p>`);}if(action==='reminders')return reminderPopup(H,c);
    if(action==='all-reminders')return reminders();
@@ -459,7 +494,13 @@ H=host;setInterval(()=>{if(H.route()==='inbox'&&$('#chat-meta-window-status'))up
    if(form.id==='chat-new-phone-form'){const created=await H.api('/chat/open-phone',{method:'POST',body:data});H.closeModal();await H.refresh(false);H.openConversation(created.id);}
    if(form.id==='chat-new-group-form'){data.memberIds=new FormData(form).getAll('memberIds');data.confirm=!!form.elements.confirm.checked;const created=await H.api('/chat/groups',{method:'POST',body:data});H.closeModal();await H.refresh(false);H.openConversation(created.id);H.toast(created.groupWarning||'Đã tạo nhóm và xác minh các thành viên trên Zalo.',!!created.groupWarning);}
    if(form.id==='chat-group-action-form'){const c=H.state.conversations.find(c=>c.id===form.dataset.id);data.memberIds=new FormData(form).getAll('memberIds');data.confirm=!!form.elements.confirm.checked;data.version=c.version;await H.api('/chat/conversations/'+c.id+'/group-action',{method:'POST',body:data});H.closeModal();await H.refresh();H.toast('Zalo đã xử lý thao tác. Đồng bộ thành viên để xem trạng thái mới.');}
-   if(form.id==='chat-filter-form'){if(data.from&&data.to&&data.from>data.to)throw Error('Ngày kết thúc phải sau ngày bắt đầu.');F={...F,...data,connectionId:'',connectionIds:form.querySelector('#chat-channel-all').checked?null:new FormData(form).getAll('connectionIds'),tags:new FormData(form).getAll('tags'),assignees:new FormData(form).getAll('assignees'),pinned:!!form.elements.pinned.checked};await persistFilters();H.closeModal();redraw();}
+   if(form.id==='chat-filter-form'){
+    if(data.from&&data.to&&data.from>data.to)throw Error('Ngày kết thúc phải sau ngày bắt đầu.');
+    const values=new FormData(form),inactive=form.querySelector('[name=connectionIds]:not([data-active-channel]):checked');
+    const connectionIds=form.querySelector('#chat-channel-all').checked&&!inactive?null:values.getAll('connectionIds');
+    await persistFilters({...F,...data,connectionId:'',connectionIds,tags:values.getAll('tags'),assignees:values.getAll('assignees'),pinned:form.elements.pinned.checked});
+    H.closeModal();redraw();
+   }
    if(form.id==='chat-assign-form'){let carePermissions=readStaffControls(form).staffPermissions;if(form.elements.resetCare.checked)carePermissions={};else if(form.dataset.bulk!=='true'){const policy=(H.state.conversationCare||[]).find(p=>p.id===form.dataset.id)||carePolicy(H.state,H.state.conversations.find(c=>c.id===form.dataset.id));carePermissions=Object.fromEntries(Object.entries(carePermissions).filter(([id,p])=>JSON.stringify(p)!==JSON.stringify(policy.inheritedPermissions[id])||policy.manual&&Object.hasOwn(H.state.conversations.find(c=>c.id===form.dataset.id)?.carePermissions||{},id)));}const patchData={carePermissions};if(form.dataset.bulk==='true')await bulk(patchData);else{await H.api('/chat/conversations/'+form.dataset.id,{method:'PATCH',body:{...patchData,version:Number(form.dataset.version)}});await H.refresh();H.closeModal();}}
 
    if(form.id==='chat-reminder-form'){const result=await H.api('/chat/conversations/'+form.dataset.id+'/reminders',{method:'POST',body:{...data,assigneeIds:new FormData(form).getAll('assigneeIds'),customerReminder:form.elements.customerReminder?.checked===true,platform:form.elements.platform?.checked===true,dueAt:new Date(data.dueAt+'+07:00').toISOString()}});H.closeModal();await H.refresh();H.toast(result.platformStatus==='failed'?'Đã lưu trong hệ thống; tạo trên Zalo lỗi: '+result.platformError:result.platformStatus==='created'?'Đã tạo nhắc hẹn trong hệ thống và Zalo':'Đã lưu nhắc hẹn trong hệ thống',result.platformStatus==='failed');}

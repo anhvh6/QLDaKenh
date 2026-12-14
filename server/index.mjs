@@ -94,7 +94,7 @@ import { backup } from 'node:sqlite';
 import {SUPABASE_URL, db, dataDir, all, get, put, remove, transaction, now, uid, audit, secret, saveSecret, notification, stateRevision, kindsRevision } from './store.mjs';
 import { seed } from './seed.mjs';
 import * as domain from './domain.mjs';
-import { filterDisconnectedChats } from '../public/chat-connection-state.js';
+import { filterDisconnectedChats, channelConnected, isUnsyncedDisconnectedChat } from '../public/chat-connection-state.js';
 import { studentCareRoute, scopeCareChats, assertCareConversation, filterCareNotifications, clientNotifications, compactNotifications } from './student-care.mjs';
 import {fulfillPaidPlans} from './plan-fulfillment.mjs';
 import { planRoute, syncPlanHandoff } from './plan-bridge.mjs';
@@ -216,7 +216,11 @@ async function dispatch(req, res, url, user, input) {
         base=stateCache.set(baseKey,revision,scopeAccessState(snapshot,user));
       }
       if(params.get('list')==='directory'){
-        const conversations=base.conversations.filter(row=>row.kind!=='comment');
+        const channels=new Map(base.connections.map(channel=>[channel.id,channel]));
+        const conversations=base.conversations.filter(row=>{
+          const channel=channels.get(row.connectionId);
+          return row.kind!=='comment'&&(channelConnected(channel)||isUnsyncedDisconnectedChat(row,channel));
+        });
         const customers=new Set(conversations.map(row=>row.customerId));
         return {conversations,customers:base.customers.filter(row=>customers.has(row.id)).map(({id,name,phone,sdt,email,avatar,zaloAvatar})=>({id,name,phone,sdt,email,avatar,zaloAvatar}))};
       }
@@ -226,7 +230,9 @@ async function dispatch(req, res, url, user, input) {
         ?createHash('sha256').update(pageRevision+':'+JSON.stringify(base.chat_reminders.filter(row=>row.status==='pending'&&Date.parse(row.dueAt)>time).map(row=>row.id))).digest('hex')
         :pageRevision;
       if(url.searchParams.get('since')===snapshotRevision)return {unchanged:true,snapshotRevision};
-      return {...conversationPage(base,params),user,scopeRevision,snapshotRevision,unreadNavigation:unreadNavigation(user,scopeRevision)};
+      const page=conversationPage(base,params),navigation=unreadNavigation(user,scopeRevision);
+      return {...page,user,scopeRevision,snapshotRevision,unreadNavigation:snapshotView==='inbox'
+        ?{...navigation,inbox:page.conversationPage.counts.unread}:navigation};
     }
     if (url.searchParams.get('since') === revision) return { unchanged: true, snapshotRevision: revision };
     const cached = stateCache.get(cacheKey, revision); if (cached) return { ...cached, user,scopeRevision };

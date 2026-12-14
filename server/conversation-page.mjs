@@ -1,4 +1,5 @@
 import {filterThreads,defaultFilters,normalize} from '../public/inbox-model.js';
+import {channelConnected,isUnsyncedDisconnectedChat} from '../public/chat-connection-state.js';
 import {commentGroups,commentGroupKey,matchesCommentGroup,normalizeCommentSearch} from '../public/comment-presentation.js';
 import {chatWindow} from './chat-window.mjs';
 import {db,get} from './store.mjs';
@@ -12,7 +13,7 @@ const findInHistory=db.prepare(`SELECT 1 FROM records INDEXED BY idx_messages_li
  AND json_extract(data,'$.deletedAt') IS NULL AND json_extract(data,'$.createdAt')>?
  AND instr(normalize_inbox_text(json_extract(data,'$.text')),?)>0 LIMIT 1`);
 const commentTabs=['all','unread','pending','resolved','own','open'];
-const chatCountTabs=['unread','action-needed','scheduled','waiting-reply'];
+const chatCountTabs=['all','unread','action-needed','scheduled','waiting-reply'];
 
 function pageBounds(rows,key,cursor){
  if(!cursor)return 0;
@@ -66,7 +67,8 @@ export function conversationPage(state,params){
   if(byId.get(target)?.kind==='comment')includeGroup(groups.find(group=>group.key===commentGroupKey(byId.get(target))));
  }else{
   for(const row of page)ids.add(row.id);
-  if(byId.get(target)?.kind!=='comment'&&byId.has(target))ids.add(target);
+  const requested=byId.get(target);
+  if(requested&&requested.kind!=='comment')ids.add(target);
  }
  const conversations=state.conversations.filter(row=>ids.has(row.id));
  const customerIds=new Set(conversations.flatMap(row=>[row.customerId,row.learnerCustomerId]));
@@ -76,6 +78,12 @@ export function conversationPage(state,params){
   }
  }
  const notificationIds=new Set(state.notificationConversationIds);
+ const connections=new Map((state.connections||[]).map(channel=>[channel.id,channel]));
+ const deviceUnread=state.conversations.filter(row=>{
+  if(!row.unread||!notificationIds.has(row.id))return false;
+  const channel=connections.get(row.connectionId);
+  return comments||channelConnected(channel)||isUnsyncedDisconnectedChat(row,channel);
+ }).length;
  const firstId=!comments&&(ids.has(target)?target:params.get('preview')!=='0'&&page[0]?.id);
  const first=firstId&&get('conversations',firstId);
  const initialChatWindow=first?{conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])}:undefined;
@@ -85,7 +93,7 @@ export function conversationPage(state,params){
   conversationCare:state.conversationCare?.filter(row=>ids.has(row.id)),
   chatbotConversations:state.chatbotConversations?.filter(row=>ids.has(row.id)),
   notificationConversationIds:state.notificationConversationIds?.filter(id=>ids.has(id)),
-  unreadDeviceConversations:state.conversations.filter(row=>row.unread&&notificationIds.has(row.id)).length,
+  unreadDeviceConversations:deviceUnread,
   conversationPage:{ids:page.map(row=>comments?row.latest.id:row.id),counts,total:rows.length,start,
    next:start+page.length<rows.length?cursor('next',key(page.at(-1)),start+page.length):null,
    previous:start&&page.length?cursor('previous',key(page[0]),start):null}

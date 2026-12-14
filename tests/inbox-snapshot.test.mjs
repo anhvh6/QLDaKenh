@@ -7,6 +7,7 @@ const {put,get,db,chatMessageRevision}=await import('../server/store.mjs');
 const {inboxSnapshot,inboxRevision}=await import('../server/inbox-snapshot.mjs');
 const {conversationPage}=await import('../server/conversation-page.mjs');
 const {chatRoute}=await import('../server/chat.mjs');
+const {unreadNavigation}=await import('../server/unread-navigation.mjs');
 const owner={id:'owner',role:'owner'},staff={id:'staff',role:'support'};
 for(const id of ['a','b']){
  put('connections',{id,provider:'zalo_personal',mode:'demo',status:'connected'});
@@ -38,35 +39,68 @@ test('unchanged live poll does not parse historical message payloads',async()=>{
  put('messages',{...get('messages','a0'),text:'Edited'});assert.notEqual((await route(first.revision)).revision,first.revision);
 });
 
-test('Chat pages and preview put active conversations before unsynced rows without inflating queues',async()=>{
+test('Chat defaults to active channels and restores opted-in histories, queues and search',async()=>{
  const epoch='1970-01-01T00:00:00.000Z',recent='2026-12-13T12:00:00Z',older='2026-12-12T12:00:00Z';
  put('connections',{id:'offline',name:'Kênh fixture ngoại tuyến',provider:'zalo_personal',status:'disconnected'});
+ put('connections',{id:'failed',provider:'facebook',status:'error'});
+ put('connections',{id:'stopped',provider:'zalo_personal',status:'connected',listenerState:'stopped'});
  for(const c of [
   {id:'unsynced-copy',connectionId:'a',externalUserId:'same-thread',lastAt:epoch},
   {id:'older-unread',connectionId:'a',lastAt:older,lastMessage:'Tin cũ',pinned:true,unread:true,waitingSince:older},
   {id:'latest-read',connectionId:'a',externalUserId:'same-thread',lastAt:recent,lastMessage:'Tin mới'},
   {id:'unsynced-online',connectionId:'a'},
-  {id:'offline-history',connectionId:'offline',lastAt:older,lastMessage:'Lịch sử cũ',unread:true,waitingSince:older},
+  {id:'offline-history',connectionId:'offline',lastAt:'2026-12-13T11:00:00Z',lastMessage:'Lịch sử cũ',unread:true,waitingSince:older},
   {id:'unsynced-offline',connectionId:'offline',lastAt:epoch,pinned:true,unread:true,waitingSince:older},
+  {id:'error-history',connectionId:'failed',lastAt:recent,lastMessage:'Kênh lỗi',unread:true},
+  {id:'stopped-history',connectionId:'stopped',lastAt:recent,lastMessage:'Listener đã dừng',unread:true},
  ])put('conversations',{kind:'message',customerId:'pa',...c});
  put('messages',{id:'latest-test-message',conversationId:'latest-read',text:'Tin mới',createdAt:recent});
+ put('messages',{id:'offline-message',conversationId:'offline-history',text:'Nội dung chỉ có trong lịch sử',createdAt:older});
+ put('staff_handoffs',{id:'offline-task',source:'mention',conversationId:'offline-history',assignedStaffId:owner.id,status:'open'});
+ put('chat_reminders',{id:'offline-reminder',conversationId:'offline-history',status:'pending',dueAt:new Date(Date.now()+3600000).toISOString()});
  const options={users:[],revision:'empty-fixture'};
  assert.equal(inboxSnapshot(owner,options).initialChatWindow.conversationId,'latest-read');
- const state=inboxSnapshot(owner,{...options,listBase:true});
- const page=(query='')=>conversationPage(state,new URLSearchParams(query));
- const all=page();
- assert.deepEqual(all.conversationPage.ids.slice(0,4),['latest-read','older-unread','ca','cb']);
- assert.deepEqual(all.conversationPage.ids.slice(4).sort(),['unsynced-offline','unsynced-online']);
- assert.equal(all.initialChatWindow.conversationId,'latest-read');
- assert.deepEqual(all.initialChatWindow.messages.map(m=>m.id),['latest-test-message']);
- assert.deepEqual(all.conversationPage.counts,{unread:1,'action-needed':0,scheduled:0,'waiting-reply':1});
- assert.deepEqual(page('tab=unread').conversationPage.ids,['older-unread']);
- assert.deepEqual(page('tab=waiting-reply').conversationPage.ids,['older-unread']);
- const window=page('conversation=unsynced-offline').initialChatWindow;
+ const page=(params={},user=owner)=>conversationPage(inboxSnapshot(user,{...options,listBase:true}),new URLSearchParams(params));
+ const save=connectionIds=>chatRoute('/api/chat/filter-preferences','POST',{filters:{connectionIds}},owner);
+ const checkPage=(ids,counts)=>{
+  const {conversationPage:result}=page();
+  assert.deepEqual(result.ids,ids);
+  assert.equal(result.total,ids.length);
+  assert.deepEqual(result.counts,{all:ids.length,...counts});
+  assert.equal(unreadNavigation(owner,'fixture').inbox,counts.unread);
+  assert.equal(unreadNavigation(owner,'fixture').comments,1);
+  for(const [tab,count] of Object.entries(counts))assert.equal(page({tab}).conversationPage.total,count,tab);
+ };
+ const activeIds=['latest-read','older-unread','ca','cb','unsynced-online'];
+ const defaultCounts={unread:1,'action-needed':0,scheduled:0,'waiting-reply':1};
+ checkPage(activeIds,defaultCounts);
+ assert.deepEqual(page().initialChatWindow.messages.map(m=>m.id),['latest-test-message']);
+ const q='noi dung chi co trong lich su';
+ assert.equal(page({q}).conversationPage.total,0);
+ const direct=page({conversation:'offline-history'});
+ assert.deepEqual(direct.conversationPage.ids,activeIds);
+ assert.equal(direct.initialChatWindow.conversationId,'offline-history');
+ assert.deepEqual(direct.initialChatWindow.messages.map(m=>m.id),['offline-message']);
+ assert.equal(inboxSnapshot(owner,{...options,conversationId:'offline-history'}).initialChatWindow.conversationId,'offline-history');
+ assert.ok(!page({conversation:'offline-history'},staff).conversations.some(c=>c.id==='offline-history'));
+ const window=page({conversation:'unsynced-offline'}).initialChatWindow;
  assert.equal(window.conversationId,'unsynced-offline');
  assert.deepEqual(window.messages,[]);
  const live=await chatRoute('/api/chat/conversations/unsynced-offline/live','GET',{},owner,new URL('https://test/?limit=60'));
  assert.deepEqual(live.messages,[]);
+ await save(['a','b','offline']);
+ checkPage(['latest-read','offline-history','older-unread','ca','cb','unsynced-offline','unsynced-online'],
+  {unread:3,'action-needed':1,scheduled:1,'waiting-reply':3});
+ assert.deepEqual(page({q}).conversationPage.ids,['offline-history']);
+ assert.deepEqual((await chatRoute('/api/chat/filter-preferences','GET',{},owner)).filters.connectionIds,['a','b','offline']);
+ await save(['failed','stopped']);
+ assert.deepEqual(page().conversationPage.ids.sort(),['error-history','stopped-history']);
+ await save([]);
+ assert.equal(page().conversationPage.total,0);
+ await save(null);
+ checkPage(activeIds,defaultCounts);
+ assert.equal(page({q}).conversationPage.total,0);
  assert.ok(get('conversations','unsynced-copy'));
  assert.ok(get('conversations','offline-history'));
+ assert.equal(get('connections','offline').status,'disconnected');
 });
