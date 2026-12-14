@@ -186,7 +186,9 @@ export async function vtpRequest(environment,path,{token,body,method='POST',fetc
   return Object.assign(Error(`Viettel Post ${path} (HTTP ${httpStatus??'—'}, mã hãng ${carrierStatus??'—'}): ${message}`),{status,unknown,diagnostics,...(timeout?{timeout}: {})});
  };
  try{
-  response=await fetcher(url.href,{method,headers:{'Content-Type':'application/json;charset=UTF-8',...(token?{Token:token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(25000),redirect:'error'});
+  // Leave time for the legacy catalog when the new catalog is unresponsive.
+  const timeoutMs=category&&path.startsWith('/v3/')?8000:25000;
+  response=await fetcher(url.href,{method,headers:{'Content-Type':'application/json;charset=UTF-8',...(token?{Token:token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});
   result=await response.json();
  }catch(error){
   const timeout=error?.name==='TimeoutError'||error?.name==='AbortError';

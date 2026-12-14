@@ -25,6 +25,8 @@ button.orders-status{border:0;cursor:pointer;width:100%;font:inherit;font-weight
 
 .order-address-picker{margin-top:8px;font-size:13px;font-weight:400;min-width:0}.order-address-summary{display:flex;align-items:center;justify-content:space-between;gap:12px}.order-address-summary small{color:var(--muted,#687b74);line-height:1.5;flex:1}.order-address-summary button{flex-shrink:0}.order-address-picker [data-address-manual-fields]{margin-top:12px;padding:14px;background:#f4f7f5;border-radius:10px}.order-address-picker label{display:flex;flex-direction:column;gap:6px;margin-bottom:10px;font-size:13px}.order-address-picker [hidden]{display:none!important}.order-address-areas{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}.order-address-picker .input{width:100%;min-width:0;font-size:14px}.order-address-picker [data-address-confirm]{margin-top:4px}@media(max-width:600px){.order-address-areas{grid-template-columns:1fr}.order-address-summary{align-items:flex-start}.order-address-picker [data-address-manual-fields]{padding:10px}}
 
+.order-address-picker [data-address-catalog-error] p{white-space:pre-line;overflow-wrap:anywhere}
+
 /* Orders and catalog */
 .orders-workspace,.commerce-page,.commerce-surface { min-width:0; max-width:100%; }
 .orders-workspace .orders-top,.commerce-page .orders-top { justify-content:space-between; }
