@@ -41,6 +41,7 @@ async function interceptFixture(context){
   if(url.origin!==base)return route.abort();
   // SSE is exercised by the direct integration test, which can keep the response open.
   if(url.pathname==='/api/events')return route.fulfill({status:204});
+  if(url.pathname==='/qa-avatar')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#27634b"/></svg>'});
   const headers=await request.allHeaders();
   headers.host=url.host;
   delete headers['accept-encoding'];
@@ -713,6 +714,7 @@ async function checkComments(page,{width,height,compact,name}){
  if(compact){
   await page.getByRole('button',{name:'Quay lại danh sách bình luận'}).click();
   await customer.waitFor();
+  await page.mouse.move(5,5);
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('.comment-person-card[data-id=fold-comment]')).backgroundColor==='rgb(255, 255, 255)');
  }
 }

@@ -1,5 +1,5 @@
 {
-  "version": "4da32397fbae",
+  "version": "63877177accb",
   "compiler": "0.25.12",
   "files": {
     "public/access-management.css": "d0d93c90803c66bf69630917876e91cd7e51b6ddad25bcecb4d60791e14adfdb",
@@ -153,7 +153,7 @@
     "public/student-care-settings.js": "eb49cec69a149ab2faf4d82cb5d48ca2825bb59ff18d88978ee48ab1b3c1785c",
     "public/student-care.js": "0add02bb57c381d66e24c6e2d33223951d66d1fce3bd32ca0db67636cae879f5",
     "public/student-overview.js": "ef7cb3837f9f0219ff11215982863e717ae88b609f04d306cc5d1e57012a53b1",
-    "public/style.css": "cd62f7ec7f3acd60a049951c80739f5ecaccaad1e7c73e83af4d98c5e781f80f",
+    "public/style.css": "dc4cdc84b4ac65cabb2fd9e734eade0a1208c091ef360164f87c8256b0444ab9",
     "public/tag-save-queue.js": "bd497b71a48afa3318f22d8a2c1d4da5775daf758361d2f9f60e836e7d2d51c0",
     "public/template-media-picker.js": "596908dcf9454aecd88468e3d2bf83c80fc0c0f19155a4e41d22d7463f772d73",
     "public/thread-layout.js": "c31d07e72f190993b78cff3b84b367658ec0a5e048a867d8006836d2eeaa7610",

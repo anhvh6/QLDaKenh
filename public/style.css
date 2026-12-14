@@ -5412,12 +5412,17 @@ body.comments-route .comment-post-list .comment-toolbar {
     padding: 8px 10px;
     background: var(--surface);
 }
+body.comments-route .comment-post-list .comment-toolbar > * {
+    min-width: 0;
+}
 body.comments-route .comment-post-list .comment-toolbar .tabs {
     display: flex;
     flex-wrap: nowrap;
     gap: 2px;
     margin: 0;
     padding: 0 1px;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
 }
 body.comments-route .comment-post-list .comment-toolbar .tab {
@@ -5491,6 +5496,7 @@ body.comments-route .comment-toolbar .search-field {
 body.comments-route .comment-toolbar .search-field > svg { flex-shrink: 0; }
 body.comments-route .comment-toolbar .search-field input {
     flex: 1;
+    width: auto;
     min-width: 0;
     padding: 0;
     font-size: 14px;
@@ -5557,9 +5563,11 @@ body.comments-route .comment-toolbar .search-field input {
     transform: translateY(-2px) rotate(45deg);
 }
 .comment-sync-warning[open] > summary::after { transform: rotate(225deg); }
-.comment-sync-warning > summary > strong { color: #99382e; }
+.comment-sync-warning > summary > strong { color: #99382e; min-width: 0; }
 .comment-sync-channel { flex: 1; }
-.comment-sync-retry { font-variant-numeric: tabular-nums; }
+.comment-sync-retry { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+/* Keep the channel dropdown below the active-filter chip so its clear button stays clickable. */
+body.comments-route .comment-toolbar:has(.comment-channel-selection) .comment-channel-options { margin-top: 44px; }
 .comment-sync-warning-details {
     max-block-size: 24dvh;
     padding: 6px 7px;
