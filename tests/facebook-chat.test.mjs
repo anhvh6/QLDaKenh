@@ -10,6 +10,38 @@ const {defaultFilters,filterThreads}=await import('../public/inbox-model.js');
 const ch=put('connections',{id:'page',provider:'facebook',mode:'api',status:'connected',accountId:'page-id'});
 const item=(id,date,message='Xin chào')=>({id,created_time:date,message,from:{id:'person',name:'Khách'},to:{data:[{id:'page-id'}]}});
 
+test('Facebook sends RESPONSE in 24h and tags only explicitly chosen replies within seven days',async t=>{
+ const {sendMessage}=await import('../server/connectors.mjs');
+ const now=Date.parse('2026-12-14T04:00:00Z'),day=86400000;
+ t.mock.method(Date,'now',()=>now);
+ saveSecret(ch.id,{token:'fixture-token'});
+ const inbound=age=>({externalUserId:'fixture-recipient',lastInboundAt:new Date(now-age).toISOString()});
+ const text='Trả lời hỗ trợ fixture',denied='(#10) HUMAN_AGENT permission is required.';
+ const request=t.mock.method(globalThis,'fetch',async (url,options)=>{
+  assert.match(url,/\/page-id\/messages$/);
+  assert.equal(options.method,'POST');
+  const {message}=JSON.parse(options.body);
+  return message.text==='Từ chối fixture'
+   ? Response.json({error:{message:denied,code:10,fbtrace_id:'fixture-trace'}},{status:403})
+   : Response.json({message_id:'fixture-sent'});
+ });
+ await sendMessage(ch,inbound(day),text,{humanAgent:true});
+ await sendMessage(ch,inbound(day+1),text,{humanAgent:true});
+ await sendMessage(ch,inbound(7*day),text,{humanAgent:true});
+ const body=index=>JSON.parse(request.mock.calls[index].arguments[1].body);
+ assert.deepEqual(body(0),{recipient:{id:'fixture-recipient'},messaging_type:'RESPONSE',message:{text}});
+ for(const index of [1,2])assert.deepEqual(body(index),{recipient:{id:'fixture-recipient'},messaging_type:'MESSAGE_TAG',tag:'HUMAN_AGENT',message:{text}});
+ for(const [conversation,options] of [[inbound(day+1),{}],[inbound(day+1),{humanAgent:'true'}],[inbound(7*day+1),{humanAgent:true}],[{externalUserId:'fixture-recipient'},{humanAgent:true}],[{...inbound(0),lastInboundAt:'invalid'},{humanAgent:true}]]){
+  await assert.rejects(sendMessage(ch,conversation,text,options),/Ngoài cửa sổ/);
+ }
+ assert.equal(request.mock.callCount(),3);
+ await assert.rejects(sendMessage(ch,inbound(2*day),'Từ chối fixture',{humanAgent:true}),{message:denied,providerCode:10,unknown:false});
+ const ig={id:'window-ig',provider:'instagram'};
+ saveSecret(ig.id,{token:'fixture-token',pageId:'page-id'});
+ await assert.rejects(sendMessage(ig,inbound(2*day),text,{humanAgent:true}),/Instagram 24 giờ/);
+ assert.equal(request.mock.callCount(),4);
+});
+
 test('a slow Facebook channel does not delay Instagram polling',async()=>{
  const slow=put('connections',{id:'slow-page',provider:'facebook',mode:'api',status:'connected',accountId:'slow-page'});
  const ig=put('connections',{id:'fast-ig',provider:'instagram',mode:'api',status:'connected',accountId:'fast-ig'});
@@ -55,8 +87,8 @@ test('sync paginates history, records diagnostics, and does not repeat complete 
  await assert.rejects(syncFacebookChat(ch,async()=>{throw Error('Thiếu quyền pages_messaging');}),/pages_messaging/);assert.equal(get('facebook_chat_sync','page').status,'error');
 });
 test('multi-channel OR, all active default and empty selection remain distinct',()=>{
- const state={user:{id:'staff'},customers:[],messages:[],connections:[{id:'a',status:'connected'},{id:'b',status:'connected'},{id:'c',status:'disconnected'}],conversations:['a','b','c'].map(id=>({id,connectionId:id,kind:'message'}))};
- assert.deepEqual(filterThreads(state).map(c=>c.id).sort(),['a','b']);assert.deepEqual(filterThreads(state,'','all',{...defaultFilters,connectionIds:['a']}).map(c=>c.id),['a']);assert.equal(filterThreads(state,'','all',{...defaultFilters,connectionIds:[]}).length,0);
+ const state={user:{id:'staff'},customers:[],messages:[],connections:[{id:'a',status:'connected'},{id:'b',status:'connected'},{id:'c',status:'disconnected'}],conversations:['a','b','c'].map(id=>({id,connectionId:id,kind:'message',unread:id!=='b'}))};
+ assert.deepEqual(filterThreads(state).map(c=>c.id).sort(),['a','b','c']);assert.deepEqual(filterThreads(state,'','all',{...defaultFilters,connectionIds:['a']}).map(c=>c.id),['a']);assert.equal(filterThreads(state,'','all',{...defaultFilters,connectionIds:[]}).length,0);assert.deepEqual(filterThreads(state,'','unread').map(c=>c.id),['a']);
 });
 test('saved filters belong to authenticated staff and survive subsequent requests',async()=>{
  const a={id:'staff-a',role:'owner'},b={id:'staff-b',role:'owner'};const filters={...defaultFilters,connectionIds:['page']};

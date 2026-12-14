@@ -359,6 +359,7 @@ async function replyUnlocked(user, id, input, beforeSend, orderStatusDraft) {
   if(!input.note&&privateChatWaitMessage(conv))fail(privateChatWaitMessage(conv),409);
   const replyToExternalId=conv.kind==='comment'?await commentReplyTarget(user,conv,input.replyTarget):null;
   const options = { ...(mentions.length ? { mentions } : {}), ...(nativeQuote ? { quote: quoted.quoteSource } : {}), ...(assets.length ? { attachments: assets.map(a => join(dataDir, 'uploads', basename(a.url))), assetRefs: assets } : {}) };
+  if (input.humanAgent === true && ch.provider === 'facebook' && conv.kind !== 'comment' && !input.note && !user.botId && !user[communicationAutomatic] && !orderStatusDraft) options.humanAgent = true;
   if (input.version !== get('conversations',id)?.version) fail('Hội thoại vừa thay đổi. Tải lại trước khi gửi.', 409);
   beforeSend?.();
   if (conv.sending) fail('Có một tin nhắn đang gửi. Vui lòng chờ.', 409); put('conversations', { ...conv, sending: true, ...(!orderStatusDraft?{assignee:user.id}:{}) });
