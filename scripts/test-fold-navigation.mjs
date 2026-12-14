@@ -12,7 +12,7 @@ const dir=mkdtempSync(join(tmpdir(),'fold-navigation-')),base='http://localhost:
 process.env.DATA_DIR=dir;
 process.env.PLAN_REMOTE_CATALOG='0';
 delete process.env.SUPABASE_URL;
-const {db,put}=await import('../server/store.mjs');
+const {db,put,saveSecret}=await import('../server/store.mjs');
 const {server}=await import('../server/index.mjs');
 const {migrateLocal}=await import('../server/taophacdo.mjs');
 const serve=server.listeners('request')[0];
@@ -190,8 +190,107 @@ try{
  await desktop.goto(base+'/#settings');
  await checkOrderStatusSetting(desktop,'desktop-1440');
  await checkMuseSettings(desktop,'desktop-1440',true);
+ await checkMetaReplyWindows(page,desktop);
  writeFileSync(output+'/report.json',JSON.stringify({cases},null,2));console.log(JSON.stringify(cases));
 }finally{await browser?.close();db.close();rmSync(dir,{recursive:true,force:true});}
+
+async function checkMetaReplyWindows(touch,desktop){
+ const now=Date.now(),hour=3600000,sends=[],denied='(#10) HUMAN_AGENT permission is required.';
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=async (url,options)=>{
+  if(url!=='https://graph.facebook.com/v25.0/fold-meta-page/messages'||options?.method!=='POST')return originalFetch(url,options);
+  const body=JSON.parse(options.body);
+  sends.push(body);
+  return body.message.text==='Từ chối fixture'
+   ? Response.json({error:{code:10,message:denied}},{status:403})
+   : Response.json({message_id:'fixture-meta-'+sends.length});
+ };
+ try{
+  put('connections',{id:'fold-meta',name:'Facebook QA',provider:'facebook',accountId:'fold-meta-page',apiVersion:'v25.0',mode:'api',status:'connected'});
+  saveSecret('fold-meta',{token:'fixture-token'});
+  put('connections',{id:'fold-ig',name:'Instagram QA',provider:'instagram',mode:'demo',status:'connected'});
+  for(const [suffix,hours,connectionId] of [['standard',3,'fold-meta'],['extended',30,'fold-meta'],['closed',192,'fold-meta'],['missing',null,'fold-meta'],['instagram',30,'fold-ig']]){
+   const id='reply-'+suffix;
+   put('customers',{id:id+'-customer',name:'Khách QA '+suffix});
+   put('conversations',{id,connectionId,customerId:id+'-customer',kind:'message',externalUserId:id+'-recipient',status:'open',lastAt:new Date(now).toISOString(),lastMessage:'Tin nhắn fixture',lastInboundAt:hours===null?null:new Date(now-hours*hour).toISOString()});
+  }
+  for(const [page,width,height,name] of [[touch,390,844,'phone'],[touch,840,700,'fold-open'],[touch,1100,600,'fold-landscape'],[desktop,1440,900,'desktop']]){
+   await page.setViewportSize({width,height});
+   await page.clock.setFixedTime(new Date(now));
+   await page.goto(base+'/#inbox');
+   await page.reload();
+   const row=id=>page.locator('.conversation-item[data-id='+id+']');
+   const label=id=>row(id).locator('.chat-meta-window-label');
+   const banner=page.locator('.chat-meta-window');
+   const field=page.locator('#reply-form textarea');
+   const send=page.locator('#reply-form [type=submit]');
+   const choice=page.getByLabel('Gửi bằng thẻ nhân viên hỗ trợ (HUMAN_AGENT)',{exact:true});
+   const open=async (id,kind)=>{
+    const back=page.locator('[data-action=back-inbox]');
+    if(!await row(id).isVisible()&&await back.isVisible())await back.click();
+    await row(id).click();
+    await page.locator('#reply-form[data-id='+id+']').waitFor();
+    if(kind)await page.locator('.chat-meta-window[data-kind='+kind+']').waitFor();
+   };
+   await row('reply-standard').waitFor();
+   assert.equal(await label('reply-standard').count(),0);
+   for(const suffix of ['extended','closed','missing','instagram'])assert.equal(await label('reply-'+suffix).innerText(),'Ngoài cửa sổ 24h');
+   await open('reply-standard','standard');
+   assert.match(await banner.innerText(),/Còn 21 giờ 0 phút/);
+   assert.equal(await send.isEnabled(),true);
+   if(name==='desktop'){
+    await field.fill('Trả lời chuẩn fixture');
+    await send.click();
+    await page.locator('.chat-messages .bubble').getByText('Trả lời chuẩn fixture',{exact:true}).waitFor();
+    assert.equal(sends[0]?.messaging_type,'RESPONSE');
+    assert.equal(sends[0]?.tag,undefined);
+   }
+   await open('reply-extended','choice');
+   assert.match(await banner.innerText(),/Đã quá cửa sổ trả lời tiêu chuẩn 24 giờ/);
+   assert.equal(await choice.isChecked(),true);
+   await choice.uncheck();
+   assert.equal(await send.isDisabled(),true);
+   await choice.check();
+   assert.equal(await send.isEnabled(),true);
+   await page.screenshot({path:output+'/'+name+'-meta-extended.png'});
+   if(name==='desktop'){
+    await field.fill('Trả lời hỗ trợ fixture');
+    await send.click();
+    await page.waitForFunction(()=>document.querySelector('#reply-form button[type=submit]')?.disabled===false);
+    assert.equal(sends[1]?.messaging_type,'MESSAGE_TAG');
+    assert.equal(sends[1]?.tag,'HUMAN_AGENT');
+    await field.fill('Từ chối fixture');
+    await send.click();
+    await page.locator('.toast.error').getByText(denied,{exact:true}).waitFor();
+    assert.equal(await field.inputValue(),'Từ chối fixture');
+   }
+   for(const suffix of ['closed','missing','instagram']){
+    await open('reply-'+suffix,'closed');
+    const noteToggle=page.locator('#reply-form [data-chat=toggle-note]');
+    if(await noteToggle.getAttribute('aria-pressed')==='true')await noteToggle.click();
+    assert.match(await banner.innerText(),/Ngoài cửa sổ nhắn tin của Meta/);
+    assert.equal((await banner.innerText()).includes('khách nhắn cuối: chưa có'),suffix==='missing');
+    const link=banner.getByRole('link',{name:'Mở Meta Business Suite'});
+    assert.equal(await link.getAttribute('href'),'https://business.facebook.com/latest/inbox/');
+    assert.equal(await link.getAttribute('target'),'_blank');
+    assert.equal(await field.isDisabled(),true);
+    assert.equal(await send.isDisabled(),true);
+    assert.equal(await choice.count(),0);
+    const bounds=await page.locator('#reply-form').boundingBox(),nav=await page.locator('.mobile-bottom').boundingBox();
+    assert.ok(bounds.y+bounds.height<=(nav?.y??height)+2,'composer visibility '+name);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'reply window overflow '+name);
+    if(suffix==='closed')await page.screenshot({path:output+'/'+name+'-meta-closed.png'});
+   }
+   await page.locator('#reply-form [data-chat=toggle-note]').click();
+   assert.equal(await field.isEnabled(),true);
+   assert.match(await send.innerText(),/Lưu ghi chú/);
+   await open('fold-conversation');
+   assert.equal(await banner.count(),0);
+   assert.equal(await send.isEnabled(),true);
+  }
+  assert.equal(sends.length,3);
+ }finally{globalThis.fetch=originalFetch;}
+}
 
 async function checkEmptyChat(page,{name,compact}){
  const rows=page.locator('.conversation-item[data-id^=fold-]');
@@ -376,7 +475,7 @@ async function checkComments(page,{width,height,compact,name}){
  assert.ok(await form.locator('.comment-send-locked').isVisible(),'blank send lock '+name);
  await form.locator('textarea').fill('Bản nháp QA');
  assert.ok(await form.locator('[type=submit]').isEnabled(),'typed comment draft '+name);
- const box=await form.boundingBox(),boundary=compact?(await page.locator('.mobile-bottom').boundingBox()).y:height;
+ const box=await form.boundingBox(),boundary=compact?((await page.locator('.mobile-bottom').boundingBox())?.y??height):height;
  assert.ok(box.y+box.height<=boundary+2,'comment composer inside viewport '+name);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,'comment detail overflow '+name);
  if(width===390){

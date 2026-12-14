@@ -224,6 +224,52 @@
     overflow-wrap: anywhere
 }
 
+.chat-meta-window {
+    margin-bottom: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--muted);
+}
+
+.chat-meta-window:not([data-kind=standard]) {
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--warning-bg);
+    color: var(--foreground);
+}
+
+.chat-meta-window p {
+    margin: 0;
+    text-wrap: pretty;
+}
+
+.chat-meta-window .check-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 0;
+    min-height: 28px;
+}
+
+.chat-meta-window .check-label input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+}
+
+.chat-meta-window .btn {
+    display: inline-flex;
+    margin-top: 5px;
+}
+
+.chat-list-meta .chat-meta-window-label {
+    flex: none;
+    background: var(--warning-bg);
+    color: var(--warning);
+}
+
 .chat-draft-context:empty {
     display: none
 }
