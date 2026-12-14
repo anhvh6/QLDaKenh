@@ -561,7 +561,41 @@ async function checkComments(page,{width,height,compact,name}){
  const summary=warning.locator('summary'),warningDetails=warning.locator('.comment-sync-warning-details');
  assert.match(await summary.innerText(),/Đồng bộ cần kiểm tra.*Kênh Bình Luận QA.*Thử lại 10:30/s);
  assert.equal(await warningDetails.isVisible(),false,'warning starts collapsed '+name);
- assert.ok((await summary.boundingBox()).height<=34,'warning uses one line '+name);
+ const wrapping=await list.evaluate(el=>{
+  const row=el.querySelector('.comment-list-controls');
+  const card=el.querySelector('.comment-person-card');
+  const summary=el.querySelector('.comment-sync-warning > summary');
+  const body=card.querySelector('p'),channel=summary.querySelector('.comment-sync-channel');
+  const search=row.querySelector('.search-field');
+  const original=[body.textContent,channel.textContent,search.style.minWidth];
+  const before=[body.offsetHeight,channel.offsetHeight];
+  const horizontalBounds=()=>[card,summary].flatMap(node=>{
+   const {left,right}=node.getBoundingClientRect();
+   return [left,right];
+  });
+  try{
+   body.textContent=channel.textContent='LongUnbrokenCommentText'.repeat(20);
+   search.style.minWidth='100%';
+   const bounds=horizontalBounds();
+   row.scrollLeft=row.scrollWidth;
+   const rowScrolled=row.scrollLeft>0;
+   el.scrollLeft=el.scrollWidth;
+   return {
+    rowScrolled,
+    columnOverflow:el.scrollWidth-el.clientWidth,
+    columnScroll:el.scrollLeft,
+    contentMoved:horizontalBounds().some((edge,i)=>edge!==bounds[i]),
+    cardWrapped:body.offsetHeight>before[0]&&body.scrollWidth<=body.clientWidth,
+    warningWrapped:channel.offsetHeight>before[1]&&channel.scrollWidth<=channel.clientWidth
+   };
+  }finally{
+   [body.textContent,channel.textContent,search.style.minWidth]=original;
+   row.scrollLeft=el.scrollLeft=0;
+  }
+ });
+ assert.deepEqual(wrapping,{
+  rowScrolled:true,columnOverflow:0,columnScroll:0,contentMoved:false,cardWrapped:true,warningWrapped:true
+ },'long comment and warning stay in the column while toolbar scrolls '+name);
  await summary.click();
  const warningText=await warning.innerText();
  assert.match(warningText,/Đồng bộ cần kiểm tra/);
