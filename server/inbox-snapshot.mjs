@@ -4,6 +4,7 @@ import {extraKinds,scopeState} from './taophacdo.mjs';
 import {scopeCareChats} from './student-care.mjs';
 import {filterDeletedChats} from './chat-delete.mjs';
 import {filterDisconnectedChats} from '../public/chat-connection-state.js';
+import {defaultFilters,filterThreads} from '../public/inbox-model.js';
 import {commentPresentation} from './comment-presentation.mjs';
 import {botState} from './chatbot.mjs';
 import {studyPlanStatus} from './plan-access.mjs';
@@ -23,7 +24,7 @@ export function inboxSnapshot(user,{revision,providers,users,conversationId,list
  const excluded=new Set(['settings','learner_source_facts','study_plans','chatbot_jobs','chatbot_runs','chatbots','chatbot_routes','ai_connections','staff_handoffs','assets','templates','quick_reply_topics','media_categories']);
  for(const key of inboxKinds)if(!excluded.has(key))state[key]=all(key,{readonly:key==='conversations'||key==='notifications'||key==='tags'});
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));state.customers=state.customers.map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
- filterDeletedChats(state);filterDisconnectedChats(state);if(!listBase)state.conversations=commentPresentation(state.conversations);
+ filterDeletedChats(state);filterDisconnectedChats(state,{keepUnsynced:true});if(!listBase)state.conversations=commentPresentation(state.conversations);
  // Bot eligibility still reads its definitions; empty presentation arrays must
  // not masquerade as cached database rows in botState's request-local cache.
  delete state.chatbots;
@@ -39,8 +40,8 @@ export function inboxSnapshot(user,{revision,providers,users,conversationId,list
  if(user.role!=='owner')state.connections=state.connections.map(({accountId,apiVersion,...c})=>c);
  const scoped=scopeCareChats(scopeState(state,user),user,{includeExceptions:false,compactFeed:true});
  if(!listBase){
-  const visible=scoped.conversations.filter(c=>c.kind!=='comment'&&!c.careHidden),requested=conversationId&&visible.find(c=>c.id===conversationId);
-  const first=requested||visible.sort((a,b)=>String(b.lastAt||b.updatedAt).localeCompare(String(a.lastAt||a.updatedAt)))[0];
+  const requested=conversationId&&scoped.conversations.find(c=>c.id===conversationId&&c.kind!=='comment'&&!c.careHidden);
+  const first=requested||filterThreads(scoped,'','all',{...defaultFilters,...scoped.chatFilters})[0];
   if(first)scoped.initialChatWindow={conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])};
  }
  // Post previews, comment previews and per-comment care/bot rows are only rendered on the comments page, which loads its own
