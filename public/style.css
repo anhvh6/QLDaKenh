@@ -4168,6 +4168,7 @@ details .field {
 
 .comment-post-list {
     min-width: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     background: #fbfcfa;
     border-right: 1px solid var(--line)
@@ -4802,9 +4803,6 @@ details .field {
 
 .comment-person-name strong {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: 13px
 }
 
@@ -4816,9 +4814,6 @@ details .field {
 
 .comment-person-card p {
     margin: 3px 0 5px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: 11px;
     color: #65726a
 }
@@ -5264,7 +5259,7 @@ body.comments-route .comment-channel-picker>summary:after{content:none}
 .comment-filter-check.checked,.comment-filter-check.partial{background:var(--green);border-color:var(--green)}
 .comment-filter-check.checked:after{content:'✓'}
 .comment-filter-check.partial:after{content:'−'}
-body.comments-route .comment-channel-options{top:calc(100% + 4px);left:auto;right:0;width:min(310px,100%);min-width:0;max-height:min(420px,65dvh);padding:6px;border-radius:10px}
+body.comments-route .comment-channel-options{top:auto;left:auto;right:10px;width:min(310px,calc(100% - 20px));min-width:0;max-height:min(420px,65dvh);margin-top:4px;padding:6px;border-radius:10px}
 body.comments-route .comment-channel-options label{align-items:flex-start;gap:8px;padding:9px 7px;border-radius:6px}
 body.comments-route .comment-channel-options label:hover{background:#f2f6ef}
 body.comments-route .comment-channel-options input{flex:0 0 16px;margin:2px 0 0}
@@ -5319,7 +5314,7 @@ body.comments-route .comment-name-line .chat-header-tags{border:0;background:tra
 @media(max-width:600px){.dashboard-event{flex-wrap:wrap}.dashboard-event>.schedule-state{width:100%;max-width:none;padding-left:18px;text-align:left}.schedule-legend{padding:8px 12px 14px;gap:8px 12px}}
 /* Persistent comment filters and shared composer controls. */
 body.comments-route .comment-post-list .comment-toolbar{position:sticky;top:0;z-index:45;flex-shrink:0;box-shadow:0 1px 0 var(--line)}
-.comment-tag-options{position:absolute;top:100%;right:0;z-index:50;background:white;box-shadow:0 8px 24px #0002;border:1px solid var(--line);border-radius:8px;width:min(220px,100%);max-height:280px;overflow:auto;padding:6px}
+.comment-tag-options{position:absolute;right:10px;z-index:50;background:white;box-shadow:0 8px 24px #0002;border:1px solid var(--line);border-radius:8px;width:min(220px,calc(100% - 20px));max-height:280px;overflow:auto;padding:6px}
 .comment-tag-options label{display:flex;align-items:center;gap:8px;padding:7px;cursor:pointer}
 .comment-template-list{max-height:65dvh;overflow:auto;margin-top:12px}
 .comment-template-list section{padding:12px;border-bottom:1px solid var(--line)}
@@ -5411,6 +5406,7 @@ body.comments-route .comment-post-list .comment-toolbar{position:sticky;top:0;z-
 body.comments-route .comment-post-list .comment-toolbar {
     display: flex;
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
     gap: 6px;
     padding: 8px 10px;
@@ -5431,12 +5427,13 @@ body.comments-route .comment-post-list .comment-toolbar .tab {
     font-size: 12px;
 }
 .comment-tab-count { font-variant-numeric: tabular-nums; }
+/* The filter menus are positioned by the sticky toolbar so they can extend below this row. */
 .comment-list-controls {
-    position: relative;
     display: flex;
     align-items: center;
     gap: 4px;
     min-width: 0;
+    overflow-x: auto;
 }
 body.comments-route .comment-channel-picker,
 .comment-tag-filter {
@@ -5485,7 +5482,7 @@ body.comments-route .comment-channel-options label {
 body.comments-route .comment-toolbar .search-field {
     display: flex;
     flex: 1;
-    min-width: 0;
+    min-width: 8rem;
     min-height: 40px;
     margin: 0;
     padding: 0 8px;
@@ -5522,8 +5519,7 @@ body.comments-route .comment-toolbar .search-field input {
     color: var(--primary);
     font-size: 12px;
 }
-.comment-channel-selection > span,
-.comment-sync-channel {
+.comment-channel-selection > span {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5549,7 +5545,7 @@ body.comments-route .comment-toolbar .search-field input {
     padding: 0 7px;
     list-style: none;
     cursor: pointer;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     font-size: 11px;
 }
 .comment-sync-warning > summary::after {
@@ -5568,7 +5564,8 @@ body.comments-route .comment-toolbar .search-field input {
     max-block-size: 24dvh;
     padding: 6px 7px;
     border-top: 1px solid var(--line);
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
 }
@@ -5594,15 +5591,12 @@ body.comments-route .comment-card-tags .chat-list-tag {
 }
 body.comments-route .comment-person-card small {
     display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 body.comments-route .comment-person-card small,
 body.comments-route .comment-person-name time,
 body.comments-route .comment-chat-head small,
 body.comments-route .comment-message-meta { color: #4b5b53; }
-body.comments-route .comment-person-card > .grow { flex: 1; min-width: 0; }
+body.comments-route .comment-person-card > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 body.comments-route .comment-person-name time {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
