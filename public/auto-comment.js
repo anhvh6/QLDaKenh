@@ -17,7 +17,8 @@ export function initAutoComment(H){
  const root=document.getElementById('modal-root');if(root)new MutationObserver(hints).observe(root,{childList:true,subtree:true});document.addEventListener('change',hints);document.addEventListener('input',hints);
  const set=(box,ids)=>{const a=H.state.assets.find(a=>a.id===ids[0]);box.querySelector('[name=autoCommentAsset]').value=a?.id||'';box.querySelector('[data-auto-comment-file]').innerHTML=a?`<img class="auto-comment-preview" src="${esc(a.url)}" alt="${esc(a.name)}"> ${esc(a.name)}`:'';box.querySelector('[data-auto-comment-remove]').hidden=!a;};
  document.addEventListener('change',event=>{const el=event.target,box=el.closest('.auto-comment');if(box&&el.name==='autoCommentEnabled')box.querySelector('[data-auto-comment-body]').hidden=!el.checked;});
- document.addEventListener('click',event=>{const button=event.target.closest('[data-auto-comment-library],[data-auto-comment-remove]');if(!button)return;const box=button.closest('.auto-comment');if(button.hasAttribute('data-auto-comment-remove')){set(box,[]);return;}const id=box.querySelector('[name=autoCommentAsset]').value;
+ document.addEventListener('click',async event=>{const button=event.target.closest('[data-auto-comment-library],[data-auto-comment-remove]');if(!button)return;const box=button.closest('.auto-comment');if(button.hasAttribute('data-auto-comment-remove')){set(box,[]);return;}const id=box.querySelector('[name=autoCommentAsset]').value;
+ try{if(H.loadMedia&&!await H.loadMedia()||!box.isConnected)return;}catch(error){H.toast(error.message,true);return;}
  templateMediaPicker(H,id?[id]:[],ids=>set(box,ids),{title:'Thư viện ảnh',className:'auto-comment-media-library',scope:'post',types:['image'],maxSelected:1,accept:'image/jpeg,image/png,image/webp',filterAsset:a=>!a.connectionId});
  });
 }

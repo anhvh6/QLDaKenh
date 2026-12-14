@@ -1,3 +1,5 @@
+import {careTimeRevision} from './student-care.mjs';
+import {publishingPage,publishingDetail,publishingNotifications,publishingRevision} from './publishing-pages.mjs';
 import {learnerContactLinkRoute} from './learner-contact-links.mjs';
 import {planRenewalTick,recoverPlanRenewals} from './plan-renewal.mjs';
 import {prepareTikTokReview} from './tiktok-review.mjs';
@@ -111,6 +113,8 @@ const verify = (p, hash) => { const [salt, h] = hash.split(':'); return timingSa
 const sha = s => createHash('sha256').update(s).digest('hex');
 const json = sendJSON;
 const stateCache = new StateCache();
+const conversationBases = new StateCache({ttl:Infinity,limit:8});
+const conversationPages = new StateCache({ttl:Infinity,limit:24});
 const overviewAggregates = createAggregateStore(db);
 const notificationCache = new StateCache();
 async function body(req, limit = 2e6) { let n = 0; const chunks = []; for await (const b of req) { n += b.length; if (n > limit) domain.fail('Dữ liệu quá lớn.', 413); chunks.push(b); } const raw = Buffer.concat(chunks); try { return { raw, value: raw.length ? JSON.parse(raw) : {} }; } catch { domain.fail('JSON không hợp lệ.'); } }
@@ -197,6 +201,13 @@ async function dispatch(req, res, url, user, input) {
   if (input.source && path === '/api/customers/merge') { care.assertCustomer(user, input.source); care.assertCustomer(user, input.target); }
   const genericObject = path.match(/^\/api\/records\/(customers|contents)\/([^/]+)$/); if (genericObject) { const r = get(genericObject[1], genericObject[2]); if (r) { if (genericObject[1] === 'customers') care.assertCustomer(user, r.id); else for (const id of r.channels || []) care.assertChannel(user, id); } }
 
+  if(method==='GET'){
+    const detail=path.match(/^\/api\/(contents|publications)\/([^/]+)\/detail$/);
+    if(detail)return publishingDetail(user,detail[1],decodeURIComponent(detail[2]));
+    if(path==='/api/publications/jobs')return publishingDetail(user,'jobs');
+    if(path==='/api/contents/media')return publishingDetail(user,'media');
+  }
+
   if (path === '/api/state' && method === 'GET') {
     const requestedView=url.searchParams.get('view')==='workspace'&&['phacdo','settings'].includes(url.searchParams.get('shell'))?url.searchParams.get('shell'):url.searchParams.get('view');
     const snapshotView=['dashboard','inbox','comments','workspace','content','media','calendar','products','orders','reports','phacdo','settings','automation'].includes(requestedView)?requestedView:requestedView===null?'full':'workspace';
@@ -205,15 +216,33 @@ async function dispatch(req, res, url, user, input) {
     const notificationConversation=snapshotView==='inbox'&&/^[^/?#]{1,300}$/.test(url.searchParams.get('conversation')||'')?url.searchParams.get('conversation'):'';
     const revision = createHash('sha256').update(scopeRevision+':'+unreadRevision()+':'+(snapshotView==='media'?mediaRevision():snapshotView==='comments'?commentsRevision():snapshotView==='inbox'?inboxRevision():snapshotView==='content'?contentRevision():['calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?pageRevision(snapshotView):stateRevision()) + ':' + (['inbox','comments','media','content','calendar','products','orders','reports','phacdo','settings','automation'].includes(snapshotView)?0:overviewAggregates.read('dashboard-counts:'+user.id+':'+user.role)?.updatedAt||0) + ':' + (snapshotView==='dashboard'?overviewAggregates.read('learners:v1')?.updatedAt||0:0) + ':' + JSON.stringify(users) + ':' + user.id + ':' + user.role + ':' + snapshotView).digest('hex'), cacheKey = user.id + ':' + user.role + ':' + snapshotView + ':' + notificationConversation;
     const listMode=url.searchParams.get('list');
+    if(listMode==='1'&&['content','calendar'].includes(snapshotView)){
+      const params=new URLSearchParams(url.searchParams);params.delete('since');
+      if(snapshotView==='calendar'){
+        const parse=value=>{
+          const date=/^\d{4}-\d{2}-\d{2}$/.test(value||'')?Date.parse(value):NaN;
+          return Number.isFinite(date)&&new Date(date).toISOString().slice(0,10)===value?date:NaN;
+        };
+        const span=parse(params.get('to'))-parse(params.get('from'));
+        if(!(span>0&&span<=42*86400000))domain.fail('Khoảng ngày không hợp lệ.');
+      }
+      const sourceRevision=sha(scopeRevision+':'+publishingRevision(snapshotView)+':'+JSON.stringify(users));
+      const responseRevision=sha(revision+':'+sourceRevision+':'+params);
+      if(url.searchParams.get('since')===responseRevision)return {unchanged:true,snapshotRevision:responseRevision};
+      const page=publishingPage(snapshotView,user,params,{sourceRevision,snapshotRevision:sha(sourceRevision+':'+params),scopeRevision,
+        allowed:allowedPages,providers,users,canPublish:hasAccess(user,'menu.content')});
+      return {...page,user,scopeRevision,snapshotRevision:responseRevision,notifications:publishingNotifications(user,allowedPages,scopeRevision+':'+unreadRevision()),unreadNavigation:unreadNavigation(user,scopeRevision)};
+    }
     if ((['inbox','comments'].includes(snapshotView)&&listMode==='1')||(snapshotView==='inbox'&&listMode==='directory')){
       const params=new URLSearchParams(url.searchParams);params.delete('since');params.delete('message');
       const pageRevision=createHash('sha256').update(revision+':'+params).digest('hex');
-      if(snapshotView==='comments'&&url.searchParams.get('since')===pageRevision)return {unchanged:true,snapshotRevision:pageRevision};
+      if(params.get('list')==='1'&&url.searchParams.get('since')===pageRevision)return {unchanged:true,snapshotRevision:pageRevision};
       const baseKey=user.id+':'+user.role+':'+snapshotView+':list-base';
-      let base=stateCache.get(baseKey,revision);
+      const baseRevision=sha(scopeRevision+':'+JSON.stringify(users)+':'+careTimeRevision()+':'+(snapshotView==='comments'?commentsRevision()+':'+kindsRevision(['messages']):inboxRevision()));
+      let base=conversationBases.get(baseKey,baseRevision);
       if(!base){
         const snapshot=snapshotView==='comments'?commentsSnapshot(user,{revision,providers,users}):inboxSnapshot(user,{revision,providers,users,listBase:true});
-        base=stateCache.set(baseKey,revision,scopeAccessState(snapshot,user));
+        base=conversationBases.set(baseKey,baseRevision,scopeAccessState(snapshot,user));
       }
       if(params.get('list')==='directory'){
         const channels=new Map(base.connections.map(channel=>[channel.id,channel]));
@@ -224,13 +253,11 @@ async function dispatch(req, res, url, user, input) {
         const customers=new Set(conversations.map(row=>row.customerId));
         return {conversations,customers:base.customers.filter(row=>customers.has(row.id)).map(({id,name,phone,sdt,email,avatar,zaloAvatar})=>({id,name,phone,sdt,email,avatar,zaloAvatar}))};
       }
-      // Scheduled reminders can cross their due time without a database write.
-      const time=Date.now();
-      const snapshotRevision=snapshotView==='inbox'&&base.chat_reminders?.length
-        ?createHash('sha256').update(pageRevision+':'+JSON.stringify(base.chat_reminders.filter(row=>row.status==='pending'&&Date.parse(row.dueAt)>time).map(row=>row.id))).digest('hex')
-        :pageRevision;
-      if(url.searchParams.get('since')===snapshotRevision)return {unchanged:true,snapshotRevision};
-      const page=conversationPage(base,params),navigation=unreadNavigation(user,scopeRevision);
+      const snapshotRevision=pageRevision;
+      const pageKey=baseKey+':'+params;
+      let page=conversationPages.get(pageKey,snapshotRevision);
+      if(!page)page=conversationPages.set(pageKey,snapshotRevision,conversationPage(base,params));
+      const navigation=unreadNavigation(user,scopeRevision);
       return {...page,user,scopeRevision,snapshotRevision,unreadNavigation:snapshotView==='inbox'
         ?{...navigation,inbox:page.conversationPage.counts.unread}:navigation};
     }

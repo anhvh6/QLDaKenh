@@ -1,4 +1,4 @@
-import {assertAccess,hasAccess} from './access-control.mjs';
+import {assertAccess,hasAccess,accessFor} from './access-control.mjs';
 import {all,get} from './store.mjs';
 import {heldEndDate} from '../public/learner-progress.js';
 const deny=()=>{throw Object.assign(Error('Bạn không có quyền thực hiện thao tác này.'),{status:403});};
@@ -89,9 +89,9 @@ export async function guardPlanCustomerWrite(user,method,url,input,read){
  return old;
 }
 export function scopeAccessState(state,user){
- if(user.role==='owner')return state;const copy={...state};const clear=(key,fields)=>{if(!hasAccess(user,key))for(const field of fields)if(Array.isArray(copy[field]))copy[field]=[];};
+ if(user.role==='owner')return state;const copy={...state},rights=accessFor(user);const clear=(key,fields)=>{if(!rights[key])for(const field of fields)if(Array.isArray(copy[field]))copy[field]=[];};
  clear('menu.content',['contents','publications','copyPlanSummaries','copyPlanCalendar']);clear('menu.campaigns',['campaigns']);clear('menu.orders',['orders','payments','returns']);clear('menu.products',['products']);clear('menu.phacdo',['plan_handoffs','study_plans','savedPlanSummaries']);
- const allowed=(state.conversations||[]).filter(c=>hasAccess(user,c.kind==='comment'?'menu.comments':'menu.inbox')),ids=new Set(allowed.map(c=>c.id));copy.conversations=allowed;copy.messages=(state.messages||[]).filter(m=>ids.has(m.conversationId));
- if(!hasAccess(user,'settings.access'))copy.users=(state.users||[]).map(u=>u.id===user.id?u:{id:u.id,name:u.name,role:u.role,active:u.active});
+ const allowed=(state.conversations||[]).filter(c=>rights[c.kind==='comment'?'menu.comments':'menu.inbox']),ids=new Set(allowed.map(c=>c.id));copy.conversations=allowed;copy.messages=(state.messages||[]).filter(m=>ids.has(m.conversationId));
+ if(!rights['settings.access'])copy.users=(state.users||[]).map(u=>u.id===user.id?u:{id:u.id,name:u.name,role:u.role,active:u.active});
  return copy;
 }

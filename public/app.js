@@ -109,7 +109,7 @@ const tabs = items => `<div class="tabs">${items.map(([v, t]) => `<button class=
 function composerCover(c){return mediaPreview(find('assets',c?.assets?.[0]));}
 function thumb(c, cls = 'thumbnail') { if(!S||!c?.id)return `<div class="${cls} thumb-art ${e(c?.color||'sage')}"></div>`;const ids=[...(c?.assets||[]),...[...contentPublications(S.publications,c?.id)].sort((a,b)=>String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||''))).flatMap(p=>p.assets||[])]; const a=ids.map(id=>find('assets',id)).find(a=>a&&a.active!==false&&['image','video'].includes(a.type)); const preview=!a&&sourcePreviewImage(c);if(preview)return `<div class="${cls}"><img src="${e(preview)}" alt="Ảnh xem trước bài nguồn" loading="lazy" decoding="async"></div>`; return `<div class="${cls} ${!a ? 'thumb-art ' + e(c?.color || 'sage') : ''}">${mediaCover(a)}</div>`; }
 function channelIcons(ids) { return `<span class="social-stack">${(ids || []).slice(0, 4).map(id => social(find('connections', id)?.provider)).join('')}${ids?.length > 4 ? `<small>+${ids.length - 4}</small>` : ''}</span>`; }
-function contentStatus(c,state=S) { return contentState(c,contentPublications(state.publications,c.id)); }
+function contentStatus(c,state=S) { return c.listStatus??contentState(c,contentPublications(state.publications,c.id)); }
 async function api(path, options = {}) { const writing=options.method&&options.method!=='GET'&&path!=='/chat/conversation-presence';if(writing){navigationSnapshots.clear();invalidateCustomerDirectory();invalidateChatLists();} const headers = { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true', ...(S?.user?.csrf ? { 'X-CSRF-Token': S.user.csrf } : {}), ...options.headers }; if (options.method === 'POST') headers['Idempotency-Key'] = options.key || (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15) + Date.now().toString(36)); const res = await fetch('/api' + path, { ...options, headers, body: options.body !== undefined ? JSON.stringify(options.body) : undefined }), raw = await res.text();if(writing){navigationSnapshots.clear();invalidateCustomerDirectory();invalidateChatLists();} let data; try { data = raw ? JSON.parse(raw) : {}; } catch { const html = /^\s*</.test(raw); throw new Error(html ? 'Máy chủ trả về trang HTML thay vì API JSON. Kiểm tra tunnel ngrok và server local.' : 'Phản hồi máy chủ không đúng định dạng JSON.'); } if (!res.ok) { if(res.status===403&&S?.user){const b=await fetch('/api/bootstrap').then(r=>r.json()).catch(()=>({}));if(b.user){S={...S,user:b.user};navigationSnapshots.clear();if(!routeAllowed(b.user,route)){route='calendar';location.hash='calendar';queueMicrotask(()=>void refresh().catch(()=>{}));}}} if (res.status === 401 && S) { navigationSnapshots.clear();S = null; boot(); } throw Object.assign(new Error(data.error || 'Không thể thực hiện.'),{status:res.status}); } return data; }
 function toast(text, error = false, target = null) { const t = document.createElement(target?.conversationId?'button':'div'); t.className = 'toast' + (error ? ' error' : ''); t.innerHTML = icon(error ? 'help' : 'check', 18) + `<span>${e(text)}${target?.conversationId?'<small style="display:block;margin-top:4px">Mở hội thoại ↗</small>':''}</span>`; if(target?.conversationId){t.type='button';t.dataset.action='open-notification';t.dataset.conv=target.conversationId;t.dataset.message=target.messageId||'';t.dataset.notificationRoute=target.route||'inbox';t.style.cssText='font:inherit;text-align:left;cursor:pointer;border:0';} $('#toast-root').append(t); setTimeout(() => t.remove(), target?.conversationId?30000:error ? 10000 : text.includes('Đã tạo đơn') ? 15000 : 4200); }
 let fullStateLoading=null,notificationMessage=null,notificationHandoff=null;
@@ -164,8 +164,36 @@ function listParams(view){
  }
  return params;
 }
+function calendarGridStart(){
+ const first=new Date(calendarDate.getFullYear(),calendarDate.getMonth(),1);
+ first.setDate(1-(first.getDay()+6)%7);
+ return first;
+}
+const gridDay=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+function publishingParams(view){
+ const params=new URLSearchParams({view});
+ if(view==='content'){
+  params.set('list','1');
+  for(const key of ['from','to'])if(contentLibraryFilters[key])params.set(key,contentLibraryFilters[key]);
+  for(const [plural,singular] of [['statuses','status'],['providers','provider']]){
+   const values=contentLibraryFilters[plural];
+   if(values){params.set(plural,'1');for(const value of [...values].sort())params.append(singular,value);}
+  }
+  if(query)params.set('q',query);
+  params.set('page',String(contentLibraryPage));
+  params.set('columns',String(libraryColumns));
+  params.set('sort',libraryHistorySort.key);
+  params.set('direction',String(libraryHistorySort.direction));
+ }
+ if(view==='calendar'){
+  const start=calendarGridStart(),end=new Date(start);
+  end.setDate(end.getDate()+42);
+  for(const [key,value] of Object.entries({list:'1',from:gridDay(start),to:gridDay(end)}))params.set(key,value);
+ }
+ return params;
+}
 function stateParams(view,revision=''){
- const params=pagedConversations(view)?listParams(view):new URLSearchParams({view});
+ const params=pagedConversations(view)?listParams(view):publishingParams(view);
  const deepLink=new URLSearchParams(location.search);
  if(pagedConversations(view)){
   if(view===route&&conversationCursor&&conversationCursorKey===String(params))params.set('cursor',conversationCursor);
@@ -245,7 +273,7 @@ function adoptState(next) { invalidateChatLists(); adoptChatResources(next); if 
 const sharedStateRequest=stateRequests(api);
 const snapshotRequestKeys=new WeakMap();
 function snapshotCacheKey(params){
- if(!pagedConversations(params.get('view')))return params.get('view');
+ if(!pagedConversations(params.get('view'))&&!params.has('list'))return params.get('view');
  const key=new URLSearchParams(params);key.delete('since');return String(key);
 }
 function conversationListKey(key){
@@ -280,16 +308,19 @@ function queueInboxPrefetch(){setTimeout(prefetchInbox,1500);}
 for(const type of ['pointerover','touchstart'])document.addEventListener(type,event=>{if(event.target.closest?.('[data-route=inbox]'))prefetchInbox();},{passive:true});
 async function loadState(){
  const sequence=++stateRequestSequence,userId=S?.user?.id,params=stateParams(stateView()),view=params.get('view'),key=snapshotCacheKey(params);
- const revision=snapshotRequestKeys.get(S)===key?S?.snapshotRevision:'';
+ const cached=snapshotRequestKeys.get(S)===key?S:navigationSnapshots.get(key,S?.user);
+ const revision=cached?.snapshotRevision;
  if(revision)params.set('since',revision);
  const next=await requestState(params,userId);
  if(stateView()!==view)return loadState();
- if(sequence<stateAcceptedSequence||pagedConversations(view)&&snapshotCacheKey(stateParams(view))!==key)return S;
+ if(sequence<stateAcceptedSequence||snapshotCacheKey(stateParams(view))!==key)return S;
  stateAcceptedSequence=sequence;
  if(pagedConversations(view))lastListFetch=Date.now();
  if(next.unchanged){
   if(S?.user?.id!==userId)throw Error('Phiên đăng nhập đã thay đổi.');
-  return S;
+  if(cached===S)return S;
+  snapshotRequestKeys.set(cached,key);
+  return adoptState(cached);
  }
  return adoptState(next);
 }
@@ -381,11 +412,16 @@ function navigate(next,keyword='') {
  const unreadComments=next==='dashboard-comments';
  if(unreadComments)next='comments';
  if(S&&!routeAllowed(S.user,next)){toast('Bạn không có quyền truy cập chức năng này.',true);return;}
+ if(next==='content'&&keyword!==query)contentLibraryPage=0;
  filter=next==='comments'?(unreadComments?'unread':keyword?'all':commentDefaultFilter):'all';query=keyword;routeLoadError=null;
  clearTimeout(searchTimer);resetConversationCursor();
  if(next!=='inbox'||find('conversations',selectedConversation)?.kind==='comment')selectedConversation=null;
  if(location.hash!=='#'+next)history.pushState(null,'','#'+next);
- route=next;document.body.classList.remove('menu-open');render();
+ route=next;document.body.classList.remove('menu-open');
+ if(next==='content'&&S?.contentPage&&snapshotRequestKeys.get(S)!==snapshotCacheKey(stateParams('content'))){
+  void refreshLibrary().catch(error=>toast(error.message,true));return;
+ }
+ render();
 }
 let routeLoadError=null;
 const routeModules = {
@@ -436,7 +472,8 @@ function render() {
   const params=stateParams(view),cacheKey=snapshotCacheKey(params),target=params.get('conversation');
   const missingTarget=target&&S?.conversationPage&&!find('conversations',target)&&snapshotRequestKeys.get(S)!==cacheKey;
   const changedList=S?.conversationPage&&conversationListKey(snapshotRequestKeys.get(S))!==conversationListKey(cacheKey);
-  if(S?.conversations&&(S.snapshotView!==view||missingTarget||changedList)){
+  const changedCalendar=S?.publishingCompact&&view==='calendar'&&snapshotRequestKeys.get(S)!==cacheKey;
+  if(S?.conversations&&(S.snapshotView!==view||missingTarget||changedList||changedCalendar)){
    const cached=navigationSnapshots.get(cacheKey,S.user);
    if(cached){
     snapshotRequestKeys.set(cached,cacheKey);
@@ -444,7 +481,7 @@ function render() {
    }
    loadingPage=!cached;
    if(!fullStateLoading&&routeLoadError?.view!==view){
-    if(cached)queueInboxRefresh();
+    if(cached){if(pagedConversations(view))queueInboxRefresh();else void refreshBackground().catch(()=>{});}
     else fullStateLoading=refresh(false).catch(error=>{routeLoadError={view,message:error.message};}).finally(()=>{fullStateLoading=null;render();});
    }
   }
@@ -507,16 +544,16 @@ function render() {
 function routeSkeleton(){return '<div class="route-skeleton" role="status"><span class="sr-only">Đang tải trang</span><div aria-hidden="true"></div><div aria-hidden="true"></div><div aria-hidden="true"></div></div>';}
 function page() { if(!routeAllowed(S.user,route))return '<p>Không có quyền truy cập chức năng này.</p>'; if(route.startsWith('dashboard-')&&dashboardLabels[route.slice(10)])return dashboardDetail(route.slice(10)); if (route === 'handoffs') return handoffPage(); if (route === 'phacdo') return modulePage('phacdo',module=>module.planPage()); const extra = carePage(route); if (extra) return extra; return ({ dashboard, content: contentPage, calendar: calendarPage, media: mediaLibrary, campaigns: campaignPage, inbox: inboxPage, comments: commentsPage, customers: customersPage, products: productsPage, orders: ordersPage, shipping: shippingPage, automation: automationPage, reports: reportsPage, settings: settingsPage })[route]?.() || dashboard(); }
 function stat(label, value, ic, foot) { return `<div class="stat"><div class="stat-label">${label}${icon(ic, 19)}</div><div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`; }
-function publicationWarning(p){const ch=find('connections',p.connectionId),issues=platformTextIssues(ch?.provider,p);return (p.status==='scheduled'||p.textRuleBlocked)&&issues.length?`<button type="button" class="btn small publication-warning" data-action="publication" data-id="${e(p.id)}" title="${e(issues.map(i=>i.message).join(' '))}" style="color:#92400e;background:#fffbeb;white-space:normal;text-align:left">⚠ ${e(connectionName(ch))}: ${e(issues.map(i=>i.message).join(' '))} · Sửa riêng kênh</button>`:'';}
+function publicationWarning(p){const ch=find('connections',p.connectionId),issues=p.listIssues??platformTextIssues(ch?.provider,p);return (p.status==='scheduled'||p.textRuleBlocked)&&issues.length?`<button type="button" class="btn small publication-warning" data-action="publication" data-id="${e(p.id)}" title="${e(issues.map(i=>i.message).join(' '))}" style="color:#92400e;background:#fffbeb;white-space:normal;text-align:left">⚠ ${e(connectionName(ch))}: ${e(issues.map(i=>i.message).join(' '))} · Sửa riêng kênh</button>`:'';}
 function queuedAlerts(c){return contentPublications(S.publications,c.id).filter(p=>p.status==='scheduled').map(publicationWarning).join('');}
 let contentLibraryFilters={...defaultLibraryDates(),statuses:null,providers:null},contentLibraryPage=0,contentLibraryKey='';
 const contentLibraryColumns=()=>6;
 let librarySearchOpen=false;
 let libraryMobile=innerWidth<=600,libraryColumns=contentLibraryColumns(),libraryHistorySort={key:'time',direction:-1};
 initLibraryDatePicker(()=>contentLibraryFilters);
-window.addEventListener('resize',()=>{const next=contentLibraryColumns(),mobile=innerWidth<=600;if(next!==libraryColumns||mobile!==libraryMobile){libraryColumns=next;libraryMobile=mobile;if(S&&route==='content'&&filter!=='copy')render();}});
+window.addEventListener('resize',()=>{const next=contentLibraryColumns(),mobile=innerWidth<=600;if(next!==libraryColumns||mobile!==libraryMobile){libraryColumns=next;libraryMobile=mobile;if(S&&route==='content'&&filter!=='copy')void refreshLibrary().catch(error=>toast(error.message,true));}});
 function contentCard(c) {
- const label=contentLabel(c,contentPublications(S.publications,c.id)),warnings=contentWarnings(c,S.connections,contentPublications(S.publications,c.id)),warning=warnings.length>0;
+ const label=c.listLabel??contentLabel(c,contentPublications(S.publications,c.id)),warnings=c.listWarnings??contentWarnings(c,S.connections,contentPublications(S.publications,c.id)),warning=warnings.length>0;
  const schedule=c.scheduleAt?date(c.scheduleAt)+' · '+time(c.scheduleAt):'Chưa lên lịch';
  const publishedCover=contentStatus(c)==='published'?` data-action="open-published-content" data-id="${e(c.id)}" role="link" tabindex="0" aria-label="Mở bài đã đăng"`:'';
  if(filter==='all')return `<article class="content-card content-card-compact" data-action="edit-content" data-id="${e(c.id)}"><div class="card-cover"${publishedCover}>${thumb(c,'card-cover')}<div class="content-cover-toolbar">${channelIcons(c.channels)}${badge(contentStatus(c))}${warning?`<span class="tag" style="background:#fef3c7;color:#92400e" title="${e(warnings.map(w=>w.channel+': '+w.message).join('\n'))}">Cảnh báo</span>`:''}<div class="content-cover-actions"><button type="button" data-action="edit-content" data-id="${e(c.id)}" aria-label="Sửa bài viết" title="Sửa bài viết">${icon('edit',16)}</button><button type="button" data-action="delete-content" data-id="${e(c.id)}" aria-label="Xóa bài viết" title="Xóa bài viết">${icon('trash',16)}</button></div></div>${c.scheduleAt?`<time class="content-cover-time" datetime="${e(c.scheduleAt)}">${e(schedule)}</time>`:''}</div><div class="card-info"><h3 title="${e(label)}">${e(label)}</h3>${warning?`<p class="content-card-warning" title="${e(warnings.map(w=>w.channel+': '+w.message).join('\n'))}">${e(warnings[0].channel)}: ${e(warnings[0].message)}</p>`:''}${queuedAlerts(c)}</div></article>`;
@@ -525,8 +562,8 @@ function contentCard(c) {
 function calendarCard(item,compact=false){
  const appointment=item.type==='call',action=appointment?'open-conversation':item.type==='copy'?'copy-plan-open':item.contentId?'edit-content':'publication',id=appointment?item.conversationId:item.type==='copy'?item.planId:item.contentId||item.publicationId;
  const providers=[...new Set((item.channels||[]).map(id=>find('connections',id)?.provider).filter(Boolean))];
- const name=appointment?(find('customers',item.customerId)?.name||'Khách hàng')+' · '+(item.title||'Lịch hẹn'):item.title||'Bài đăng';
- return `<button type="button" class="${compact?'dashboard-event':'calendar-event'} calendar-card ${appointment?'chat-calendar-reminder '+(ownCalendarAppointment(item,S.user.id)?'appointment-mine':'appointment-other'):''} ${calendarEventClass(item,appointment)}" data-event-key="${e(item.eventKey)}" data-action="${action}" data-id="${e(id||'')}" title="${e(name+' · '+calendarStateLabel(item,appointment))}"><span class="calendar-card-meta">${appointment?icon('phone',14):''}<time>${time(item.at)}</time><span class="calendar-card-platforms" aria-label="Nền tảng">${providers.map(provider=>social(provider)).join('')}</span></span><strong class="calendar-card-title">${e(name)}</strong><small class="schedule-state">${calendarStateLabel(item,appointment)}</small></button>`;
+ const name=appointment?(item.customerName||find('customers',item.customerId)?.name||'Khách hàng')+' · '+(item.title||'Lịch hẹn'):item.title||'Bài đăng';
+ return `<button type="button" class="${compact?'dashboard-event':'calendar-event'} calendar-card ${appointment?'chat-calendar-reminder '+(ownCalendarAppointment(item,S.user.id)?'appointment-mine':'appointment-other'):''} ${calendarEventClass(item,appointment)}" data-event-key="${e(item.eventKey)}" data-conversation-kind="${e(item.conversationKind)}" data-action="${action}" data-id="${e(id||'')}" title="${e(name+' · '+calendarStateLabel(item,appointment))}"><span class="calendar-card-meta">${appointment?icon('phone',14):''}<time>${time(item.at)}</time><span class="calendar-card-platforms" aria-label="Nền tảng">${providers.map(provider=>social(provider)).join('')}</span></span><strong class="calendar-card-title">${e(name)}</strong><small class="schedule-state">${calendarStateLabel(item,appointment)}</small></button>`;
 }
 function calendarDayCards(items,day,overview=false){
  const expanded=(overview?expandedDashboardDays:expandedCalendarDays).has(day),preview=calendarDayPreview(items,expanded),action=overview?'dashboard-day-toggle':'calendar-day-toggle';
@@ -544,35 +581,50 @@ function dashboard() {
 function dashboardDetail(key){const rows=dashboardData(S)[key],customer=id=>find('customers',id)?.name||'Khách hàng';return `<div class="page-head"><h1>${dashboardLabels[key]} · ${rows.length}</h1><button class="btn" data-route="dashboard">Về tổng quan</button></div><div class="dashboard-detail-list">${rows.map(r=>{let action='edit-content',name=r.title||r.name||'Nội dung',body=r.caption||'',id=r.id;if(['messages','comments'].includes(key)){action='open-conversation';name=customer(r.customerId);body=r.lastMessage||'';}if(key==='orders'){action='dashboard-order';name=r.code||r.id;body=customer(r.customerId)+' · '+(r.phone||'');}if(key==='tasks'){action='open-conversation';id=r.conversationId;name=customer(r.customerId||find('conversations',id)?.customerId);body=r.reason||r.text||r.title||'Yêu cầu xử lý';}if(r.dashboardCopy){action='copy-plan-open';id=r.planId;}return `<button data-action="${action}" data-id="${e(id||'')}" ${!id?'disabled':''}><strong>${e(name)}</strong><span>${e(String(body).slice(0,220))}</span><small>${date(r.lastAt||r.scheduleAt||r.updatedAt||r.createdAt)} ${time(r.lastAt||r.scheduleAt||r.updatedAt||r.createdAt)}</small></button>`;}).join('')||'<p class="help-text">Không có dữ liệu phù hợp.</p>'}</div>`;}
 
 function libraryHistoryHeading(key,label){const active=libraryHistorySort.key===key;return `<th aria-sort="${active?(libraryHistorySort.direction===1?'ascending':'descending'):'none'}"><button type="button" class="library-history-sort" data-action="library-history-sort" data-id="${key}">${label} ${icon(active&&libraryHistorySort.direction===1?'up':'down',12)}</button></th>`;}
-function publishingHistory() { const entries = sortLibraryHistory(S.publications.filter(libraryPublicationMatches),libraryHistorySort.key,libraryHistorySort.direction);
+function publishingHistory() { const entries = S.contentPage?S.contentPage.historyIds.map(id=>find('publications',id)).filter(Boolean):sortLibraryHistory(S.publications.filter(libraryPublicationMatches),libraryHistorySort.key,libraryHistorySort.direction);
  const seen=new Set();
- const rows=entries.filter(row=>{
+ const rows=S.contentPage?entries:entries.filter(row=>{
   const key=JSON.stringify([row.connectionId,contentLabel(row).trim().toLocaleLowerCase('vi'),row.caption?.trim()||'',calendarDayKey(row.scheduleAt||row.createdAt),row.status]);
   if(seen.has(key))return false;
   seen.add(key);return true;
- }).slice(0,12); return `<section class="panel publishing-history responsive-table"><div class="panel-head"><div><h2>Lịch sử xuất bản</h2></div><span class="small muted">Theo bộ lọc · Tối đa 12 lượt</span></div><div class="table-wrap"><table><thead><tr><th>NỘI DUNG</th><th>KÊNH</th>${libraryHistoryHeading('time','THỜI GIAN')}${libraryHistoryHeading('status','TRẠNG THÁI')}<th></th></tr></thead><tbody>${rows.map(p => { const ch = find('connections', p.connectionId); return `<tr><td data-label="Nội dung"><strong>${e(contentLabel(p))}</strong>${publicationWarning(p)}${p.error ? `<div class="publication-error">${e(p.error)}</div>` : ''}</td><td data-label="Kênh"><div class="row">${social(ch?.provider)}<span>${e(connectionName(ch))}</span></div></td><td data-label="Thời gian">${date(p.scheduleAt, { day: '2-digit', month: '2-digit', year: 'numeric' })} ${time(p.scheduleAt)}</td><td data-label="Trạng thái">${badge(p.status)}</td><td><div class="row history-actions">${p.status === 'scheduled' ? btn('Đăng ngay', 'publish-now', 'send', 'small', p.id) : ''}${['failed', 'blocked'].includes(p.status) ? btn('Thử lại', 'retry-publication', 'refresh', 'small', p.id) : ''}${btn('Chi tiết', 'publication', 'right', 'small', p.id)}</div></td></tr>`; }).join('')}</tbody></table>${rows.length ? '' : empty('Chưa có lịch sử', 'Các tác vụ đăng bài sẽ xuất hiện tại đây.')}</div></section>`; }
+ }).slice(0,12); return `<section class="panel publishing-history responsive-table"><div class="panel-head"><div><h2>Lịch sử xuất bản</h2></div><span class="small muted">Theo bộ lọc · Tối đa 12 lượt</span></div><div class="table-wrap"><table><thead><tr><th>NỘI DUNG</th><th>KÊNH</th>${libraryHistoryHeading('time','THỜI GIAN')}${libraryHistoryHeading('status','TRẠNG THÁI')}<th></th></tr></thead><tbody>${rows.map(p => { const ch = find('connections', p.connectionId); return `<tr><td data-label="Nội dung"><strong>${e(p.listLabel??contentLabel(p))}</strong>${publicationWarning(p)}${p.error ? `<div class="publication-error">${e(p.error)}</div>` : ''}</td><td data-label="Kênh"><div class="row">${social(ch?.provider)}<span>${e(connectionName(ch))}</span></div></td><td data-label="Thời gian">${date(p.scheduleAt, { day: '2-digit', month: '2-digit', year: 'numeric' })} ${time(p.scheduleAt)}</td><td data-label="Trạng thái">${badge(p.status)}</td><td><div class="row history-actions">${p.status === 'scheduled' ? btn('Đăng ngay', 'publish-now', 'send', 'small', p.id) : ''}${['failed', 'blocked'].includes(p.status) ? btn('Thử lại', 'retry-publication', 'refresh', 'small', p.id) : ''}${btn('Chi tiết', 'publication', 'right', 'small', p.id)}</div></td></tr>`; }).join('')}</tbody></table>${rows.length ? '' : empty('Chưa có lịch sử', 'Các tác vụ đăng bài sẽ xuất hiện tại đây.')}</div></section>`; }
 function libraryProviders(){return [...new Set(S.connections.filter(c=>['connected','active'].includes(c.status)).map(c=>c.provider))].map(id=>[id,S.providers[id]?.label||id]);}
 function libraryPicker(kind,label,options){const selected=contentLibraryFilters[kind],all=selected===null;return `<details class="library-picker" data-library-picker="${kind}"><summary>${label} · ${all?'Tất cả':selected.length===1?e(options.find(([id])=>id===selected[0])?.[1]||selected[0]):selected.length+' đã chọn'} ${icon('down',14)}</summary><div class="library-picker-options"><label><input type="checkbox" data-library-all="${kind}" ${all?'checked':''}>Tất cả</label>${options.map(([id,name])=>`<label><input type="checkbox" data-library-option="${kind}" value="${e(id)}" ${all||selected.includes(id)?'checked':''}>${kind==='providers'?social(id):''}${e(name)}</label>`).join('')}${!options.length?'<p class="help-text">Chưa có nền tảng kết nối</p>':''}</div></details>`;}
 function libraryContentMatches(c){const ids=[...new Set([...(c.channels||[]),...contentPublications(S.publications,c.id).map(p=>p.connectionId)])],providers=ids.map(id=>find('connections',id)?.provider).filter(Boolean);const scoped=contentLibraryFilters.providers?{...S,publications:contentPublications(S.publications,c.id).filter(p=>contentLibraryFilters.providers.includes(find('connections',p.connectionId)?.provider))}:S;return libraryMatches({status:contentStatus(c,scoped),warning:contentWarnings(c,contentLibraryFilters.providers?S.connections.filter(ch=>contentLibraryFilters.providers.includes(ch.provider)):S.connections,contentPublications(S.publications,c.id)).length>0,at:c.createdAt,providers,text:(c.title||'')+' '+(c.caption||'')},{...contentLibraryFilters,query});}
 function libraryPublicationMatches(p){return libraryMatches({status:p.status,warning:false,at:p.scheduleAt||p.createdAt,providers:[find('connections',p.connectionId)?.provider],text:(p.title||'')+' '+(p.caption||'')},{...contentLibraryFilters,query});}
+async function refreshLibrary(){
+ if(S?.contentPage){
+  const toolbar=$('.library-list-toolbar');
+  toolbar?.setAttribute('aria-busy','true');
+  const key=snapshotCacheKey(stateParams('content'));
+  try{
+   const next=await loadState();
+   if(route!=='content'||snapshotCacheKey(stateParams('content'))!==key)return false;
+   S=next;
+  }finally{toolbar?.removeAttribute('aria-busy');}
+ }
+ render();
+ return true;
+}
 function libraryPager(result){return `<nav class="library-pagination" aria-label="Phân trang nội dung"><span>${result.total} bài · ${result.page+1}/${result.pages}</span><button type="button" data-action="library-page" data-id="${result.page-1}" aria-label="Trang trước" title="Trang trước" ${result.page===0?'disabled':''}>${icon('left',19)}</button><button type="button" data-action="library-page" data-id="${result.page+1}" aria-label="Trang sau" title="Trang sau" ${result.page>=result.pages-1?'disabled':''}>${icon('right',19)}</button></nav>`;}
 function libraryResults(items){if(innerWidth>600)return `<div class="content-grid content-grid-portrait library-results">${items.map(contentCard).join('')}</div>`;return `<div class="content-grid-portrait library-results-mobile">${Array.from({length:Math.ceil(items.length/6)},(_,row)=>`<div class="library-swipe-row" role="region" aria-label="Hàng ảnh ${row+1}" tabindex="0">${items.slice(row*6,(row+1)*6).map(contentCard).join('')}</div>`).join('')}</div>`;}
 function contentPage() {
  const header=`<div class="publishing-page-head library-page-head"><div class="library-header-actions"><button type="button" data-action="new-content" aria-label="Tạo bài viết" title="Tạo bài viết">${icon('plus',23)}</button><button type="button" data-action="filter" data-id="${filter==='copy'?'all':'copy'}" aria-label="${filter==='copy'?'Về danh sách nội dung':'Sao chép'}" title="${filter==='copy'?'Về danh sách nội dung':'Sao chép'}">${icon(filter==='copy'?'left':'copy',21)}</button>${filter==='copy'?'':`<button type="button" class="library-mobile-search" data-action="library-search" aria-label="Tìm nội dung" title="Tìm nội dung" aria-expanded="${librarySearchOpen}">${icon('search',19)}</button>`}</div></div>`;
  if(filter==='copy')return `<div class="copy-page-toolbar">${header}${copyModeTabs()}</div>`+copyPage();
  filter='all';
- const key=JSON.stringify({...contentLibraryFilters,query});if(key!==contentLibraryKey){contentLibraryKey=key;contentLibraryPage=0;}
- const items=contentGroups(S.contents.filter(libraryContentMatches)).flatMap(g=>g.items),result=libraryPage(items,contentLibraryPage,libraryColumns);contentLibraryPage=result.page;
+ const key=JSON.stringify({...contentLibraryFilters,query});if(!S.contentPage&&key!==contentLibraryKey){contentLibraryKey=key;contentLibraryPage=0;}
+ const result=S.contentPage?{...S.contentPage,items:S.contentPage.ids.map(id=>find('contents',id)).filter(Boolean)}:libraryPage(contentGroups(S.contents.filter(libraryContentMatches)).flatMap(g=>g.items),contentLibraryPage,libraryColumns);
+ if(!S.contentPage)contentLibraryPage=result.page;
  const controls=`<div class="library-filters">${libraryPicker('statuses','Trạng thái',Object.entries(libraryStatuses))}${libraryPicker('providers','Nền tảng',libraryProviders())}<label class="library-date">Từ ngày<input type="text" data-library-date="from" aria-label="Từ ngày" placeholder="DD/MM/YY" inputmode="numeric" maxlength="8" value="${displayLibraryDate(contentLibraryFilters.from)}"></label><label class="library-date">Đến ngày<input type="text" data-library-date="to" aria-label="Đến ngày" placeholder="DD/MM/YY" inputmode="numeric" maxlength="8" value="${displayLibraryDate(contentLibraryFilters.to)}"></label><div class="content-local-search${librarySearchOpen?' is-open':''}">${search('Tìm nội dung…')}</div></div>`;
  return `<div class="library-list-toolbar">`+header+controls+libraryPager(result)+`</div>`+(result.items.length?libraryResults(result.items):empty(query?`Không tìm thấy nội dung chứa '${e(query)}'`:'Không có nội dung phù hợp',query?'':'Hãy thay đổi trạng thái, nền tảng hoặc khoảng ngày.'))+libraryPager(result)+publishingHistory();
 }
 function calendarFilterHTML(){const all=calendarSelection.length===Object.keys(calendarTypes).length;return '<details class="calendar-filter"><summary class="btn">'+icon('filter',16)+' '+(all?'Tất cả':calendarSelection.length===1?calendarTypes[calendarSelection[0]]:calendarSelection.length+' loại')+' ▾</summary><div class="calendar-filter-options"><label><input type="checkbox" data-calendar-all '+(all?'checked':'')+'>Tất cả</label>'+Object.entries(calendarTypes).map(([key,label])=>'<label><input type="checkbox" data-calendar-type="'+key+'" '+(calendarSelection.includes(key)?'checked':'')+'>'+label+'</label>').join('')+'</div></details>';}
 function calendarChannelHTML(){const all=calendarChannels===null;return '<details class="calendar-channel-filter calendar-filter"><summary class="btn">'+icon('globe',16)+' Kênh · '+(all?'Tất cả':calendarChannels.length+' kênh')+' ▾</summary><div class="calendar-filter-options"><label><input type="checkbox" data-calendar-channels-all '+(all?'checked':'')+'>Tất cả kênh</label>'+S.connections.map(c=>'<label><input type="checkbox" data-calendar-channel="'+e(c.id)+'" '+(all||calendarChannels.includes(c.id)?'checked':'')+'>'+e(c.name)+'</label>').join('')+'</div></details>';}
 function calendarPage() {
- const first=new Date(calendarDate.getFullYear(),calendarDate.getMonth(),1),offset=(first.getDay()+6)%7;
- const byDay=new Map();for(const item of calendarEvents(S).filter(item=>calendarMatches(item,calendarSelection)&&calendarChannelMatches(item.channels||[],calendarChannels))){const day=calendarDayKey(item.at),rows=byDay.get(day)||[];rows.push(item);byDay.set(day,rows);}
+ const first=calendarGridStart();
+ const byDay=new Map();for(const item of (S.calendarItems||calendarEvents(S)).filter(item=>calendarMatches(item,calendarSelection)&&calendarChannelMatches(item.channels||[],calendarChannels))){const day=calendarDayKey(item.at),rows=byDay.get(day)||[];rows.push(item);byDay.set(day,rows);}
  const cells=Array.from({length:42},(_,index)=>{
-  const d=new Date(first);d.setDate(1-offset+index);const day=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),items=byDay.get(day)||[];
+  const d=new Date(first);d.setDate(first.getDate()+index);const day=gridDay(d),items=byDay.get(day)||[];
   return '<div data-calendar-day="'+day+'" class="calendar-cell '+(d.getMonth()!==calendarDate.getMonth()?'outside':'')+'"><span class="calendar-date '+(d.toDateString()===vnDate().toDateString()?'today':'')+'">'+d.getDate()+'</span>'+calendarDayCards(items,day)+'</div>';
  }).join('');
  return title('Lịch','')+'<div class="toolbar calendar-toolbar"><div class="row"><button class="icon-btn" data-action="prev-month" aria-label="Tháng trước">'+icon('left',18)+'</button><h2>'+calendarDate.toLocaleDateString('vi-VN',{month:'long',year:'numeric'})+'</h2><button class="icon-btn" data-action="next-month" aria-label="Tháng sau">'+icon('right',18)+'</button>'+btn('Hôm nay','today')+'</div><div class="row calendar-actions">'+calendarFilterHTML()+calendarChannelHTML()+btn('Danh sách tác vụ','job-list','checklist')+'<button type="button" class="btn primary calendar-create" data-action="new-content" title="Tạo nội dung" aria-label="Tạo nội dung">'+icon('plus',20)+'</button>'+'</div></div><div class="calendar"><div class="calendar-labels">'+['Thứ hai','Thứ ba','Thứ tư','Thứ năm','Thứ sáu','Thứ bảy','Chủ nhật'].map(x=>'<div>'+x+'</div>').join('')+'</div><div class="calendar-grid">'+cells+'</div></div>'+calendarLegend();
@@ -643,18 +695,19 @@ function commentListModel(){
   for(const group of groups)for(const c of group.conversations)byId.set(c.id,group);
   commentListCache={deps,groups,byId,matches:new Map()};
  }
- const {groups,byId,matches}=commentListCache,keyword=normalizeCommentSearch(query);
+ const {groups,byId,matches}=commentListCache,keyword=normalizeCommentSearch(query),selected=byId.get(selectedConversation);
+ const page=S.conversationPage;
+ if(page)return {keyword,people:page.ids.map(id=>byId.get(id)).filter(Boolean),selected,groupById:byId};
  const key=JSON.stringify([keyword,commentTags,commentChannels]);
  if(!matches.has(key)){
   const matching=groups.filter(group=>matchesCommentGroup(group,'all',keyword,commentTags,commentChannels));
   if(matches.size>=8)matches.delete(matches.keys().next().value);
   matches.set(key,new Map(commentTabs.map(([tab])=>[tab,matching.filter(group=>matchesCommentGroup(group,tab,'',[],null))])));
  }
- const page=S.conversationPage,byTab=matches.get(key);
- const people=page?page.ids.map(id=>byId.get(id)).filter(Boolean):byTab.get(filter)||byTab.get('all');
- return {keyword,byTab,people,selected:byId.get(selectedConversation),groupById:byId};
+ const byTab=matches.get(key),people=byTab.get(filter)||byTab.get('all');
+ return {keyword,byTab,people,selected,groupById:byId};
 }
-const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${S.conversationPage?.counts?.[tab]??byTab.get(tab).length}</span>`]));
+const commentFilterTabs=byTab=>tabs(commentTabs.map(([tab,label])=>[tab,`${label} <span class="comment-tab-count">${S.conversationPage?.counts?.[tab]??byTab?.get(tab)?.length??0}</span>`]));
 const commentSyncRetry=warning=>warning?(warning.retry?'Thử lại '+warning.retry:'Chưa lên lịch'):'';
 function commentSyncWarningHTML(warning,open){
  return `<details class="comment-sync-warning" ${warning?(open?'open':''):'hidden'}>
@@ -1013,7 +1066,7 @@ async function runConnectionCheck(id,action){
   void refresh().then(updateChannel).catch(()=>{});
 }
 
-function closeModal() { if ($('.upload-progress')) { toast('Đợi tải media xong trước khi đóng.', true); return; } $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; modalKind = ''; modalRecord = null; }
+function closeModal() { publishingDetailSequence++; if ($('.upload-progress')) { toast('Đợi tải media xong trước khi đóng.', true); return; } $('#modal-root').innerHTML = ''; document.body.style.overflow = ''; modalKind = ''; modalRecord = null; }
 const formFooter = (text = 'Lưu thay đổi', form = 'record-form') => `${btn('Hủy', 'close-modal')}<button class="btn primary" type="submit" form="${form}">${icon('check', 16)}${text}</button>`;
 function recordModal(kind, id, defaults = {}) {
   modalKind = kind; modalRecord = id ? find(kind, id) : null; const r = modalRecord || defaults; let fields = '', name = '';
@@ -1048,8 +1101,26 @@ function updateNewComposer(form){
  form.querySelector('#composer-channel-label').textContent='Nền tảng · '+(all.checked?'Tất cả':channels.length===1?connectionName(channels[0]):channels.length?channels.length+' kênh':'Chưa chọn');
  form.querySelector('#composer-format-label').textContent=({text:'Văn bản',image:'Ảnh',video:'Video'})[type];form.querySelector('#publish-format-hints').textContent=warnings.filter(i=>i.field==='type').map(i=>i.channel+': '+i.message).join(' ');
 }
-function contentModal(id) {
-  if(!id){newContentModal();return;}
+let publishingDetailSequence=0;
+async function loadPublishingDetail(kind,id){
+ const sequence=++publishingDetailSequence;
+ if(!S.publishingCompact)return true;
+ const {user,scopeRevision}=S,currentRoute=route;
+ const data=await api('/'+kind+'/'+encodeURIComponent(id)+'/detail');
+ if(sequence!==publishingDetailSequence||route!==currentRoute||S?.user?.csrf!==user.csrf||S.scopeRevision!==scopeRevision)return false;
+ for(const key of ['contents','publications','assets']){
+  const current=new Map(S[key].map(row=>[row.id,row]));
+  for(const row of data[key]){
+   const summary=current.get(row.id);
+   current.set(row.id,{...summary,...row});
+  }
+  S[key]=[...current.values()];
+ }
+ return true;
+}
+async function contentModal(id) {
+  if(!id){publishingDetailSequence++;newContentModal();return;}
+  if(!await loadPublishingDetail('contents',id))return;
  const editable=find('contents',id);if(editable&&['draft','failed'].includes(contentStatus(editable))){newContentModal(editable);return;}
   modalKind = 'contents'; modalRecord = id ? find('contents', id) : null; const c = modalRecord || {}; draftAssets = [...(c.assets || [])];
   const channels = S.connections.filter(ch => ch.status === 'connected' && S.providers[ch.provider]?.publish);
@@ -1095,7 +1166,8 @@ function shipmentDetail(id) {
 function canDeleteRemotePublication(p, ch) { return p?.status === 'published' && !!p.externalId && !!ch && !!S.providers[ch.provider]?.delete && (p.mode === 'api' || !p.mode); }
 function publicationIcon(label,action,name,kind='',id=''){return `<button type="button" class="publication-icon ${kind==='danger'?'danger':''}" data-action="${action}" data-id="${e(id)}" aria-label="${e(label)}" title="${e(label)}">${icon(name,19)}</button>`;}
 function remoteDeleteButton(p, ch) { return publicationIcon(S.providers[ch.provider].deleteMode === 'unpublish' ? 'Gỡ xuất bản trên nền tảng' : 'Xóa bài trên nền tảng', 'delete-remote-publication', 'close', 'danger', p.id); }
-function publicationDetail(id) {
+async function publicationDetail(id) {
+  if(!await loadPublishingDetail('publications',id))return;
   const p = find('publications', id), ch = find('connections', p.connectionId), content = p.contentId && find('contents', p.contentId);
   const canDeleteRemote = canDeleteRemotePublication(p, ch), localDeleted = !!p.contentId && !content;
   const cleanup = localDeleted && p.status === 'published' ? `<div class="notice publication-remote-cleanup"><div><strong>Nội dung đã được xóa khỏi hệ thống.</strong><p class="help-text">Bản ghi lịch sử vẫn được giữ lại. ${canDeleteRemote ? 'Nếu bài vẫn còn trên nền tảng, bạn có thể xóa riêng bài đó tại đây.' : 'Không thể xóa từ xa vì lịch sử không còn đủ định danh hoặc nền tảng chưa hỗ trợ thao tác này.'}</p></div>${canDeleteRemote ? remoteDeleteButton(p, ch) : ''}</div>` : '';
@@ -1179,8 +1251,9 @@ function paintCommentDraftMedia(id){
 }
 function chooseUpload() { const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,audio/ogg,audio/mp4'; input.multiple = true; input.onchange = () => uploadFiles([...input.files]); input.click(); }
 async function boot() {
+  if(['inbox','comments','content','calendar'].includes(route))$('#app').innerHTML=routeSkeleton();
   try {
-    const initialView=stateView(),notificationTarget=initialView==='inbox'?new URLSearchParams(location.search).get('conversation'):'',notificationWindow=notificationTarget?window.__notificationChatWindowPromise:null,initial=await requestState(stateParams(initialView)).then(value=>({value}),error=>({error}));if(initial.error&&![401,403].includes(initial.error.status))throw initial.error;const b=initial.value?.user?{user:initial.value.user}:await api('/bootstrap'); if (b.user) { if(initial.error?.status===403){route='calendar';location.hash='calendar';S=adoptState(await requestState(new URLSearchParams({view:'calendar'})));render();return;}if(initial.error)throw initial.error;if(pagedConversations(initialView))lastListFetch=Date.now();S=adoptState(initial.value);const prefetched=window.__notificationChatWindow;if(prefetched?.conversationId===notificationTarget)adoptNotificationChatWindow(notificationTarget,prefetched.data);if(stateView()!==initialView)await refresh();else{updateChatNotifications(S.notifications||[]);render();}if(notificationWindow&&!prefetched)void notificationWindow.then(data=>{if(data&&route==='inbox'&&selectedConversation===notificationTarget&&adoptNotificationChatWindow(notificationTarget,data))render();});document.getElementById('app').dataset.ready='true'; registerTools();queueInboxPrefetch(); const params = new URLSearchParams(location.search); if (params.has('oauth')) { toast(params.get('message') || (params.get('oauth') === 'success' ? 'Đã kết nối tài khoản.' : 'Kết nối thất bại.'), params.get('oauth') !== 'success'); history.replaceState(null, '', location.pathname + location.hash); } return; } $('#app').innerHTML = `<div class="login-screen"><section class="login-story"><div class="brand"><span class="brand-mark">m</span><div class="brand-word">mộc.</div></div><h1>Một nơi cho<br>mọi điều bạn<br>tạo nên.</h1><p>Sáng tạo nội dung, kết nối khách hàng và chăm chút từng đơn hàng. Nhẹ nhàng hơn mỗi ngày.</p><div class="login-art">${thumb({ color: 'sage' })}${thumb({ color: 'sand' })}${thumb({ color: 'peach' })}</div></section><section class="login-form-wrap"><form class="login-form" id="auth-form" data-setup="${b.setup}"><h2>${b.setup ? 'Không gian mới của bạn' : 'Chào mừng trở lại'}</h2><p>${b.setup ? 'Tạo tài khoản chủ hệ thống để bắt đầu.' : 'Đăng nhập để tiếp tục câu chuyện của bạn.'}</p><div class="form-error"></div>${b.setup ? field('Tên của bạn', 'name', '', 'text', 'required autocomplete="name"') + field('Tên workspace', 'workspace', 'Mộc Workspace', 'text', 'required') : ''}${field('Email', 'email', '', 'email', 'required autocomplete="username"')}${field('Mật khẩu' + (b.setup ? ' (tối thiểu 10 ký tự)' : ''), 'password', '', 'password', `required minlength="${b.setup ? 10 : 1}" autocomplete="${b.setup ? 'new-password' : 'current-password'}"`)}${b.setup ? '<label class="check-label"><input name="demo" type="checkbox" checked>Thêm dữ liệu mẫu để trải nghiệm</label><p class="help-text" style="margin-bottom:18px">Kênh mẫu không đăng bài hay gửi tin ra bên ngoài. Bạn có thể bắt đầu với dữ liệu trống bằng cách bỏ chọn.</p>' : ''}<button class="btn primary full" type="submit">${b.setup ? 'Tạo không gian làm việc' : 'Đăng nhập'} ${icon('right', 16)}</button><div class="login-footer"><a href="/terms.html" target="_blank" rel="noopener">Điều khoản sử dụng</a> · <a href="/privacy.html" target="_blank" rel="noopener">Chính sách riêng tư</a></div></form></section></div>`;
+    const initialView=stateView(),notificationTarget=initialView==='inbox'?new URLSearchParams(location.search).get('conversation'):'',notificationWindow=notificationTarget?window.__notificationChatWindowPromise:null,initial=await requestState(stateParams(initialView)).then(value=>({value}),error=>({error}));if(initial.error&&![401,403].includes(initial.error.status))throw initial.error;const b=initial.value?.user?{user:initial.value.user}:await api('/bootstrap'); if (b.user) { if(initial.error?.status===403){route='calendar';location.hash='calendar';S=adoptState(await requestState(stateParams('calendar')));render();return;}if(initial.error)throw initial.error;if(pagedConversations(initialView))lastListFetch=Date.now();S=adoptState(initial.value);const prefetched=window.__notificationChatWindow;if(prefetched?.conversationId===notificationTarget)adoptNotificationChatWindow(notificationTarget,prefetched.data);if(stateView()!==initialView)await refresh();else{updateChatNotifications(S.notifications||[]);render();}if(notificationWindow&&!prefetched)void notificationWindow.then(data=>{if(data&&route==='inbox'&&selectedConversation===notificationTarget&&adoptNotificationChatWindow(notificationTarget,data))render();});document.getElementById('app').dataset.ready='true'; registerTools();queueInboxPrefetch(); const params = new URLSearchParams(location.search); if (params.has('oauth')) { toast(params.get('message') || (params.get('oauth') === 'success' ? 'Đã kết nối tài khoản.' : 'Kết nối thất bại.'), params.get('oauth') !== 'success'); history.replaceState(null, '', location.pathname + location.hash); } return; } $('#app').innerHTML = `<div class="login-screen"><section class="login-story"><div class="brand"><span class="brand-mark">m</span><div class="brand-word">mộc.</div></div><h1>Một nơi cho<br>mọi điều bạn<br>tạo nên.</h1><p>Sáng tạo nội dung, kết nối khách hàng và chăm chút từng đơn hàng. Nhẹ nhàng hơn mỗi ngày.</p><div class="login-art">${thumb({ color: 'sage' })}${thumb({ color: 'sand' })}${thumb({ color: 'peach' })}</div></section><section class="login-form-wrap"><form class="login-form" id="auth-form" data-setup="${b.setup}"><h2>${b.setup ? 'Không gian mới của bạn' : 'Chào mừng trở lại'}</h2><p>${b.setup ? 'Tạo tài khoản chủ hệ thống để bắt đầu.' : 'Đăng nhập để tiếp tục câu chuyện của bạn.'}</p><div class="form-error"></div>${b.setup ? field('Tên của bạn', 'name', '', 'text', 'required autocomplete="name"') + field('Tên workspace', 'workspace', 'Mộc Workspace', 'text', 'required') : ''}${field('Email', 'email', '', 'email', 'required autocomplete="username"')}${field('Mật khẩu' + (b.setup ? ' (tối thiểu 10 ký tự)' : ''), 'password', '', 'password', `required minlength="${b.setup ? 10 : 1}" autocomplete="${b.setup ? 'new-password' : 'current-password'}"`)}${b.setup ? '<label class="check-label"><input name="demo" type="checkbox" checked>Thêm dữ liệu mẫu để trải nghiệm</label><p class="help-text" style="margin-bottom:18px">Kênh mẫu không đăng bài hay gửi tin ra bên ngoài. Bạn có thể bắt đầu với dữ liệu trống bằng cách bỏ chọn.</p>' : ''}<button class="btn primary full" type="submit">${b.setup ? 'Tạo không gian làm việc' : 'Đăng nhập'} ${icon('right', 16)}</button><div class="login-footer"><a href="/terms.html" target="_blank" rel="noopener">Điều khoản sử dụng</a> · <a href="/privacy.html" target="_blank" rel="noopener">Chính sách riêng tư</a></div></form></section></div>`;
   } catch (err) { $('#app').innerHTML = empty('Chưa kết nối được máy chủ', e(err.message)) + '<div class="row" style="justify-content:center"><button class="btn primary" data-action="retry-load">Thử tải lại</button></div>'; }
 }
 function registerTools() { if (!document.modelContext?.registerTool) return; try { document.modelContext.registerTool({ name: 'list_local_content', description: 'Read content in the currently authenticated local workspace. Does not publish.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true, untrustedContentHint: true }, execute: async () => { const state=await requestState(new URLSearchParams({view:'workspace'}),S.user.id); return state.contents.map(c => ({ id: c.id, title: c.title, status: contentStatus(c,state) })); } }); } catch { } }
@@ -1254,8 +1327,8 @@ document.addEventListener('submit', async event => {
     if (form.id === 'order-form') { await ensureOrderAddress(form); Object.assign(data,Object.fromEntries(new FormData(form))); delete data.productSearch; validateShippingForm(form); const order = await savedShippingOrder(form, { api }) || await api('/orders', { method: 'POST', body: { ...data, salesChannel: 'online', freeShipping: form.freeShipping.checked, bankTransfer: form.bankTransfer.checked, items: orderItems, conversationId: route === 'inbox' ? selectedConversation : null } }); await completeOrderShipping(form, order, { api }); toast(orderCreatedMessage(form, order)); closeModal(); await refresh(); navigate('orders'); return; }
     if (form.id === 'shipment-form') { await api(`/orders/${modalRecord.id}/shipments`, { method: 'POST', body: data }); closeModal(); await refresh(); navigate('shipping'); toast('Đã tạo bản ghi vận đơn.'); return; }
     if (form.id === 'shipment-status-form') { const id = modalRecord.id; await api(`/shipments/${id}/action`, { method: 'POST', body: { ...data, verified: !!form.verified?.checked } }); await refresh(); shipmentDetail(id); toast('Đã cập nhật kiện.'); return; }
-    if(form.id==='queued-variant-form'){await api(`/publications/${data.publicationId}/action`,{method:'POST',body:{action:'edit_queued',version:Number(data.version),title:data.title,caption:data.caption}});await refresh();publicationDetail(data.publicationId);toast('Đã lưu riêng kênh, giữ nguyên hàng đợi và giờ đăng.');return;}
-    if (form.id === 'publication-confirm-form') { const {publicationId,publicationAction}=form.dataset; await api(`/publications/${encodeURIComponent(publicationId)}/action`, { method: 'POST', body: { action: publicationAction, url: data.url } }); await refresh(); publicationDetail(publicationId); toast('Đã ghi nhận xác nhận thủ công.'); return; }
+    if(form.id==='queued-variant-form'){await api(`/publications/${data.publicationId}/action`,{method:'POST',body:{action:'edit_queued',version:Number(data.version),title:data.title,caption:data.caption}});await refresh();await publicationDetail(data.publicationId);toast('Đã lưu riêng kênh, giữ nguyên hàng đợi và giờ đăng.');return;}
+    if (form.id === 'publication-confirm-form') { const {publicationId,publicationAction}=form.dataset; await api(`/publications/${encodeURIComponent(publicationId)}/action`, { method: 'POST', body: { action: publicationAction, url: data.url } }); await refresh(); await publicationDetail(publicationId); toast('Đã ghi nhận xác nhận thủ công.'); return; }
     if (form.id === 'demo-message-form') { const c = await api('/conversations/demo', { method: 'POST', body: data }); closeModal(); await refresh(); selectedConversation = c.id; navigate('inbox'); return; }
     if (form.id === 'integration-form') { await api('/integrations', { method: 'POST', body: { ...data, type: modalKind } }); closeModal(); await refresh(); toast('Đã lưu cấu hình mã hóa.'); return; }
     if (form.id === 'payment-form') { const id = modalRecord.id; await api(`/orders/${id}/action`, { method: 'POST', body: { ...data, action: modalKind, version: modalRecord.version } }); await refresh(); orderDetail(id); toast('Đã ghi nhận giao dịch.'); return; }
@@ -1274,7 +1347,7 @@ document.addEventListener('click', async event => {
   document.querySelectorAll('.composer-channel-picker[open]').forEach(picker=>{if(!picker.contains(event.target))picker.open=false;});
   document.querySelectorAll('[data-library-picker][open]').forEach(picker=>{if(!picker.contains(event.target))picker.open=false;});
   if(event.target.closest('.channel-card a'))return;
-  const libraryNav=event.target.closest('[data-action=library-page]');if(libraryNav){contentLibraryPage=Number(libraryNav.dataset.id);const y=scrollY;render();scrollTo({top:Math.min(y,document.querySelector('.library-filters')?.getBoundingClientRect().top+scrollY||0),behavior:'instant'});return;}
+  const libraryNav=event.target.closest('[data-action=library-page]');if(libraryNav){contentLibraryPage=Number(libraryNav.dataset.id);const y=scrollY;try{if(!await refreshLibrary())return;}catch(error){toast(error.message,true);return;}scrollTo({top:Math.min(y,document.querySelector('.library-filters')?.getBoundingClientRect().top+scrollY||0),behavior:'instant'});return;}
   const routeEl = event.target.closest('[data-route]'); if (routeEl) { event.preventDefault(); navigate(routeEl.dataset.route); return; } const target = event.target.closest('[data-action]'); if (!target) return; event.preventDefault(); const action = target.dataset.action, id = target.dataset.id;
   if (action === 'toggle-sidebar') { if(window.matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (max-width:1400px)').matches){document.body.classList.remove('menu-open');return;} document.body.classList.toggle('sidebar-collapsed'); localStorage.setItem('hub-sidebar-collapsed', String(document.body.classList.contains('sidebar-collapsed'))); return; }
   try {
@@ -1301,7 +1374,7 @@ document.addEventListener('click', async event => {
     if(action==='composer-library'){const box=$('#composer-library');box.hidden=!box.hidden;target.setAttribute('aria-expanded',String(!box.hidden));return;}
     if(action==='composer-pc'){$('#content-upload').click();return;}
     if(action==='library-search'){librarySearchOpen=!librarySearchOpen;render();if(librarySearchOpen)document.querySelector('.library-filters input[type=search]')?.focus();return;}
-    if(action==='library-history-sort'){libraryHistorySort={key:id,direction:libraryHistorySort.key===id?-libraryHistorySort.direction:1};const y=scrollY;render();scrollTo(0,y);return;}
+    if(action==='library-history-sort'){libraryHistorySort={key:id,direction:libraryHistorySort.key===id?-libraryHistorySort.direction:1};const y=scrollY;if(await refreshLibrary())scrollTo(0,y);return;}
     if(action==='retry-module'){delete routeModules[id]?.error;render();return;}
     if(action==='retry-page'){routeLoadError=null;render();return;}
     if(action==='channel-details'){openChannelDetails(id);return;}
@@ -1347,14 +1420,15 @@ document.addEventListener('click', async event => {
     }
     if (action === 'toggle-zalo-guide') { const g = $('#zalo-guide-content'); if (g) g.style.display = g.style.display === 'none' ? 'block' : 'none'; return; }
     if (action === 'close-modal') { closeModal(); return; }
-    if (action === 'new-content' || action === 'edit-content') { if(S.dashboardCompact){route='content';filter='all';history.replaceState(null,'','#content');await refresh();}contentModal(id); return; }
+    if (action === 'new-content' || action === 'edit-content') { if(S.dashboardCompact){route='content';filter='all';history.replaceState(null,'','#content');await refresh();}await contentModal(id); return; }
     if (action === 'select-all-channels' || action === 'clear-all-channels') { $$('#content-form [name=channels]').forEach(input => input.checked = action === 'select-all-channels');updateComposerHints(); return; }
     if (action === 'schedule-preset') {
       const input = $('#content-form [name=scheduleAt]'), date = vnDate(); date.setDate(date.getDate() + Number(target.dataset.offset || 0));
       const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; input.value = `${day}T${target.dataset.time}`; return;
     }
     if (action === 'duplicate-content') {
-      const source = find('contents', id); if (!source) return; const copy = await api('/records/contents', { method: 'POST', body: { autoComment:source.autoComment,title: `Bản sao · ${source.title}`, caption: source.caption, type: source.type, visibility: source.visibility || 'public', campaignId: source.campaignId, productId: source.productId, mediaUrl: source.mediaUrl, channels: source.channels || [], variants: source.variants || {}, assets: source.assets || [], color: source.color || 'sage' } }); await refresh(); contentModal(copy.id); toast('Đã tạo bản sao ở trạng thái nháp.'); return;
+      if(!await loadPublishingDetail('contents',id))return;
+      const source = find('contents', id); if (!source) return; const copy = await api('/records/contents', { method: 'POST', body: { autoComment:source.autoComment,title: `Bản sao · ${source.title}`, caption: source.caption, type: source.type, visibility: source.visibility || 'public', campaignId: source.campaignId, productId: source.productId, mediaUrl: source.mediaUrl, channels: source.channels || [], variants: source.variants || {}, assets: source.assets || [], color: source.color || 'sage' } }); await refresh(); await contentModal(copy.id); toast('Đã tạo bản sao ở trạng thái nháp.'); return;
     }
     if (action === 'delete-content') {
       const content = find('contents', id); if (!content) return;
@@ -1429,24 +1503,24 @@ document.addEventListener('click', async event => {
     if(action==='dashboard-day-toggle'||action==='calendar-day-toggle'){const expanded=action==='dashboard-day-toggle'?expandedDashboardDays:expandedCalendarDays;expanded.has(id)?expanded.delete(id):expanded.add(id);render();return;}
     if (action === 'prev-month' || action === 'next-month') { calendarDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + (action === 'prev-month' ? -1 : 1), 1); render(); return; }
     if (action === 'today') { calendarDate = vnDate(); render(); return; }
-    if (action === 'job-list') { jobsModal(); return; }
+    if (action === 'job-list') { jobsModal(S.publishingCompact?(accessAllowed(S.user,'menu.content')?(await api('/publications/jobs')).publications:[]):[...S.publications]); return; }
     if(action==='copy-plan-open'){route='content';filter='copy';history.replaceState(null,'','#content');render();window.dispatchEvent(new CustomEvent('copy:open-plan',{detail:{id}}));return;}
-    if (action === 'content-jobs') { jobsModal(S.publications.filter(p => p.contentId === id)); return; }
+    if (action === 'content-jobs') { if(!await loadPublishingDetail('contents',id))return; jobsModal(S.publications.filter(p => p.contentId === id)); return; }
     if (action === 'day-jobs') { jobsModal(S.publications.filter(p => calendarMatches(p,calendarSelection)&&calendarChannelMatches([p.connectionId],calendarChannels)&&vnDate(p.scheduleAt).toDateString() === new Date(id).toDateString())); return; }
-    if(action==='publication-metrics'){await api(`/publications/${id}/metrics`,{method:'POST'});await refresh();publicationDetail(id);return;}
-    if (action === 'publication') { publicationDetail(id); return; }
+    if(action==='publication-metrics'){await api(`/publications/${id}/metrics`,{method:'POST'});await refresh();await publicationDetail(id);return;}
+    if (action === 'publication') { await publicationDetail(id); return; }
     if (action === 'copy-caption') { await navigator.clipboard.writeText(find('publications', id).caption); toast('Đã sao chép caption.'); return; }
     if (action === 'open-platform') { const urls = { facebook: 'https://www.facebook.com/', facebook_personal: 'https://www.facebook.com/', instagram: 'https://www.instagram.com/', threads: 'https://www.threads.net/', tiktok: 'https://www.tiktok.com/tiktokstudio/upload', youtube: 'https://studio.youtube.com/', zalo: 'https://oa.zalo.me/', zalo_personal: 'https://chat.zalo.me/', x: 'https://x.com/compose/post', reddit: 'https://www.reddit.com/submit', mastodon: 'https://mastodon.social/', tumblr: 'https://www.tumblr.com/', bluesky: 'https://bsky.app/', meta_business: 'https://business.facebook.com/', google_business: 'https://business.google.com/', blogger: 'https://www.blogger.com/', devto: 'https://dev.to/new' }; window.open(urls[id] || 'https://www.facebook.com/', '_blank', 'noopener'); return; }
-    if (action === 'retry-publication' || action === 'cancel-publication' || action === 'publish-now') { await api(`/publications/${id}/action`, { method: 'POST', body: { action: action === 'retry-publication' ? 'retry' : action === 'publish-now' ? 'publish_now' : 'cancel' } }); await refresh(); publicationDetail(id); toast(action === 'publish-now' ? 'Đã chuyển tác vụ sang đăng ngay.' : 'Đã cập nhật tác vụ.'); return; }
-    if (action === 'delete-remote-publication') { const p = find('publications', id), ch = find('connections', p?.connectionId); if (!p || !ch) return; const unpublish = S.providers[ch.provider]?.deleteMode === 'unpublish'; if (!confirm(unpublish ? `Gỡ bài “${p.title}” khỏi DEV.to công khai và chuyển về bản nháp?` : `Xóa vĩnh viễn bài “${p.title}” trên ${connectionName(ch)}? Thao tác này không thể hoàn tác.`)) return; await api(`/publications/${id}/action`, { method: 'POST', body: { action: 'delete_remote' } }); await refresh(); publicationDetail(id); toast(unpublish ? `Đã gỡ xuất bản bài trên ${connectionName(ch)}.` : `Đã xóa bài trên ${connectionName(ch)}.`); return; }
+    if (action === 'retry-publication' || action === 'cancel-publication' || action === 'publish-now') { await api(`/publications/${id}/action`, { method: 'POST', body: { action: action === 'retry-publication' ? 'retry' : action === 'publish-now' ? 'publish_now' : 'cancel' } }); await refresh(); await publicationDetail(id); toast(action === 'publish-now' ? 'Đã chuyển tác vụ sang đăng ngay.' : 'Đã cập nhật tác vụ.'); return; }
+    if (action === 'delete-remote-publication') { const p = find('publications', id), ch = find('connections', p?.connectionId); if (!p || !ch) return; const unpublish = S.providers[ch.provider]?.deleteMode === 'unpublish'; if (!confirm(unpublish ? `Gỡ bài “${p.title}” khỏi DEV.to công khai và chuyển về bản nháp?` : `Xóa vĩnh viễn bài “${p.title}” trên ${connectionName(ch)}? Thao tác này không thể hoàn tác.`)) return; await api(`/publications/${id}/action`, { method: 'POST', body: { action: 'delete_remote' } }); await refresh(); await publicationDetail(id); toast(unpublish ? `Đã gỡ xuất bản bài trên ${connectionName(ch)}.` : `Đã xóa bài trên ${connectionName(ch)}.`); return; }
     if(action==='conversation-page'){await changeConversationPage(S.conversationPage?.[id]);return;}
     if(action==='more-comments'){commentListLimit+=150;render();return;}
     if(action==='older-chat'){await loadOlderChat(id);return;}
     if(action==='dashboard-order'){await openOrderEditor(id);return;}
     if (action === 'open-conversation') {
       const thread=find('conversations',id);
-      const destination=thread?.kind==='comment'?'comments':'inbox';
-      const unread=(destination==='comments'?(commentListModel().groupById.get(id)?.conversations||[thread]):[thread])
+      const destination=(thread?.kind||target.dataset.conversationKind)==='comment'?'comments':'inbox';
+      const unread=(destination==='comments'&&thread?(commentListModel().groupById.get(id)?.conversations||[thread]):[thread])
         .filter(c=>c?.unread);
       threadLayout.open(id,destination);
       closeModal();selectedConversation=id;route=destination;
@@ -1646,12 +1720,12 @@ document.addEventListener('change', async event => {
       const picker=el.closest('[data-library-picker]'),kind=picker.dataset.libraryPicker;
       if(el.hasAttribute('data-library-all'))picker.querySelectorAll('[data-library-option]').forEach(input=>input.checked=el.checked);
       const inputs=[...picker.querySelectorAll('[data-library-option]')],values=inputs.filter(input=>input.checked).map(input=>input.value);
-      contentLibraryFilters[kind]=values.length===inputs.length?null:values;render();const next=document.querySelector('[data-library-picker="'+kind+'"]');next.open=true;next.querySelector('[data-library-all]').indeterminate=values.length>0&&values.length<inputs.length;return;
+      contentLibraryFilters[kind]=values.length===inputs.length?null:values;contentLibraryPage=0;if(!await refreshLibrary())return;const next=document.querySelector('[data-library-picker="'+kind+'"]');next.open=true;next.querySelector('[data-library-all]').indeterminate=values.length>0&&values.length<inputs.length;return;
     }
     if(el.matches('[data-library-date]')){
       const value=parseLibraryDate(el.value),kind=el.dataset.libraryDate;
       if(!value||(kind==='from'?contentLibraryFilters.to&&value>contentLibraryFilters.to:contentLibraryFilters.from&&value<contentLibraryFilters.from)){el.setCustomValidity('Nhập DD/MM/YY hợp lệ, ngày bắt đầu không sau ngày kết thúc.');el.reportValidity();return;}
-      el.setCustomValidity('');contentLibraryFilters[kind]=value;render();return;
+      el.setCustomValidity('');contentLibraryFilters[kind]=value;contentLibraryPage=0;await refreshLibrary();return;
     }
     if(el.matches('[data-comment-tag]')){commentListLimit=150;commentTags=[...el.closest('.comment-tag-filter').querySelectorAll('[data-comment-tag]:checked')].map(x=>x.value);commentTagsOpen=true;resetConversationCursor();if(S.conversationPage)await refreshConversationList();else render();return;}
     if(el.id==='comment-library-upload'){for(const file of [...el.files])await uploadCommentAsset(file);closeModal();return;}
@@ -1679,8 +1753,12 @@ let searchTimer; document.addEventListener('input', event => {
    if(route==='comments')commentListLimit=150;
    clearTimeout(searchTimer);
    const searchRoute=route;
-   searchTimer=setTimeout(()=>{
+   searchTimer=setTimeout(async()=>{
     if(searchRoute!==route)return;
+    if(route==='content'&&S.contentPage){
+     contentLibraryPage=0;
+     try{if(!await refreshLibrary()||query!==el.value)return;}catch(error){toast(error.message,true);return;}
+    }
     if(pagedConversations(route)&&S.conversationPage){
      if(query.trim()===el.value.trim()&&snapshotRequestKeys.get(S)===snapshotCacheKey(stateParams(route)))return;
      query=el.value;resetConversationCursor();void refreshConversationList({search:true});return;
@@ -1714,7 +1792,7 @@ initConversationTags({ get state() { return S; }, api, refresh, render, modal, c
 initCustomerDirectory({get state(){return S;},api,refresh,render,modal,closeModal,toast,openConversation:id=>{selectedConversation=id;route='inbox';location.hash='inbox';render();}});
 initCare({ get state() { return S; }, route:()=>route, api, refresh, refreshInbox, syncRealtimeState:(event)=>{void refreshLiveInbox();if(event!=='open'||Date.now()-lastListFetch>1200)queueInboxRefresh();}, refreshBackground, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
 initStudentCareSettings({ get state() { return S; }, api, refresh, toast, modal, closeModal });
-initCopy({ get state() { return S; }, api, refresh, render, modal, closeModal, toast, openContent: id => contentModal(id) });
+initCopy({ get state() { return S; }, api, refresh, render, modal, closeModal, toast, openContent: id => {void contentModal(id).catch(error=>toast(error.message,true));} });
 initCommerce({get state(){return S;},route:()=>route,api,refresh,render,modal,closeModal,toast});
 initShipping({ chatMessages, avatar, get state() { return S; }, route: () => route, api, refresh, render, modal, closeModal, toast, openConversation:id=>{selectedConversation=id;route='inbox';location.hash='inbox';render();} });
 const loadInbox = initInbox({ get state() { return S; }, route: () => route, api, refresh, refreshLiveInbox, loadFullChat, loadChatResources, chatResourcesReady, removeConversations, reloadFilters:()=>{resetConversationCursor();return refreshConversationList();}, render, modal, closeModal, toast, openConversation: id => { selectedConversation = id; route = 'inbox'; location.hash = 'inbox'; render(); } });
@@ -1885,4 +1963,10 @@ initAccessManagement({get state(){return S;},api,refresh,render,modal,closeModal
 
 window.addEventListener('message',event=>{const frame=document.querySelector('.plan-editor-frame');if(event.origin!==location.origin||event.source!==frame?.contentWindow||event.data?.type!=='workspace:access')return;if(!accessAllowed(S.user,'settings.access')){toast('Bạn không có quyền quản lý tài khoản.',true);return;}history.pushState(null,'','#settings');route='settings';filter='access';query='';document.body.classList.remove('menu-open');render();});
 
-initAutoComment({get state(){return S;},api,modal,toast});
+initAutoComment({get state(){return S;},api,modal,toast,async loadMedia(){
+ if(!S.publishingCompact)return true;
+ const current=S,data=await api('/contents/media');
+ if(S!==current)return false;
+ S.assets=[...new Map([...data.assets,...S.assets].map(a=>[a.id,a])).values()];
+ return true;
+}});

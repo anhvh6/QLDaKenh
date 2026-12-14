@@ -1,3 +1,4 @@
+import {setImmediate as yieldIO} from 'node:timers/promises';
 import { all, get, put, db, now, transaction } from './store.mjs';
 import { remote } from './connectors.mjs';
 import {metaChatRead} from './meta-chat-read.mjs';
@@ -141,7 +142,16 @@ export async function syncFacebookChat(channel, request = remote) {
    // Always read the newest page; then advance an older-history cursor on later cycles.
    const readPage = async after => {
     const messages = await metaMessagePage(channel,base,`${base}/${encodeURIComponent(thread.id)}/messages?limit=${channel.provider==='instagram'?20:100}&fields=id,created_time,message,from,to,attachments,sticker&${after ? 'after=' + encodeURIComponent(after) : ''}`,request,headers);
-    for (const item of [...(messages.data || [])].reverse()){const msg=ingestFacebookMessage(channel,item,{history:Date.parse(item.created_time)<Date.parse(startedAt),participant:participant||{}});if(msg){imported++;const conv=get('conversations',msg.conversationId);if(conv.facebookThreadId!==thread.id)put('conversations',{...conv,facebookThreadId:thread.id});}}
+    let sliceStarted=performance.now();
+    for(const item of [...(messages.data||[])].reverse()){
+     const msg=ingestFacebookMessage(channel,item,{history:Date.parse(item.created_time)<Date.parse(startedAt),participant:participant||{}});
+     if(msg){
+      imported++;
+      const conv=get('conversations',msg.conversationId);
+      if(conv.facebookThreadId!==thread.id)put('conversations',{...conv,facebookThreadId:thread.id});
+     }
+     if(performance.now()-sliceStarted>=10){await yieldIO();sliceStarted=performance.now();}
+    }
     return messages.paging?.next ? messages.paging?.cursors?.after || '' : '';
    };
    const newestNext = await readPage('');

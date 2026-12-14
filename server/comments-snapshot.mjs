@@ -1,3 +1,4 @@
+import {rowIndex} from '../public/row-index.js';
 import {all,get,db,kindsRevision} from './store.mjs';
 import {kinds} from './domain.mjs';
 import {extraKinds,scopeState} from './taophacdo.mjs';
@@ -14,7 +15,7 @@ export function commentsSnapshot(user,{revision,providers,users}={}){
  filterDeletedChats(state);filterDisconnectedChats(state);state.conversations=commentPresentation(state.conversations);
  const peers=new Set(state.conversations.filter(c=>c.kind==='comment').map(c=>c.privateConversationId).filter(Boolean));
  state.conversations=state.conversations.filter(c=>c.kind==='comment'||peers.has(c.id));
- const customerIds=new Set(state.conversations.map(c=>c.customerId));state.customers=[...customerIds].map(id=>get('customers',id)).filter(Boolean);
+ const customerIds=new Set(state.conversations.map(c=>c.customerId));const customers=rowIndex(all('customers',{readonly:true}));state.customers=[...customerIds].map(id=>customers.get(id)).filter(Boolean);
  state.settings=get('settings','general')||{timezone:'Asia/Ho_Chi_Minh'};state.studentCareSettings=get('settings','student-care')||{stages:{}};state.careSettings=get('settings','care')||{slaMinutes:3};state.chatNameSettings=get('settings','chat-names')||{};state.users=users||db.prepare('SELECT id,name,email,role,active FROM users').all();
  state.chatResourcesRevision=chatResourcesRevision();state.tags=state.tags.map(chatTagRow);
  if(user.role!=='owner')state.connections=state.connections.map(({accountId,apiVersion,...c})=>c);

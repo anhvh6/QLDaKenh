@@ -15,6 +15,7 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
 CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL,PRIMARY KEY(kind,id));
 CREATE INDEX IF NOT EXISTS idx_records_kind_updated ON records(kind,updated_at);
 CREATE INDEX IF NOT EXISTS idx_order_status_message_state ON records(json_extract(data,'$.state')) WHERE kind='order_status_messages';
+CREATE INDEX IF NOT EXISTS idx_publications_content ON records(json_extract(data,'$.contentId'),updated_at DESC) WHERE kind='publications';
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON records(json_extract(data,'$.conversationId')) WHERE kind='messages';
 CREATE INDEX IF NOT EXISTS idx_messages_live_revision ON records(json_extract(data,'$.conversationId'),id,version) WHERE kind='messages';
 CREATE INDEX IF NOT EXISTS idx_messages_live_order ON records(json_extract(data,'$.conversationId'),json_extract(data,'$.createdAt'),id) WHERE kind='messages';
@@ -69,8 +70,8 @@ CREATE TRIGGER IF NOT EXISTS chat_message_revision_delete AFTER DELETE ON record
 CREATE TRIGGER IF NOT EXISTS chat_message_revision_update AFTER UPDATE ON records WHEN NEW.kind='messages' BEGIN
  INSERT INTO chat_message_revision SELECT json_extract(NEW.data,'$.conversationId'),1 WHERE json_extract(NEW.data,'$.conversationId') IS NOT NULL ON CONFLICT(conversation_id) DO UPDATE SET value=value+1;
  INSERT INTO chat_message_revision SELECT json_extract(OLD.data,'$.conversationId'),1 WHERE json_extract(OLD.data,'$.conversationId') IS NOT NULL AND json_extract(OLD.data,'$.conversationId') IS NOT json_extract(NEW.data,'$.conversationId') ON CONFLICT(conversation_id) DO UPDATE SET value=value+1; END;`);
-export function kindsRevision(kinds){return kinds.map(kind=>kind+':'+(db.prepare('SELECT value FROM kind_revision WHERE kind=?').get(kind)?.value||0)).join('|');}
-export const chatMessageRevision=id=>db.prepare('SELECT value FROM chat_message_revision WHERE conversation_id=?').get(id)?.value||0;
+export function kindsRevision(kinds){return kinds.map(kind=>kind+':'+kindRevisionOf(kind)).join('|');}
+export const chatMessageRevision=id=>statement('SELECT value FROM chat_message_revision WHERE conversation_id=?').get(id)?.value||0;
 export const uid = (prefix='id') => `${prefix}_${randomUUID()}`;
 export const now = () => new Date().toISOString();
 import {supabaseAuth} from './supabase-auth.mjs';

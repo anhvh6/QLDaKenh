@@ -37,12 +37,24 @@ export function conversationPage(state,params){
  const key=row=>comments?row.key:row.id;
  let rows,counts,groups;
  if(comments){
-  groups=groupedComments.get(state);
-  if(!groups){groups=commentGroups(state.conversations,state.customers,state.connections);groupedComments.set(state,groups);}
-  const matching=groups.filter(group=>matchesCommentGroup(group,'all',normalizeCommentSearch(query),tags,channels));
-  const tabs=new Map(commentTabs.map(name=>[name,matching.filter(group=>matchesCommentGroup(group,name,'',[],null))]));
-  counts=Object.fromEntries([...tabs].map(([name,items])=>[name,items.length]));
-  rows=tabs.get(tab)||matching;
+  let grouped=groupedComments.get(state);
+  if(!grouped){
+   groups=commentGroups(state.conversations,state.customers,state.connections);
+   grouped={groups,queries:new Map()};
+   groupedComments.set(state,grouped);
+  }
+  groups=grouped.groups;
+  const keyword=normalizeCommentSearch(query),filterKey=JSON.stringify([keyword,tags,channels]);
+  let model=grouped.queries.get(filterKey);
+  if(!model){
+   const matching=groups.filter(group=>matchesCommentGroup(group,'all',keyword,tags,channels));
+   const tabs=new Map(commentTabs.map(name=>[name,matching.filter(group=>matchesCommentGroup(group,name,'',[],null))]));
+   model={matching,tabs,counts:Object.fromEntries([...tabs].map(([name,items])=>[name,items.length]))};
+   if(grouped.queries.size>=8)grouped.queries.delete(grouped.queries.keys().next().value);
+   grouped.queries.set(filterKey,model);
+  }
+  rows=model.tabs.get(tab)||model.matching;
+  counts=model.counts;
  }else{
   const filters={...defaultFilters,...state.chatFilters},historyMatches=new Map();
   const threads=name=>filterThreads(state,query,name,filters,(row,keyword)=>{
@@ -88,7 +100,7 @@ export function conversationPage(state,params){
  const first=firstId&&get('conversations',firstId);
  const initialChatWindow=first?{conversationId:first.id,conversation:chatWindowFields(first),...chatWindow(first.id,new URLSearchParams({limit:'60'}),first.platformPins||[])}:undefined;
  return {...state,conversations,initialChatWindow,
-  customers:state.customers.filter(row=>customerIds.has(row.id)),
+  customers:state.customers.filter(row=>customerIds.has(row.id)).map(({notes,...row})=>row),
   identities:state.identities?.filter(row=>customerIds.has(row.customerId)),
   conversationCare:state.conversationCare?.filter(row=>ids.has(row.id)),
   chatbotConversations:state.chatbotConversations?.filter(row=>ids.has(row.id)),

@@ -1,6 +1,6 @@
 import {all,get,kindsRevision} from './store.mjs';
 import {permittedChannels} from './taophacdo.mjs';
-import {scopeCareChats,studentCareState} from './student-care.mjs';
+import {scopeCareChats,studentCareState,careTimeRevision} from './student-care.mjs';
 import {hasAccess} from './access-control.mjs';
 import {commentPresentation} from './comment-presentation.mjs';
 import {filterDeletedChats} from './chat-delete.mjs';
@@ -9,11 +9,11 @@ import {defaultFilters,unreadThreadCount} from '../public/inbox-model.js';
 import {commentGroupKey,unreadCommentCount} from '../public/comment-presentation.js';
 import {StateCache} from './state-cache.mjs';
 
-const cache=new StateCache();
+const cache=new StateCache({ttl:Infinity});
 export const unreadRevision=()=>kindsRevision([
  'conversations','connections','customers','messages','settings','team_members','channel_teams',
  'journeys','learner_source_facts','study_plans','staff_handoffs','chat_reminders','orders','plan_handoffs'
-]);
+])+':'+careTimeRevision();
 
 export function unreadNavigation(user,scopeRevision){
  const revision=unreadRevision(),key=user.id+':'+scopeRevision;

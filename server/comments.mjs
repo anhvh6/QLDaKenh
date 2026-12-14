@@ -5,10 +5,10 @@ import {commentPostMedia} from '../public/comment-post-media.js';
 import {openCommentPrivateChat} from './comment-private.mjs';
 import {commentPostMediaNeedsSave} from './comment-media-refresh.mjs';
 import {commentContextPreview} from './comment-context.mjs';
-import {all,get,put,secret,now,db,notification,transaction} from './store.mjs';
+import {all,get,put,secret,now,db,notification,transaction,kindsRevision} from './store.mjs';
 import {remote,refreshedToken} from './connectors.mjs';
 import {permission,fail} from './domain.mjs';
-import {assertChannel,observeCareMessage} from './taophacdo.mjs';
+import {observeCareMessage,permittedChannels} from './taophacdo.mjs';
 import {setImmediate as yieldIO} from 'node:timers/promises';
 import {threadsNotification} from './threads-webhook.mjs';
 
@@ -238,17 +238,31 @@ export function commentSyncSummary(c,state=get('comment_sync',c.id)){
  return {status:warning?'warning':state.status,syncedAt:state.syncedAt,lastSuccessAt:state.lastSuccessAt||state.completedAt,error:state.error||(warning?state.lastTransientError:'')};
 }
 export async function commentsTick(){await Promise.all(all('connections').filter(c=>c.status==='connected'&&c.mode==='api'&&commentProviders.has(c.provider)).map(async c=>{const s=get('comment_sync',c.id);if(s?.authSessionAt===c.authSessionAt&&(Date.now()<Number(s?.nextRetryAt||0)||Date.now()-Date.parse(s?.syncedAt||0)<commentPollInterval(c.provider,s)))return;await syncComments(c);}));}
+const commentCount=db.prepare("SELECT count(*) n FROM records INDEXED BY idx_comment_channel WHERE kind='conversations' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.kind')='comment'");
+const missingCommentAuthorCount=db.prepare(`SELECT count(*) n FROM records c INDEXED BY idx_comment_channel
+ CROSS JOIN records p ON p.kind='customers' AND p.id=json_extract(c.data,'$.customerId')
+ WHERE c.kind='conversations' AND json_extract(c.data,'$.kind')='comment' AND json_extract(c.data,'$.connectionId')=?
+ AND json_extract(p.data,'$.name')='Khách từ bình luận'`);
+let statusCounts={revision:'',channels:new Map()};
+function commentStatusCounts(id,revision){
+ if(db.isTransaction)return {count:commentCount.get(id).n,missingAuthorCount:missingCommentAuthorCount.get(id).n};
+ if(statusCounts.revision!==revision)statusCounts={revision,channels:new Map()};
+ if(!statusCounts.channels.has(id))statusCounts.channels.set(id,{
+  count:commentCount.get(id).n,missingAuthorCount:missingCommentAuthorCount.get(id).n
+ });
+ return statusCounts.channels.get(id);
+}
 export function commentsStatus(user){
  permission(user,'inbox');
- return all('connections').filter(c=>c.status==='connected').filter(c=>{try{assertChannel(user,c.id);return true;}catch{return false;}}).map(c=>{
+ const allowed=permittedChannels(user),revision=kindsRevision(['conversations','customers','connections']);
+ return all('connections').filter(c=>c.status==='connected'&&(!allowed||allowed.has(c.id))).map(c=>{
   const s=get('comment_sync',c.id);
   return {
    id:c.id,name:c.remoteName||c.name,provider:c.provider,supported:commentProviders.has(c.provider)||c.mode==='demo',
    status:s?.status||'waiting',syncedAt:s?.syncedAt,error:s?.error||'',
    lastSuccessAt:s?.lastSuccessAt||s?.completedAt||null,nextRetryAt:s?.nextRetryAt??null,
    backfilling:!!s?.queue?.length||!!s?.after,
-   count:db.prepare("SELECT count(*) n FROM records INDEXED BY idx_comment_channel WHERE kind='conversations' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.kind')='comment'").get(c.id).n,
-   missingAuthorCount:db.prepare("SELECT count(*) AS n FROM records c JOIN records p ON p.kind='customers' AND p.id=json_extract(c.data,'$.customerId') WHERE c.kind='conversations' AND json_extract(c.data,'$.kind')='comment' AND json_extract(c.data,'$.connectionId')=? AND json_extract(p.data,'$.name')=?").get(c.id,'Khách từ bình luận').n
+   ...commentStatusCounts(c.id,revision)
   };
  });
 }

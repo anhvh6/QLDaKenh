@@ -9,22 +9,42 @@ import {carePolicy,canReadCare,receivesCare,visibleCare,careTaskAccess} from '..
 import {studyPlanStatus} from './plan-access.mjs';
 import {reminderRecipients} from '../public/reminder-model.js';
 
+let dueTimes={revision:'',values:[]};
+function careDay(time=Date.now()){return Math.floor((time+7*3600000)/86400000);}
+export function careTimeRevision(time=Date.now()){
+ const revision=kindsRevision(['chat_reminders','staff_handoffs']);
+ if(dueTimes.revision!==revision){
+  const reminders=all('chat_reminders',{readonly:true}),appointments=all('staff_handoffs',{readonly:true}).filter(row=>row.taskType==='appointment');
+  const values=[...reminders,...appointments].map(row=>Date.parse(row.dueAt)).filter(Number.isFinite).sort((a,b)=>a-b);
+  dueTimes={revision,values};
+ }
+ let low=0,high=dueTimes.values.length;
+ while(low<high){
+  const middle=Math.floor((low+high)/2);
+  if(dueTimes.values[middle]<=time)low=middle+1;else high=middle;
+ }
+ return careDay(time)+':'+low;
+}
 let careSnapshot=null;
 // Reuse pure permission calculations only while the complete source snapshot is unchanged.
 // Task deadlines are still evaluated on every request by careTaskAccess.
 const policySnapshots=new WeakMap();
-function carePolicies(source){
- const cached=policySnapshots.get(source.conversations);
- if(cached&&Date.now()-cached.at<30000)return cached.policies;
- const policies=new Map(source.conversations.map(c=>[c.id,carePolicy(source,c)]));
- policySnapshots.set(source.conversations,{at:Date.now(),policies});return policies;
+function carePolicies(source,conversations){
+ let cached=policySnapshots.get(source.customers);
+ const day=careDay();
+ if(cached?.day!==day||cached.conversations!==source.conversations){
+  cached={day,conversations:source.conversations,policies:new Map()};
+  policySnapshots.set(source.customers,cached);
+ }
+ for(const c of conversations)if(!cached.policies.has(c.id))cached.policies.set(c.id,carePolicy(source,c));
+ return cached.policies;
 }
 export function studentCareState(){
  const users=db.prepare('SELECT id,name,role,active FROM users').all(),revision=kindsRevision(['staff_handoffs','chat_reminders','customers','learner_source_facts','conversations','connections','orders','journeys','plan_handoffs','settings','study_plans'])+':'+JSON.stringify(users);
  if(db.isTransaction)careSnapshot=null;
  if(careSnapshot?.revision===revision)return cloneLearnerLookups(careSnapshot.state);
  const facts=new Map(all('learner_source_facts').map(f=>[f.id,f]));
- const customers=all('customers').map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
+ const customers=all('customers',{readonly:true}).map(c=>{const f=facts.get(c.id);if(!f)return c;const {id,version,createdAt,updatedAt,sourceUpdatedAt,...fields}=f;return {...c,...fields};});
  const state={staff_handoffs:all('staff_handoffs'),chat_reminders:all('chat_reminders'),users,customers,conversations:all('conversations',{readonly:true}),connections:all('connections'),orders:all('orders'),journeys:all('journeys'),plan_handoffs:all('plan_handoffs'),chatNameSettings:get('settings','chat-names'),studentCareSettings:get('settings','student-care')||{version:0,stages:{}},chatPlanSummaries:all('study_plans').map(p=>({customerId:p.customerId,startDate:p.customer?.start_date,endDate:p.customer?.end_date,status:studyPlanStatus(p,get('orders',p.lastOrderId))}))};
  prepareLearnerLookups(state);if(!db.isTransaction)careSnapshot={revision,state};return cloneLearnerLookups(state);
 }
@@ -102,7 +122,7 @@ function exceptionPreview(stages,previous,includeAll=false,source=studentCareSta
 }
 export function scopeCareChats(state,user,{includeExceptions=true,compactFeed=false}={}){
  const source=studentCareState();
- const policies=carePolicies(source);
+ const policies=carePolicies(source,state.conversations);
  if(includeExceptions&&user.role==='owner')state.careExceptions=exceptionPreview(Object.fromEntries(Object.keys(learnerStages).map(k=>[k,{}])),source.studentCareSettings,true,source,policies).rows;
  if(Array.isArray(state.notifications))state.notifications=(compactFeed?compactNotifications:clientNotifications)(state.notifications,user,source,policies);
  state.notificationConversationIds=state.conversations.filter(c=>receivesCare(source,c,user,policies.get(c.id))).map(c=>c.id);

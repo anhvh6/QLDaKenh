@@ -119,6 +119,13 @@ test('comment status JSON reports the last successful sync and scheduled retry',
  put('comment_sync',{id:channel.id,status:'ready',completedAt});
  assert.equal((await read()).lastSuccessAt,completedAt);
  assert.equal((await read()).nextRetryAt,null);
+ const customer=put('customers',{id:'status-comment-author',name:'Khách từ bình luận'});
+ put('conversations',{id:'status-new-comment',customerId:customer.id,connectionId:channel.id,kind:'comment'});
+ const pending=await read();
+ assert.deepEqual([pending.count,pending.missingAuthorCount],[1,1]);
+ put('customers',{...customer,name:'Khách QA'});
+ const resolved=await read();
+ assert.deepEqual([resolved.count,resolved.missingAuthorCount],[1,0]);
 });
 
 test('failed or unconfirmed moderation never changes local liked/deleted state',async()=>{
