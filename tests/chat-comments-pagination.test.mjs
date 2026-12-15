@@ -74,7 +74,7 @@ test('paged chat and comments preserve counters, filters, SSE, demo replies and 
   row('comment',fixtureSize,{ownComment:true});
   put('connections',{id:'offline',provider:'facebook',mode:'demo',status:'disconnected'});
   row('comment',fixtureSize+1,{connectionId:'offline',unread:true});
-  put('ai_connections',{id:'fixture-ai',enabled:true,provider:'gemini',model:'gemini-3.5-flash-lite'});
+  put('ai_connections',{id:'fixture-ai',name:'Gemini dự phòng',enabled:true,provider:'gemini',model:'gemini-3.5-flash-lite'});
   saveSecret('bot-ai:fixture-ai',{token:'fixture-placeholder'});
  });
 
@@ -135,19 +135,27 @@ test('paged chat and comments preserve counters, filters, SSE, demo replies and 
  await write('/api/chat/conversations/'+commentId+'/read');
  assert.equal((await state('comments')).data.unreadNavigation.comments,0);
  const originalFetch=globalThis.fetch;
- let aiRequests=0;
+ const primary=put('ai_connections',{id:'fixture-quota',name:'Gemini chính',enabled:true,provider:'gemini',model:'gemini-quota',createdAt:'2099-01-01T00:00:00Z'});
+ saveSecret('bot-ai:'+primary.id,{token:'fixture-quota-key'});
+ const aiRequests=[];
  globalThis.fetch=async (url,options)=>{
+  aiRequests.push(String(url));
+  if(String(url).endsWith('/gemini-quota:generateContent'))return Response.json({error:{status:'RESOURCE_EXHAUSTED'}},{status:429});
   assert.match(String(url),/generativelanguage\.googleapis\.com.*gemini-3\.5-flash-lite:generateContent$/);
   assert.match(options.body,/Lượt tương tác/);
-  aiRequests++;
   return Response.json({candidates:[{content:{parts:[{text:'Bản nháp Gemini giả lập'}]}}]});
  };
  try{
   const draft=await write('/api/comments/conversations/'+commentId+'/suggest');
   assert.equal(draft.text,'Bản nháp Gemini giả lập');
-  assert.equal(aiRequests,1);
+  assert.equal(draft.connectionName,'Gemini dự phòng');
+  assert.equal(aiRequests.length,2);
+  const nextDraft=await write('/api/comments/conversations/'+commentId+'/suggest');
+  assert.equal(nextDraft.text,draft.text);
+  assert.equal(aiRequests.length,3);
+  assert.equal(aiRequests.filter(url=>url.endsWith('/gemini-quota:generateContent')).length,1);
   assert.equal(all('messages').filter(row=>row.conversationId===commentId&&row.direction==='outgoing').length,0);
- }finally{globalThis.fetch=originalFetch;}
+ }finally{globalThis.fetch=originalFetch;put('ai_connections',{...primary,enabled:false});}
  const reply=await write('/api/conversations/'+commentId+'/messages',{text:'Trả lời fixture',version:get('conversations',commentId).version});
  assert.equal(reply.status,'demo');
  assert.equal((await state('comments')).data.conversationPage.counts.pending,fixtureSize);

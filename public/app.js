@@ -111,7 +111,7 @@ function thumb(c, cls = 'thumbnail') { if(!S||!c?.id)return `<div class="${cls} 
 function channelIcons(ids) { return `<span class="social-stack">${(ids || []).slice(0, 4).map(id => social(find('connections', id)?.provider)).join('')}${ids?.length > 4 ? `<small>+${ids.length - 4}</small>` : ''}</span>`; }
 function contentStatus(c,state=S) { return c.listStatus??contentState(c,contentPublications(state.publications,c.id)); }
 async function api(path, options = {}) { const writing=options.method&&options.method!=='GET'&&path!=='/chat/conversation-presence';if(writing){navigationSnapshots.clear();invalidateCustomerDirectory();invalidateChatLists();} const headers = { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true', ...(S?.user?.csrf ? { 'X-CSRF-Token': S.user.csrf } : {}), ...options.headers }; if (options.method === 'POST') headers['Idempotency-Key'] = options.key || (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15) + Date.now().toString(36)); const res = await fetch('/api' + path, { ...options, headers, body: options.body !== undefined ? JSON.stringify(options.body) : undefined }), raw = await res.text();if(writing){navigationSnapshots.clear();invalidateCustomerDirectory();invalidateChatLists();} let data; try { data = raw ? JSON.parse(raw) : {}; } catch { const html = /^\s*</.test(raw); throw new Error(html ? 'Máy chủ trả về trang HTML thay vì API JSON. Kiểm tra tunnel ngrok và server local.' : 'Phản hồi máy chủ không đúng định dạng JSON.'); } if (!res.ok) { if(res.status===403&&S?.user){const b=await fetch('/api/bootstrap').then(r=>r.json()).catch(()=>({}));if(b.user){S={...S,user:b.user};navigationSnapshots.clear();if(!routeAllowed(b.user,route)){route='calendar';location.hash='calendar';queueMicrotask(()=>void refresh().catch(()=>{}));}}} if (res.status === 401 && S) { navigationSnapshots.clear();S = null; boot(); } throw Object.assign(new Error(data.error || 'Không thể thực hiện.'),{status:res.status}); } return data; }
-function toast(text, error = false, target = null) { const t = document.createElement(target?.conversationId?'button':'div'); t.className = 'toast' + (error ? ' error' : ''); t.innerHTML = icon(error ? 'help' : 'check', 18) + `<span>${e(text)}${target?.conversationId?'<small style="display:block;margin-top:4px">Mở hội thoại ↗</small>':''}</span>`; if(target?.conversationId){t.type='button';t.dataset.action='open-notification';t.dataset.conv=target.conversationId;t.dataset.message=target.messageId||'';t.dataset.notificationRoute=target.route||'inbox';t.style.cssText='font:inherit;text-align:left;cursor:pointer;border:0';} $('#toast-root').append(t); setTimeout(() => t.remove(), target?.conversationId?30000:error ? 10000 : text.includes('Đã tạo đơn') ? 15000 : 4200); }
+function toast(text, error = false, target = null) { const t = document.createElement(target?.conversationId?'button':'div'); t.className = 'toast' + (error ? ' error' : ''); t.innerHTML = icon(error ? 'help' : 'check', 18) + `<span>${e(text)}${target?.conversationId?'<small style="display:block;margin-top:4px">Mở hội thoại ↗</small>':target?.connectionName?`<small style="display:block;margin-top:4px;overflow-wrap:anywhere">Kết nối AI · ${e(target.connectionName)}</small>`:''}</span>`; if(target?.conversationId){t.type='button';t.dataset.action='open-notification';t.dataset.conv=target.conversationId;t.dataset.message=target.messageId||'';t.dataset.notificationRoute=target.route||'inbox';t.style.cssText='font:inherit;text-align:left;cursor:pointer;border:0';} $('#toast-root').append(t); setTimeout(() => t.remove(), target?.conversationId?30000:error ? 10000 : text.includes('Đã tạo đơn') ? 15000 : 4200); }
 let fullStateLoading=null,notificationMessage=null,notificationHandoff=null;
 const inboxWindows=new Map(),fullChatLoads=new Map();let inboxCacheUser='',olderChatLoading=false;
 const chatResourceCache=new Map(),chatResourceFlights=new Map();
@@ -1680,12 +1680,28 @@ document.addEventListener('click', async event => {
       if(current.elements.text.value!==original||current.elements.replyTarget.value!==targetType){toast('Bản nháp đã thay đổi. Bấm Gợi ý AI để tạo lại.');return;}
       current.elements.text.value=result.text;
       current.elements.text.dispatchEvent(new Event('input',{bubbles:true}));
-      toast('Đã tạo bản nháp AI. Kiểm tra trước khi gửi.');
+      toast('Đã tạo bản nháp AI. Kiểm tra trước khi gửi.',false,{connectionName:result.connectionName});
      });
      return;
     }
     if (action === 'ai-content' || action === 'ai-reply') {
-      if (action === 'ai-reply') { target.disabled = true; const conversationId = id || $('#reply-form')?.dataset.id; const r = await api('/chatbot/conversations/' + conversationId + '/suggest', { method: 'POST', body: {} }); if (r.needsStaff) { toast(r.reason, true); return; } const el = $('#reply-form textarea'); if (el && $('#reply-form')?.dataset.id === conversationId) { el.value = r.text; el.dispatchEvent(new Event('input', { bubbles: true })); for (const assetId of r.assetIds || []) attachLibraryMedia(conversationId, assetId); render(); toast('Đã chọn mẫu trả lời. Kiểm tra bản nháp trước khi gửi.'); } return; }
+      if (action === 'ai-reply') {
+        const form=$('#reply-form'),conversationId=id||form?.dataset.id;
+        if(!conversationId||form?.dataset.id!==conversationId)return;
+        const original=form.elements.text.value;
+        target.disabled=true;
+        const r=await api('/chatbot/conversations/'+encodeURIComponent(conversationId)+'/suggest',{method:'POST',body:{}});
+        const current=$('#reply-form');
+        if(route!=='inbox'||current?.dataset.id!==conversationId)return;
+        if(r.needsStaff){toast(r.reason,true);return;}
+        if(current.elements.text.value!==original){toast('Bản nháp đã thay đổi. Bấm Gợi ý AI để tạo lại.');return;}
+        current.elements.text.value=r.text;
+        current.elements.text.dispatchEvent(new Event('input',{bubbles:true}));
+        for(const assetId of r.assetIds||[])attachLibraryMedia(conversationId,assetId);
+        render();
+        toast('Đã chọn mẫu trả lời. Kiểm tra bản nháp trước khi gửi.',false,{connectionName:r.connectionName});
+        return;
+      }
       if (!S.integrations.ai) { toast('Cấu hình API key và model ở Cài đặt → AI & vận chuyển để dùng AI.', true); return; } target.disabled = true;
       const text = action === 'ai-content' ? $('#content-form textarea[name=caption]').value : $('#reply-form textarea').value;
       const prompt = action === 'ai-content' ? `Soạn caption tiếng Việt ngắn, tự nhiên, kèm hashtag phù hợp cho: ${$('#content-form input[name=title]').value}. Bản nháp hiện có: ${text}` : `Soạn câu trả lời phù hợp cho tin nhắn mới nhất của khách. ${text ? 'Nhân viên ghi chú: ' + text : ''}`;
