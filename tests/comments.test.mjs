@@ -274,7 +274,7 @@ test('public AI draft uses only public content and checks channel scope before i
  put('messages',{conversationId:c.id,direction:'note',text:'PRIVATE_NOTE_FIXTURE'});
  put('knowledge',{id:'ai-internal-fixture',title:'PRIVATE_KNOWLEDGE_FIXTURE',body:'Intranet'});
  let prompt;
- const ai=async value=>{prompt=value;return 'Bản nháp công khai';};
+ const ai=async value=>{prompt=value;return {text:'Bản nháp công khai'};};
  await assert.rejects(draftPublicComment({id:'unassigned',role:'support'},c.id,ai),/phân công/);
  assert.equal(prompt,undefined);
  const result=await draftPublicComment({id:'owner',role:'owner'},c.id,ai);
