@@ -23,9 +23,9 @@ export function migrateLocal() { if (db.prepare('SELECT version FROM migrations 
 
 // Never infer identity from a matching telephone alone. Offer explicit review instead.
 export function observeCareMessage(conv, msg) { observeChatOrder(conv,msg); notifyCareMessage(conv, msg); const p = get('customers', conv.customerId), phones = phonesIn(msg.text); if (conv.threadType !== 1 && msg.direction === 'incoming' && p && !p.phone && phones.length === 1) { put('customers', { ...p, phone: phones[0], phoneDetectedFrom: msg.id }); } const current = get('conversations', conv.id); if (current) put('conversations', { ...current, waitingSince: current.waitingSince || now(), slaAlerted: false }); }
-export function serviceTick(time=Date.now()) { const minutes = Number(get('settings', 'care')?.slaMinutes || 3); for (const c of all('conversations')) if (c.waitingSince && c.status !== 'resolved' && !c.slaAlerted && time - Date.parse(c.waitingSince) > minutes * 60000) { notification('Quá hạn phản hồi', `${get('customers', c.customerId)?.name || 'Khách hàng'} · ${minutes} phút`, 'inbox'); put('conversations', { ...c, slaAlerted: true }); }
+export function serviceTick(time=Date.now()) { const minutes = Number(get('settings', 'care')?.slaMinutes || 3); for (const c of all('conversations',{readonly:true})) if (c.waitingSince && c.status !== 'resolved' && !c.slaAlerted && time - Date.parse(c.waitingSince) > minutes * 60000) { notification('Quá hạn phản hồi', `${get('customers', c.customerId)?.name || 'Khách hàng'} · ${minutes} phút`, 'inbox'); put('conversations', { ...c, slaAlerted: true }); }
  const expiringDays=Number(get('settings','chat-names')?.expiringDays||5);
- for(const j of all('journeys')){
+ for(const j of all('journeys',{readonly:true})){
   if(!['DANG_HOC','SAP_HET_HAN','HET_HAN'].includes(j.stage)||!j.endDate||j.endDate==='1970-01-01')continue;
   const end=Date.parse(j.endDate+'T23:59:59.999+07:00');
   if(!Number.isFinite(end))continue;

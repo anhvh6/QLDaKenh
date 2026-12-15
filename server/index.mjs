@@ -418,7 +418,7 @@ async function dispatch(req, res, url, user, input) {
   if (path === '/api/ai/draft' && method === 'POST') {
     domain.permission(user, input.kind === 'content' ? 'content' : 'inbox'); const usage = all('tasks').filter(x => x.type === 'ai_usage' && x.createdAt.slice(0, 10) === now().slice(0, 10)); if (usage.length >= 50) domain.fail('Đã đạt giới hạn 50 yêu cầu AI/ngày của bản localhost.');
     let context = ''; if (input.conversationId) { const c = get('conversations', input.conversationId); if (!c) domain.fail('Không tìm thấy hội thoại.'); const p = c.productId ? get('products', c.productId) : null; context = JSON.stringify({ messages: all('messages').filter(m => m.conversationId === c.id).slice(0, 12).map(m => ({ text: m.text, direction: m.direction })), product: p ? { name: p.name, price: p.price, available: p.stock - p.reserved, description: p.description } : null }); }
-    const prompt = `Nhiệm vụ: ${domain.required(input.prompt, 'Yêu cầu', 5000)}\nNgữ cảnh: ${context}\nNguồn tri thức nội bộ: ${all('knowledge').map(k => k.title + '\n' + k.body).join('\n').slice(0, 18000)}`; put('tasks', { type: 'ai_usage', name: 'Yêu cầu AI', status: 'done', actor: user.id }); return { text: await aiDraft(prompt) };
+    const prompt = `Nhiệm vụ: ${domain.required(input.prompt, 'Yêu cầu', 5000)}\nNgữ cảnh: ${context}\nNguồn tri thức nội bộ: ${all('knowledge').map(k => k.title + '\n' + k.body).join('\n').slice(0, 18000)}`; put('tasks', { type: 'ai_usage', name: 'Yêu cầu AI', status: 'done', actor: user.id }); return aiDraft(prompt);
   }
   if (path === '/api/customers/merge' && ['GET','POST'].includes(method)) return customerMergeRoute(method,input,url,user);
   if (path === '/api/workflows/test' && method === 'POST') { if (user.role !== 'owner') domain.fail('Cần quyền chủ hệ thống.', 403); const w = get('workflows', input.id); if (!w) domain.fail('Không tìm thấy quy tắc.'); return { matched: !w.keyword || String(input.text || '').toLowerCase().includes(w.keyword.toLowerCase()), action: w.action, value: w.value, executed: false }; }
@@ -587,7 +587,7 @@ function start() {
     monitored('automationTick',5000,automationTick,{delayAfterRun:adaptiveDelay}),
     monitored('communicationTick',1000,communicationTick),
     monitored('orderStatusMessageTick',2000,orderStatusMessageTick),
-    {name:'Dashboard counts',interval:10000,startNow:true,run:()=>refreshDashboardCounts(overviewAggregates)},
+    monitored('Dashboard counts',10000,()=>refreshDashboardCounts(overviewAggregates),{startNow:true}),
     {name:'Paid plan fulfillment',interval:15000,run:fulfillPaidPlans},
     {name:'Plan renewal reminders',interval:60000,run:planRenewalTick},
     {name:'Learner overview',interval:15000,startNow:true,run:()=>refreshLearnerOverview(overviewAggregates)},

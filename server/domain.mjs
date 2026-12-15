@@ -386,13 +386,19 @@ export async function deleteCommentMessage(user, id) { permission(user, 'inbox')
 export function ingestDemo(user, input) { permission(user, 'inbox'); assertChannel(user, input.connectionId); const ch = get('connections', input.connectionId); if (ch?.mode !== 'demo') fail('Chỉ tạo tương tác mẫu trên kênh mẫu.'); const c = get('customers', input.customerId); if (!c) fail('Chọn khách hàng.'); const text = required(input.text, 'Tin nhắn'); const conv = put('conversations', { customerId: c.id, connectionId: ch.id, kind: input.kind || 'message', status: 'open', unread: true, assignee: '', lastMessage: text, lastAt: now(), tags: [], mode: 'demo', productId: input.productId || null }); const msg = put('messages', { conversationId: conv.id, direction: 'incoming', text, status: 'demo' }); runWorkflows('message_received', { ...msg, conversationId: conv.id }); observeCareMessage(get('conversations', conv.id), msg); return get('conversations', conv.id); }
 let ticking = false;
 const googleAuthBlocked=ch=>['youtube','blogger'].includes(ch?.provider)&&ch.publishingCheck?.status==='auth_required';
+db.exec(`CREATE INDEX IF NOT EXISTS idx_publications_worker_status ON records(json_extract(data,'$.status'),updated_at)
+ WHERE kind='publications'`);
+const publicationsByStatus=db.prepare(`SELECT id,data,version FROM records INDEXED BY idx_publications_worker_status
+ WHERE kind='publications' AND json_extract(data,'$.status') IN (?,?) ORDER BY updated_at DESC,rowid DESC`);
+const workerPublications=(status,also=status)=>publicationsByStatus.all(status,also).map(r=>({...JSON.parse(r.data),id:r.id,version:r.version}));
 export async function tick({send=publish,check=continuePublish}={}) {
   // Observe every timer pulse, even while a previous video upload is pending.
   // This prevents our own serial upload queue from making an on-time job late.
   const observedAt=Date.now();
-  observeDuePublications(all('publications').filter(p=>p.status==='scheduled'&&Date.parse(p.scheduleAt)<=observedAt&&!copyPlanBlock(p,observedAt)),observedAt);
+  const scheduled=workerPublications('scheduled');
+  observeDuePublications(scheduled.filter(p=>Date.parse(p.scheduleAt)<=observedAt&&!copyPlanBlock(p,observedAt)),observedAt);
   if (ticking) return; ticking = true; try {
-    const jobs = all('publications').filter(p => p.status === 'scheduled' && Date.parse(p.scheduleAt) <= Date.now()).filter(p=>{const block=copyPlanBlock(p);return !block||block.startsWith('Đã lỡ')||block.startsWith('Đã đăng')||block.startsWith('Kênh đã');}).slice(0, 5);
+    const jobs = scheduled.filter(p => Date.parse(p.scheduleAt) <= Date.now()).filter(p=>{const block=copyPlanBlock(p);return !block||block.startsWith('Đã lỡ')||block.startsWith('Đã đăng')||block.startsWith('Kênh đã');}).slice(0, 5);
     for (let p of jobs) {
       const copyBlock=copySourceBlock(get('contents',p.contentId)||{sourceVideoKey:p.sourceVideoKey},p.connectionId,{publicationId:p.id,dispatch:true})||copyPlanBlock(p);if(copyBlock){if(copyBlock.startsWith('Bài nguồn')||copyBlock.startsWith('Đã lỡ')||copyBlock.startsWith('Đã đăng')||copyBlock.startsWith('Kênh đã'))put('publications',{...p,status:'blocked',error:copyBlock});continue;}
       const ch = get('connections', p.connectionId); if (!ch || ch.status === 'disconnected') { put('publications', { ...p, status: 'blocked', error: 'Kênh đã ngắt kết nối.' }); continue; }
@@ -407,7 +413,7 @@ export async function tick({send=publish,check=continuePublish}={}) {
       try { const r = await send(ch, p); if(!r.processing)recordConnectionCheck(ch,null,'publish',p); put('publications', { ...get('publications', p.id), ...r, status: r.processing ? 'processing' : 'published', ...(r.processing?{processingStartedAt:now(),nextCheckAt:''}:{}), publishedAt: r.processing ? null : now(), error: '' }); }
       catch (e) { recordConnectionCheck(ch,e,'publish',p);put('publications', { ...get('publications', p.id), ...(e.containerId?{containerId:e.containerId}:{}),status: e.unknown ? 'unknown' : googleAuthBlocked(get('connections',ch.id)) ? 'blocked' : 'failed', error: e.message, publicationFailure:publicationFailure(e,'publish'),...(e.processingFailure?{processingFailure:e.processingFailure}:{}) }); }
     }
-    for(const p of all('publications').filter(x=>x.status==='unknown'&&x.type==='video'&&get('connections',x.connectionId)?.provider==='facebook'&&(!x.nextReconcileAt||Date.parse(x.nextReconcileAt)<=Date.now())&&Date.now()-Date.parse(x.dispatchedAt||x.scheduleAt)<86400000).slice(0,3)){
+    for(const p of workerPublications('unknown').filter(x=>x.type==='video'&&get('connections',x.connectionId)?.provider==='facebook'&&(!x.nextReconcileAt||Date.parse(x.nextReconcileAt)<=Date.now())&&Date.now()-Date.parse(x.dispatchedAt||x.scheduleAt)<86400000).slice(0,3)){
       const ch=get('connections',p.connectionId);if(ch?.provider!=='facebook'||ch.status!=='connected')continue;
       put('publications',{...p,nextReconcileAt:new Date(Date.now()+60000).toISOString()});
       try{const result=await remote('https://graph.facebook.com/'+(ch.apiVersion||process.env.META_GRAPH_VERSION||'v25.0')+'/'+encodeURIComponent(ch.accountId)+'/videos?'+new URLSearchParams({fields:'id,description,created_time,permalink_url,status',since:new Date(Date.parse(p.dispatchedAt||p.scheduleAt)-5*60000).toISOString(),limit:'100'}),{headers:{Authorization:'Bearer '+secret(ch.id).token}});
@@ -417,7 +423,7 @@ export async function tick({send=publish,check=continuePublish}={}) {
         }
       }catch{/* Keep unknown on read errors; never repeat the publish request. */}
     }
-    for(const p of all('publications').filter(x=>x.status==='unknown'&&x.blueskyRecordKey&&(!x.nextReconcileAt||Date.parse(x.nextReconcileAt)<=Date.now())&&Date.now()-Date.parse(x.dispatchedAt)<86400000).slice(0,3)){
+    for(const p of workerPublications('unknown').filter(x=>x.blueskyRecordKey&&(!x.nextReconcileAt||Date.parse(x.nextReconcileAt)<=Date.now())&&Date.now()-Date.parse(x.dispatchedAt)<86400000).slice(0,3)){
       const ch=get('connections',p.connectionId);
       if(ch?.provider!=='bluesky'||ch.status!=='connected')continue;
       put('publications',{...p,nextReconcileAt:new Date(Date.now()+60000).toISOString()});
@@ -430,7 +436,7 @@ export async function tick({send=publish,check=continuePublish}={}) {
         }
       }catch{/* Do not repeat a write when the result is unknown. */}
     }
-    for (const p of all('publications').filter(x => ['processing','awaiting_tiktok'].includes(x.status) && (x.containerId || x.carouselPending) && (!x.nextCheckAt||Date.parse(x.nextCheckAt)<=Date.now())).slice(0, 5)) {
+    for (const p of workerPublications('processing','awaiting_tiktok').filter(x => (x.containerId || x.carouselPending) && (!x.nextCheckAt||Date.parse(x.nextCheckAt)<=Date.now())).slice(0, 5)) {
       if (p.status==='processing' && Date.now() - Date.parse(p.processingStartedAt||p.updatedAt) > 30 * 60000) { put('publications', { ...p, status:p.mastodonMedia?'failed':'unknown', error:p.mastodonMedia?'Mastodon chưa xử lý xong media sau 30 phút; chưa gửi lệnh đăng.':'Xử lý quá lâu. Đối soát trên nền tảng gốc.' }); continue; }
       const ch = get('connections', p.connectionId); if (!ch || ch.status !== 'connected') continue;
       try { const r = await check(ch,p,()=>{if(get('publications',p.id)?.status!=='processing')throw Error('Tác vụ đã thay đổi.');put('publications',{...p,status:'dispatching',dispatchedAt:now()});}); const current=get('publications',p.id); if(!['processing','dispatching','awaiting_tiktok'].includes(current?.status))continue; if(r?.waitingForTikTok){put('publications',{...current,status:'awaiting_tiktok',nextCheckAt:new Date(Date.now()+300000).toISOString(),error:'',statusReadFailures:0});continue;} if(r&&!r.processing)recordConnectionCheck(ch,null,'publish',current); if (r) put('publications', { ...p, ...r, status: r.processing ? 'processing' : 'published', processingStartedAt:p.processingStartedAt||p.updatedAt, nextCheckAt:'', statusReadFailures:0, error:'', publishedAt: r.processing ? null : now() }); else put('publications',{...p,processingStartedAt:p.processingStartedAt||p.updatedAt,nextCheckAt:new Date(Date.now()+(p.status==='awaiting_tiktok'?300000:15000)).toISOString(),error:''}); } catch (e) { if(!['processing','dispatching','awaiting_tiktok'].includes(get('publications',p.id)?.status))continue;

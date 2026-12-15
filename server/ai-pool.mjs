@@ -1,6 +1,61 @@
-import {get,put,secret} from './store.mjs';
-import {requestProvider} from './ai-provider.mjs';
+import {all,get,put,secret} from './store.mjs';
+import {requestLegacyOpenAI,requestProvider} from './ai-provider.mjs';
 const inflight=new Map();
+const draftCooldowns=new Map();
+const draftQuotaCooldownMs=10*60*1000;
+const legacyDraftKey=Symbol('legacy OpenAI');
+
+export async function draftWithConnections(input,{instructions='',fetcher=fetch,priorityIds=[]}={}){
+ const legacy=secret('ai');
+ const priority=new Map([...new Set(priorityIds)].map((id,index)=>[id,index]));
+ const connections=all('ai_connections')
+  .filter(c=>c.enabled&&secret('bot-ai:'+c.id).token)
+  .sort((a,b)=>(priority.get(a.id)??priority.size)-(priority.get(b.id)??priority.size)
+   ||(b.createdAt||'').localeCompare(a.createdAt||'')||a.id.localeCompare(b.id));
+ const prompt=instructions?instructions+'\n'+input:input;
+ const candidates=connections.map(c=>({
+  key:c.id,id:c.id,version:c.version,name:c.name||`${c.provider} · ${c.model}`,
+  call:()=>trackedCall(c,prompt,(connection,text)=>requestProvider(connection,text,fetcher))
+ }));
+ // The old integration may already have been imported into Chatbot AI.
+ if(legacy.token&&legacy.model&&!connections.some(c=>c.provider==='openai'&&c.model===legacy.model
+  &&!c.organizationId&&!c.projectId&&secret('bot-ai:'+c.id).token===legacy.token)){
+  candidates.push({key:legacyDraftKey,id:null,name:'OpenAI (cấu hình cũ)',
+   call:()=>requestLegacyOpenAI(legacy,input,instructions,fetcher)});
+ }
+ if(!candidates.length)throw Object.assign(
+  Error('Chưa cấu hình kết nối AI đang bật có API key. Bạn vẫn có thể dùng mẫu trả lời và tự biên tập.'),{status:400});
+
+ const failures=[];
+ const now=Date.now();
+ for(const [key,until] of draftCooldowns)if(until<=now)draftCooldowns.delete(key);
+ for(const {key,id,version,name,call} of candidates){
+  if(draftCooldowns.get(key)>Date.now()){
+   failures.push(name+' (đang tạm nghỉ do giới hạn yêu cầu)');
+   continue;
+  }
+  if(id&&get('ai_connections',id)?.version!==version){
+   failures.push(name+' (cấu hình đã thay đổi)');
+   continue;
+  }
+  try{
+   const text=await call();
+   if(id&&get('ai_connections',id)?.version!==version){
+    failures.push(name+' (cấu hình đã thay đổi)');
+    continue;
+   }
+   return {text,connectionId:id,connectionName:name};
+  }catch(err){
+   if(err.status===429)draftCooldowns.set(key,Date.now()+draftQuotaCooldownMs);
+   const reason=err.status===429?'giới hạn yêu cầu hoặc hạn mức'
+    :[408,504].includes(err.status)?'quá thời gian chờ'
+    :err.status?'lỗi dịch vụ '+err.status:'không phản hồi';
+   failures.push(name+' ('+reason+')');
+  }
+ }
+ throw Object.assign(Error('Không thể tạo bản nháp AI. Các kết nối không khả dụng gồm '+failures.join(', ')+'. Vui lòng thử lại sau hoặc kiểm tra cấu hình Chatbot AI.'),{status:503});
+}
+
 export const poolIds=bot=>[...new Set(bot?.aiConnectionIds?.length?bot.aiConnectionIds:[bot?.aiConnectionId].filter(Boolean))];
 export const configuredConnections=bot=>poolIds(bot).map(id=>get('ai_connections',id)).filter(c=>c?.enabled&&secret('bot-ai:'+c.id).token);
 export function connectionHealth(c){const h=get('settings','ai-health:'+c.id)||{};return {...h,id:c.id,inFlight:inflight.get(c.id)||0,state:!c.enabled?'disabled':!secret('bot-ai:'+c.id).token?'missing_key':h.configVersion!==c.version?'untested':h.cooldownUntil&&Date.parse(h.cooldownUntil)>Date.now()?'cooldown':h.lastError?'retry_ready':h.lastSuccessAt?'healthy':'untested',errorRate:h.attempts?Math.round(h.errors/h.attempts*1000)/10:0};}

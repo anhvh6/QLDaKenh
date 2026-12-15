@@ -1,3 +1,4 @@
+import {setImmediate as yieldIO} from 'node:timers/promises';
 import {all,get,put,now} from './store.mjs';
 import {extraToken} from './social-extra.mjs';
 import {remote} from './connectors.mjs';
@@ -23,6 +24,7 @@ export async function syncSocialChat(c,request=remote){
   const page=await socialChatRequest(c,'GET',c.provider==='bluesky'?'chat.bsky.convo.listConvos?limit=50':'conversations?limit=40',null,request);
   const threads=c.provider==='bluesky'?page.convos:page;
   if(!Array.isArray(threads))throw Error('Nền tảng chưa trả danh sách hội thoại hợp lệ.');
+  let sliceStarted=performance.now();
   for(const thread of threads){
    const peers=(c.provider==='bluesky'?thread.members:thread.accounts||[]).filter(p=>String(p.did||p.id)!==String(c.accountId));
    // Never collapse group conversations into a single recipient or risk replying publicly.
@@ -41,6 +43,7 @@ export async function syncSocialChat(c,request=remote){
    for(const item of items.sort((a,b)=>Date.parse(a.created_time)-Date.parse(b.created_time))){
     const m=ingestFacebookMessage(c,item,{history:Date.parse(item.created_time)<Date.parse(startedAt),unread:!!(thread.unread||thread.unreadCount),participant:{id:peerId,name:peer.displayName||peer.display_name||peer.handle||peer.acct}});
     if(m){const conv=get('conversations',m.conversationId);put('conversations',{...conv,socialThreadId:String(thread.id),socialPeerHandle:peer.acct||peer.handle||''});imported++;}
+    if(performance.now()-sliceStarted>=10){await yieldIO();sliceStarted=performance.now();}
    }
   }
   put('social_chat_sync',{id:c.id,status:'ready',startedAt,syncedAt:now(),imported,skippedGroups,error:''});

@@ -13,7 +13,45 @@ test('delete API connection removes key, stops bots/jobs/routes and preserves me
 
 test('deleting one pool member keeps bot and routing active with remaining connection',async()=>{const a=await botRoute('/api/chatbot/connections','POST',{name:'Pool A',provider:'gemini',model:'qa',apiKey:'test-key'},owner),b=await botRoute('/api/chatbot/connections','POST',{name:'Pool B',provider:'gemini',model:'qa',apiKey:'test-key'},owner);const bot=put('chatbots',{name:'Pooled bot',enabled:true,aiConnectionId:a.id,aiConnectionIds:[a.id,b.id],stages:['NEW'],channels:['ch']});put('chatbot_routes',{id:'NEW:ch',botId:bot.id,stage:'NEW',channelId:'ch'});await botRoute('/api/chatbot/connections/'+a.id,'DELETE',{version:a.version},owner);assert.equal(get('chatbots',bot.id).enabled,true);assert.deepEqual(get('chatbots',bot.id).aiConnectionIds,[b.id]);assert.equal(get('chatbot_routes','NEW:ch').botId,bot.id);});
 
-test('suggestion uses configured chatbot provider, only approved templates and never sends automatically',async()=>{const b=put('chatbots',{id:'suggest-bot',name:'Suggest',enabled:true,aiConnectionId:ai.id,stages:['NEW'],channels:['ch'],templateIds:[template.id],generalInstructions:'Mẫu cho khách'});put('chatbot_routes',{id:'NEW:ch',botId:b.id,stage:'NEW',channelId:'ch'});const original=globalThis.fetch,count=all('messages').length;try{globalThis.fetch=async()=>Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({templateIds:[template.id],needsStaff:false})}]}]});const result=await botRoute('/api/chatbot/conversations/c/suggest','POST',{},owner);assert.ok(result.text.includes('Chào'));assert.equal(all('messages').length,count);put('chatbots',{...b,channels:['other']});await assert.rejects(botRoute('/api/chatbot/conversations/c/suggest','POST',{},owner),/chưa có chatbot bật/);}finally{globalThis.fetch=original;}});
+test('suggestion tries the bot pool in order before other connections and keeps the approved template workflow',async()=>{
+ const primary=put('ai_connections',{...ai,id:'manual-draft-primary',name:'Kết nối quá hạn',model:'quota-fixture',createdAt:'2099-01-01T00:00:00Z'});
+ const backup=put('ai_connections',{...ai,id:'manual-draft-backup',name:'Kết nối dự phòng',model:'backup-fixture',createdAt:'2099-02-01T00:00:00Z'});
+ const outside=put('ai_connections',{...ai,id:'manual-draft-outside',name:'Kết nối ngoài bộ bot',model:'outside-fixture',createdAt:'2099-03-01T00:00:00Z'});
+ saveSecret('bot-ai:'+backup.id,{token:'backup-fixture-key'});
+ saveSecret('bot-ai:'+primary.id,{token:'quota-fixture-key'});
+ saveSecret('bot-ai:'+outside.id,{token:'outside-fixture-key'});
+ const bot=put('chatbots',{id:'suggest-bot',name:'Suggest',enabled:true,aiConnectionId:primary.id,aiConnectionIds:[primary.id,backup.id],stages:['NEW'],channels:['ch'],templateIds:[template.id],generalInstructions:'Mẫu cho khách'});
+ put('chatbot_routes',{id:'NEW:ch',botId:bot.id,stage:'NEW',channelId:'ch'});
+ const original=globalThis.fetch,count=all('messages').length,calls=[];
+ let backupAvailable=true;
+ try{
+  globalThis.fetch=async(url,{body})=>{
+   const {model}=JSON.parse(body);
+   calls.push(model);
+   if(model===primary.model)return Response.json({error:{message:'Quota exceeded'}},{status:429});
+   if(model===backup.model&&!backupAvailable)return Response.json({error:{message:'Unavailable'}},{status:503});
+   return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({templateIds:[template.id],needsStaff:false})}]}]});
+  };
+  const result=await botRoute('/api/chatbot/conversations/c/suggest','POST',{},owner);
+  assert.match(result.text,/Chào/);
+  assert.equal(result.connectionName,backup.name);
+  assert.deepEqual(calls,[primary.model,backup.model]);
+  calls.length=0;
+  backupAvailable=false;
+  const fallback=await botRoute('/api/chatbot/conversations/c/suggest','POST',{},owner);
+  assert.match(fallback.text,/Chào/);
+  assert.equal(fallback.connectionName,outside.name);
+  assert.deepEqual(calls,[backup.model,outside.model]);
+  assert.equal(all('messages').length,count);
+  put('chatbots',{...bot,channels:['other']});
+  await assert.rejects(botRoute('/api/chatbot/conversations/c/suggest','POST',{},owner),/chưa có chatbot bật/);
+ }finally{
+  globalThis.fetch=original;
+  put('ai_connections',{...primary,enabled:false});
+  put('ai_connections',{...backup,enabled:false});
+  put('ai_connections',{...outside,enabled:false});
+ }
+});
 
 test('temporary 503 waits and recovers without handing off or sending duplicate messages',async()=>{const b=put('chatbots',{name:'Retry bot',enabled:true,aiConnectionId:ai.id,stages:['NEW'],channels:['ch'],templateIds:[template.id],generalInstructions:'Mẫu',createdBy:owner.id,responseDelaySeconds:0});put('chatbot_routes',{id:'NEW:ch',botId:b.id,stage:'NEW',channelId:'ch'});put('customers',{id:'retry-person',name:'QA retry'});put('conversations',{id:'retry-chat',customerId:'retry-person',connectionId:'ch',kind:'message',threadType:0,status:'open'});put('messages',{conversationId:'retry-chat',direction:'incoming',text:'Hi retry'});await botTick(async()=>{throw Object.assign(Error('HTTP 503 overload'),{status:503});});let job=all('chatbot_jobs').find(j=>j.conversationId==='retry-chat');assert.equal(job.status,'waiting');assert.equal(job.aiRetryCount,1);assert.ok(Date.parse(job.dueAt)>Date.now());assert.equal(all('staff_handoffs').filter(h=>h.conversationId==='retry-chat').length,0);put('settings',{...get('settings','ai-health:'+ai.id),cooldownUntil:new Date(0).toISOString()});put('chatbot_jobs',{...job,dueAt:new Date(0).toISOString()});await botTick(async()=>JSON.stringify({templateIds:[template.id],needsStaff:false}));assert.equal(get('chatbot_jobs',job.id).status,'done');assert.equal(all('messages').filter(m=>m.conversationId==='retry-chat'&&m.senderType==='ai').length,1);});
 

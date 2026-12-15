@@ -138,7 +138,7 @@ export function put(kind, data, expected) {
   if(kind==='messages'&&!prev&&data.direction==='incoming'&&data.history!==true)record.pushReceivedAt=now();
   delete record.version;
   const newVersion = prev ? prev.version + 1 : 1;
-  db.prepare('INSERT INTO records(kind, id, data, version, updated_at) VALUES(?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data,version=excluded.version,updated_at=excluded.updated_at').run(kind, id, JSON.stringify(record), newVersion, record.updatedAt);
+  statement('INSERT INTO records(kind, id, data, version, updated_at) VALUES(?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data,version=excluded.version,updated_at=excluded.updated_at').run(kind, id, JSON.stringify(record), newVersion, record.updatedAt);
   const notice=recordNotification(kind,record,prev);if(notice)put('notifications',notice);
   return get(kind, id);
 }

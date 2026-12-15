@@ -9,6 +9,10 @@ import {canReadCare,receivesCare} from '../public/student-care.js';
 import {channelConnected} from '../public/chat-connection-state.js';
 import {reminderRecipients} from '../public/reminder-model.js';
 const preferences=p=>Object.fromEntries(['sound','preview','messages','reminders','handoffs'].map(k=>[k,p?.[k]!==false]));
+const pushKinds="kind IN ('notifications','messages','staff_handoffs')";
+db.exec(`CREATE INDEX IF NOT EXISTS idx_push_events_cursor ON records(updated_at,id) WHERE ${pushKinds}`);
+const pushEvents=db.prepare(`SELECT kind,id,data,updated_at FROM records INDEXED BY idx_push_events_cursor
+ WHERE ${pushKinds} AND (updated_at,id)>(?,?) AND updated_at<=? ORDER BY updated_at,id LIMIT 500`);
 export function validSubscription(s){
  try{const u=new URL(s?.endpoint);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&['fcm.googleapis.com','updates.push.services.mozilla.com','push.services.mozilla.com','web.push.apple.com','notify.windows.com'].some(h=>u.hostname===h||u.hostname.endsWith('.'+h))&&s.endpoint.length<2048&&/^[A-Za-z0-9_-]{87}$/.test(s.keys?.p256dh)&&/^[A-Za-z0-9_-]{22}$/.test(s.keys?.auth);}catch{return false;}
 }
@@ -85,7 +89,7 @@ export async function pushTick(send=sendPush){
   if(s.invalid||s.retryAt&&s.retryAt>Date.now())continue;
   const user=db.prepare('SELECT id,role FROM users WHERE id=? AND active=1').get(s.userId);
   if(!user||!db.prepare('SELECT 1 FROM sessions WHERE user_id=? AND expires>? LIMIT 1').get(s.userId,Date.now()))continue;
-  const until=now(),seen=new Set(s.seen||[]),rows=db.prepare("SELECT kind,id,data,updated_at FROM records WHERE kind IN ('notifications','messages','staff_handoffs') AND (updated_at>? OR (updated_at=? AND id>?)) AND updated_at<=? ORDER BY updated_at,id LIMIT 500").all(s.cursor,s.cursor,s.cursorId||'',until);
+  const until=now(),seen=new Set(s.seen||[]),rows=pushEvents.all(s.cursor,s.cursorId||'',until);
   let cursor=s.cursor,cursorId=s.cursorId||'',failed=false,sent=0,lastDeliveredAt=s.lastDeliveredAt||null;
   for(const row of rows){
    const r={...JSON.parse(row.data),id:row.id},key=row.kind+':'+r.id;

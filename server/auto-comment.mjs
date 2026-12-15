@@ -35,9 +35,15 @@ export async function sendPostComment(c,p,config,{request=remote,send=sendMessag
  return send(c,{kind:'comment',externalCommentId:String(p.externalId)},config.text,{assetRefs:assets});
 }
 let busy=false;
+const readyAutoComments=`kind='publications' AND json_extract(data,'$.status')='published'
+ AND json_extract(data,'$.autoComment.enabled')=1
+ AND (json_extract(data,'$.autoCommentStatus') IS NULL OR json_extract(data,'$.autoCommentStatus')='retry')`;
+db.exec(`CREATE INDEX IF NOT EXISTS idx_publications_auto_comment ON records(updated_at,id) WHERE ${readyAutoComments}`);
+const autoCommentCandidates=db.prepare(`SELECT id FROM records INDEXED BY idx_publications_auto_comment
+ WHERE ${readyAutoComments} ORDER BY updated_at,rowid LIMIT 10`);
 export async function autoCommentTick(send=sendPostComment){
  if(busy)return;busy=true;try{
- const rows=db.prepare("SELECT id FROM records WHERE kind='publications' AND json_extract(data,'$.status')='published' AND json_extract(data,'$.autoComment.enabled')=1 AND (json_extract(data,'$.autoCommentStatus') IS NULL OR json_extract(data,'$.autoCommentStatus')='retry') LIMIT 10").all();
+ const rows=autoCommentCandidates.all();
  for(const row of rows){let p=get('publications',row.id);if(p.autoCommentRetryAt&&Date.parse(p.autoCommentRetryAt)>Date.now())continue;const c=get('connections',p.connectionId);if(!c||c.status!=='connected')continue;
  try{const projection=commentForChannel(p.autoComment,c,(p.autoComment.assetIds||[]).map(id=>get('assets',id))),config=projection.config; if(!config.enabled){put('publications',{...p,autoCommentStatus:'skipped',autoCommentWarning:projection.warnings.join(' '),autoCommentError:''});continue;}validateAutoComment(config,[c.id]);if(!p.externalId)throw Error('Bài đăng chưa có ID nền tảng; cần đối soát trước khi comment.');
  p=put('publications',{...p,autoCommentStatus:'sending',autoCommentAttempts:(p.autoCommentAttempts||0)+1,autoCommentError:'',autoCommentWarning:projection.warnings.join(' ')});

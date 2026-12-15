@@ -9,6 +9,18 @@ import {metaChatIdentities,metaConversationAccount} from './meta-chat-identity.m
 
 const running = new Set();
 const liveJobs=new Map();
+const peerConversation=db.prepare(`SELECT id FROM records INDEXED BY idx_zalo_conversation
+ WHERE kind='conversations' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.externalUserId')=?
+ AND json_extract(data,'$.kind')='message' LIMIT 1`);
+const privateReplyConversation=db.prepare(`SELECT c.id FROM records m INDEXED BY idx_messages_external
+ CROSS JOIN records c ON c.kind='conversations' AND c.id=json_extract(m.data,'$.conversationId')
+ WHERE m.kind='messages' AND json_extract(c.data,'$.connectionId')=?
+ AND json_extract(c.data,'$.privateReplySourceId') IS NOT NULL AND json_extract(m.data,'$.externalId') IN (?,?) LIMIT 1`);
+const directReceipt=db.prepare(`SELECT id FROM records INDEXED BY idx_messages_conversation_external
+ WHERE kind='messages' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.externalId')=? LIMIT 1`);
+const albumReceipt=db.prepare(`SELECT id FROM records INDEXED BY idx_messages_conversation
+ WHERE kind='messages' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.externalMessages') IS NOT NULL
+ AND EXISTS(SELECT 1 FROM json_each(json_extract(records.data,'$.externalMessages')) e WHERE json_extract(e.value,'$.id')=?) LIMIT 1`);
 const stamp = value => Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : now();
 const safeURL = value => { try { const u = new URL(value); return ['https:', 'http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } };
 async function metaConversations(channel,base,query,request,headers){
@@ -52,14 +64,14 @@ export function ingestFacebookMessage(channel, item, { history = false, particip
  if (!peerId || !item.id) return null;
  const createdAt = stamp(item.created_time), tombstone = get('chat_purge_tombstones', channel.id + ':0:' + peerId);
  if (tombstone && createdAt <= tombstone.cutoff) return null;
- const peerRow=db.prepare("SELECT id FROM records INDEXED BY idx_zalo_conversation WHERE kind='conversations' AND json_extract(data,'$.connectionId')=? AND json_extract(data,'$.externalUserId')=? AND json_extract(data,'$.kind')='message' LIMIT 1").get(channel.id,peerId);
+ const peerRow=peerConversation.get(channel.id,peerId);
  let conv=peerRow?get('conversations',peerRow.id):null;
- if(!conv){const receipt=db.prepare(`SELECT c.id FROM records m JOIN records c ON c.kind='conversations' AND c.id=json_extract(m.data,'$.conversationId') WHERE m.kind='messages' AND json_extract(c.data,'$.connectionId')=? AND json_extract(c.data,'$.privateReplySourceId') IS NOT NULL AND (json_extract(m.data,'$.externalId')=? OR json_extract(m.data,'$.externalId')=?) LIMIT 1`).get(channel.id,String(item.id),String(item.reply_to?.mid||''));if(receipt){conv=get('conversations',receipt.id);conv=put('conversations',{...conv,externalUserId:peerId});}}
+ if(!conv){const receipt=privateReplyConversation.get(channel.id,String(item.id),String(item.reply_to?.mid||''));if(receipt){conv=get('conversations',receipt.id);conv=put('conversations',{...conv,externalUserId:peerId});}}
  if (conv?.purgePending) return null;
  // A replay on the active stream can release a conversation previously seen on standby.
  if(conv&&routingState&&(!conv.metaRoutingAt||createdAt>conv.metaRoutingAt||createdAt===conv.metaRoutingAt&&routingState==='active'&&conv.metaRoutingState!=='active'))conv=put('conversations',{...conv,metaRoutingState:routingState,metaRoutingAt:createdAt});
  // Most imports are repeats: resolve the indexed receipt before inspecting album JSON.
- const duplicate = conv&&(db.prepare("SELECT id FROM records INDEXED BY idx_messages_conversation_external WHERE kind='messages' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.externalId')=? LIMIT 1").get(conv.id,String(item.id))||db.prepare("SELECT id FROM records INDEXED BY idx_messages_conversation WHERE kind='messages' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.externalMessages') IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(json_extract(records.data,'$.externalMessages')) e WHERE json_extract(e.value,'$.id')=?) LIMIT 1").get(conv.id,String(item.id)));
+ const duplicate = conv&&(directReceipt.get(conv.id,String(item.id))||albumReceipt.get(conv.id,String(item.id)));
  const attachments = facebookAttachments(item.attachments?.data || item.attachments || []);
  const stickerURL = safeURL(typeof item.sticker === 'string' ? item.sticker : item.sticker?.url);
  const sticker = stickerURL ? {url:stickerURL,text:'Sticker Facebook'} : null;
@@ -116,7 +128,11 @@ export async function syncFacebookConversation(channel,conversation,request=remo
   if(!threadId){const threads=await metaConversations(channel,base,`platform=${channel.provider==='instagram'?'instagram':'messenger'}&user_id=${encodeURIComponent(conversation.externalUserId)}&fields=id&limit=1`,request,headers);threadId=threads.data?.[0]?.id;if(threadId){const current=get('conversations',conversation.id);if(!current?.deletedAt)put('conversations',{...current,facebookThreadId:threadId});}}
   if(!threadId)return;
   const page=await metaMessagePage(channel,base,`${base}/${encodeURIComponent(threadId)}/messages?limit=${channel.provider==='instagram'?20:25}&fields=id,created_time,message,from,to,attachments,sticker`,request,headers);
-  for(const item of [...(page.data||[])].reverse())ingestFacebookMessage(channel,item,{history:Date.parse(item.created_time)<Date.now()-120000,participant:{id:conversation.externalUserId}});
+  let sliceStarted=performance.now();
+  for(const item of [...(page.data||[])].reverse()){
+   ingestFacebookMessage(channel,item,{history:Date.parse(item.created_time)<Date.now()-120000,participant:{id:conversation.externalUserId}});
+   if(performance.now()-sliceStarted>=10){await yieldIO();sliceStarted=performance.now();}
+  }
  }finally{liveJobs.set(key,{running:false,at:Date.now()});if(liveJobs.size>300)for(const [id,job] of liveJobs)if(!job.running&&Date.now()-job.at>60000)liveJobs.delete(id);}
 }
 

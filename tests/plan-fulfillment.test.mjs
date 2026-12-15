@@ -52,7 +52,7 @@ test('comment → private chat → approved AI template → call → payment →
  const source=get('conversations',incoming.conversationId);
  const suggestion=await draftPublicComment(user,source.id,async prompt=>{
   assert.match(prompt,/Mời người hỏi nhắn riêng/);
-  return 'Bạn nhắn riêng để được tư vấn chi tiết nhé.';
+  return {text:'Bạn nhắn riêng để được tư vấn chi tiết nhé.'};
  });
  assert.equal(requests.length,1);
  await reply(user,source.id,{version:source.version,text:suggestion.text});
