@@ -151,6 +151,12 @@ export async function tiktokReviewDetails(c,p,{request=remote,probe=tiktokFileDu
     sandbox:String(process.env.TIKTOK_CLIENT_KEY||'').startsWith('sb')};
 }
 
+export function tiktokUploadChunks(size) {
+  if (size <= 64 * 1024 ** 2) return {chunkSize: size, total: 1};
+  const chunkSize = 10 * 1024 ** 2;
+  return {chunkSize, total: Math.floor(size / chunkSize)};
+}
+
 export async function publishTikTok(c, p, {request=remote,upload=fetch,probe=tiktokFileDuration}={}) {
   const settings=p.tiktok, draft=settings?.mode==='inbox';
   const blocked=draft?'':tiktokPublishBlock(c,(settings?settings.privacy==='SELF_ONLY':p.visibility==='private')?'private':'public');
@@ -170,7 +176,7 @@ export async function publishTikTok(c, p, {request=remote,upload=fetch,probe=tik
   if(error)throw new Error(error);
   const latest=get('connections',c.id);
   if(latest?.status!=='connected'||latest.accountId!==c.accountId||latest.authSessionAt!==c.authSessionAt)throw new Error('Tài khoản TikTok đã thay đổi. Mở lại bài để xác nhận.');
-  const chunkSize=Math.min(10*1024**2,file.size), total=Math.floor(file.size/chunkSize);
+  const {chunkSize,total}=tiktokUploadChunks(file.size);
   const verifiedOrigin=!draft&&process.env.TIKTOK_VERIFIED_MEDIA_ORIGIN;
   const source_info=verifiedOrigin
     ? {source:'PULL_FROM_URL',video_url:expiringMediaUrl(asset,validMediaURL(verifiedOrigin))}

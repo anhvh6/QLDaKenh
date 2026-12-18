@@ -11,26 +11,41 @@ process.env.TIKTOK_CLIENT_KEY='fixture-app';
 const {get,put,saveSecret}=await import('../server/store.mjs');
 const {publicationPreflight}=await import('../server/publish-preflight.mjs');
 const {prepareTikTokReview}=await import('../server/tiktok-review.mjs');
-const {publishTikTok,tiktokReviewDetails,continuePublish,remote}=await import('../server/connectors.mjs');
+const {publishTikTok,tiktokUploadChunks,tiktokReviewDetails,continuePublish,remote}=await import('../server/connectors.mjs');
 const {schedule,tick}=await import('../server/domain.mjs');
 const owner={id:'qa',role:'owner'};
 const channel=put('connections',{id:'fixture-tiktok',accountId:'fixture-creator',authSessionAt:'fixture-session',provider:'tiktok',name:'TikTok QA',mode:'api',status:'connected'});
 saveSecret(channel.id,{token:'fixture-only',scope:'video.publish,video.upload'});
-const mb=1024**2,file=join(dir,'uploads','asset_fixture.mp4'),size=22*mb;
+const mib=1024**2,file=join(dir,'uploads','asset_fixture.mp4'),size=64*mib+1,directSize=11_450_305;
 mkdirSync(join(dir,'uploads'),{recursive:true});
 writeFileSync(file,'');
 truncateSync(file,size);
 const asset=put('assets',{type:'video',active:true,mime:'video/mp4',url:'/uploads/asset_fixture.mp4'});
 const rawCreator={creator_nickname:'Creator QA',creator_avatar_url:'https://example.test/avatar',creator_username:'qa',
  privacy_level_options:['SELF_ONLY','MUTUAL_FOLLOW_FRIENDS'],comment_disabled:false,duet_disabled:true,stitch_disabled:false,max_video_post_duration_sec:60};
-const createContent=()=>put('contents',{title:'Video QA',caption:'Video nguyên gốc',type:'video',assets:[asset.id],channels:[channel.id]});
+const createContent=(video=asset)=>put('contents',{title:'Video QA',caption:'Video nguyên gốc',type:'video',assets:[video.id],channels:[channel.id]});
 const direct={mode:'direct',privacy:'MUTUAL_FOLLOW_FRIENDS',comment:true,duet:false,stitch:false,brandContent:true,brandOrganic:false,aigc:true,confirmed:true};
 const inbox={mode:'inbox',confirmed:true};
 const input=(content,settings)=>({version:content.version,immediate:true,tiktok:{[channel.id]:settings}});
 const configure=(content,request,probe=async()=>25)=>prepareTikTokReview(owner,content,channel,content.version,
  (c,p)=>tiktokReviewDetails(c,p,{request,probe}));
 
-test('real review and scheduler hand off a draft in chunks, wait for creator, then recognize publication',async()=>{
+test('TikTok uses a single chunk for videos up to 64 MiB',()=>{
+ for(const size of [3*mib,directSize,64*mib]){
+  assert.deepEqual(tiktokUploadChunks(size),{chunkSize:size,total:1});
+ }
+});
+
+test('TikTok uses 10 MiB chunks above 64 MiB and carries the remainder in the final chunk',()=>{
+ const {chunkSize,total}=tiktokUploadChunks(size);
+ assert.equal(chunkSize,10*mib);
+ assert.ok(total>=2);
+ assert.equal(total,Math.floor(size/chunkSize));
+ assert.ok(size-(total-1)*chunkSize<=128*mib);
+ assert.deepEqual(tiktokUploadChunks(500*mib),{chunkSize:10*mib,total:50});
+});
+
+test('review and scheduler upload a multi-chunk inbox draft and a single-chunk direct post',async()=>{
  const content=createContent(),chunks=[];
  let status='SEND_TO_USER_INBOX',mode='',postInfo;
  const request=async(url,options)=>{
@@ -42,8 +57,11 @@ test('real review and scheduler hand off a draft in chunks, wait for creator, th
   }
   const body=JSON.parse(options.body);
   postInfo=body.post_info;
-  assert.deepEqual(body.source_info,{source:'FILE_UPLOAD',video_size:size,chunk_size:10*mb,total_chunk_count:2});
   mode=path.endsWith('/inbox/video/init/')?'inbox':'direct';
+  const expectedSource=mode==='inbox'
+   ? {video_size:size,chunk_size:10*mib,total_chunk_count:6}
+   : {video_size:directSize,chunk_size:directSize,total_chunk_count:1};
+  assert.deepEqual(body.source_info,{source:'FILE_UPLOAD',...expectedSource});
   return {data:{publish_id:'fixture-publish-id',upload_url:'https://example.test/upload'}};
  };
  const review=await configure(content,request);
@@ -68,7 +86,8 @@ test('real review and scheduler hand off a draft in chunks, wait for creator, th
  await tick(dispatch);
  assert.equal(mode,'inbox');
  assert.equal(postInfo,undefined);
- assert.deepEqual(chunks,[[`bytes 0-${10*mb-1}/${size}`,10*mb],[`bytes ${10*mb}-${size-1}/${size}`,12*mb]]);
+ const regularChunks=Array.from({length:5},(_,index)=>[`bytes ${index*10*mib}-${(index+1)*10*mib-1}/${size}`,10*mib]);
+ assert.deepEqual(chunks,[...regularChunks,[`bytes ${50*mib}-${size-1}/${size}`,14*mib+1]]);
  const waiting=get('publications',draft.id);
  assert.equal(waiting.status,'awaiting_tiktok');
  assert.equal(waiting.publishedAt,null);
@@ -79,12 +98,18 @@ test('real review and scheduler hand off a draft in chunks, wait for creator, th
  await tick(dispatch);
  assert.equal(get('publications',draft.id).externalId,'987654321');
  assert.equal(get('publications',draft.id).status,'published');
- const second=createContent();
+ chunks.length=0;
+ const directFile=join(dir,'uploads','asset_direct.mp4');
+ writeFileSync(directFile,'');
+ truncateSync(directFile,directSize);
+ const directAsset=put('assets',{type:'video',active:true,mime:'video/mp4',url:'/uploads/asset_direct.mp4'});
+ const second=createContent(directAsset);
  await configure(second,request);
  const [post]=schedule(owner,second.id,input(second,direct));
  await tick(dispatch);
  assert.equal(get('publications',post.id).status,'published');
  assert.equal(mode,'direct');
+ assert.deepEqual(chunks,[[`bytes 0-${directSize-1}/${directSize}`,directSize]]);
  assert.deepEqual(postInfo,{title:second.caption,privacy_level:'MUTUAL_FOLLOW_FRIENDS',
   disable_comment:false,disable_duet:true,disable_stitch:true,brand_content_toggle:true,brand_organic_toggle:false,is_aigc:true});
 });
